@@ -13,6 +13,7 @@
 <script src="/js/juice.js"></script>
 <script src="/js/wafer.js"></script>
 <script src="/js/analyst.js"></script>
+<script src="/js/coach.js"></script>
 </head>
 <body>
 
@@ -24,11 +25,11 @@
   <div class="stat"><div class="k">Room</div><div class="v mono" id="bar-room" style="font-family:var(--mono); letter-spacing:.1em;">—</div></div>
   <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="hdr-round">1</span><small> / <span id="hdr-total-rounds">6</span></small></div><div class="round-track" id="round-track"></div></div>
   <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="hdr-timer">3:00</div></div>
-  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price <i class="info-tip" data-tip="The average price Apple actually paid last round, weighted by units sold. Your price can't go above 3× this number.">i</i></div><div class="v">$<span id="hdr-mp">—</span></div></div>
-  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple demand <i class="info-tip" id="tip-demand" data-tip="Apple buys this many chips in total this round from one shared pool. The best-scoring sellers are filled first; the rest can sell nothing.">i</i></div><div class="v" id="hdr-demand">—</div></div>
+  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price <i class="info-tip" data-tip="The average price Apple actually paid last round, weighted by units sold. Apple never pays more than its max price (the Cap shown under your price).">i</i></div><div class="v">$<span id="hdr-mp">—</span></div></div>
+  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple demand <i class="info-tip" id="tip-demand" data-tip="Apple buys this many chips in total this round from one shared pool, best-scoring sellers first. It moves live: the cheaper the average price on the board, the more Apple buys.">i</i></div><div class="v" id="hdr-demand">—</div></div>
   <div class="spacer"></div>
   <div class="stat" style="border-left:1px solid var(--line-soft);"><div class="k"><span class="icon-slot" data-icon="users"></span><span id="bar-me-name">—</span></div><div class="v" id="hdr-me">—</div></div>
-  <div class="actions"><button class="btn btn-ghost btn-sm" id="btn-leave-room-bar" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave</button></div>
+  <div class="actions"><button class="btn btn-ghost btn-sm coach-toggle" id="btn-guide" type="button" aria-pressed="true"><span class="icon-slot" data-icon="target"></span>Guide</button><button class="btn btn-ghost btn-sm" id="btn-leave-room-bar" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave</button></div>
 </header>
 
 <!-- ============ SCREEN: JOIN ============ -->
@@ -180,7 +181,7 @@
           </div>
           <div class="chart-panel-canvas-wrap"><canvas id="live-chart"></canvas></div>
         </div>
-        <div class="panel">
+        <div class="panel" id="panel-board">
           <div class="panel-head"><h3><span class="icon-slot" data-icon="grid"></span>Order board <i class="info-tip" data-tip="Every team's price and quantity, live as they type. Chg compares with that team's price last round. T·C shows Tech and Capacity levels. The padlock turns green when a team locks in.">i</i></h3></div>
           <div class="watchlist-scroll">
             <div class="watchlist-cols">
@@ -195,11 +196,11 @@
       <div class="col-ticket">
         <div class="panel">
           <div class="panel-head"><h3><span class="icon-slot" data-icon="target"></span>Order ticket</h3><span class="pill" id="ticket-state">Open</span></div>
-          <div class="ticket-section">
+          <div class="ticket-section" id="ticket-invest">
             <div class="ticket-label">Investment <i class="info-tip" data-tip="Optional. Each upgrade costs 1.5× the last one. You can undo this round's purchases for a full refund until you lock in.">i</i></div>
             <div class="upgrade-row">
               <div>
-                <div class="name"><span class="icon-slot" data-icon="cpu"></span>Technology <i class="info-tip" data-tip="Raises your Competitive Score right away (+20 Tech score per level), so it helps this round.">i</i></div>
+                <div class="name"><span class="icon-slot" data-icon="cpu"></span>Technology <i class="info-tip" data-tip="Better chips. Each level: +20 Tech score, and Apple treats your price as 8% cheaper (price per performance). But each chip costs $2 more to make.">i</i></div>
                 <div class="meta"><span class="levels" id="tech-dots"></span><span>Lv <span id="tech-level">0</span>/5</span></div>
               </div>
               <div class="upgrade-actions">
@@ -209,7 +210,7 @@
             </div>
             <div class="upgrade-row">
               <div>
-                <div class="name"><span class="icon-slot" data-icon="layers"></span>Capacity <i class="info-tip" data-tip="+20 Capacity score right away, and +50 chips produced per round starting next round.">i</i></div>
+                <div class="name"><span class="icon-slot" data-icon="layers"></span>Capacity <i class="info-tip" data-tip="A bigger fab. Each level: +20 Capacity score, +50 chips of normal-cost output (and a higher production limit), and every chip costs $1 less to make.">i</i></div>
                 <div class="meta"><span class="levels" id="cap-dots"></span><span>Lv <span id="cap-level">0</span>/5</span></div>
               </div>
               <div class="upgrade-actions">
@@ -219,19 +220,37 @@
             </div>
           </div>
 
-          <div class="ticket-section">
+          <div class="ticket-section" id="ticket-prod">
+            <div class="ticket-label">Production <i class="info-tip" data-tip="Chips aren't free. Every round your fab makes 50 chips automatically and you pay for them. Order extra chips here; they're made and paid for when the round ends, right before Apple buys. Chips beyond your standard capacity cost 1.5x (overtime).">i</i></div>
+            <div class="prod-row">
+              <div class="prod-stat"><span class="k">Unit cost</span><span class="v" id="prod-unit">$—</span></div>
+              <div class="prod-stat"><span class="k">Made this round</span><span class="v" id="prod-forced">—</span></div>
+              <div class="prod-stat"><span class="k">Standard / max</span><span class="v" id="prod-cap">—</span></div>
+            </div>
+            <div class="field" style="margin:12px 0 0;">
+              <label for="in-prod">Extra chips to make <span class="sub" id="prod-max-hint"></span></label>
+              <div class="prod-input">
+                <button class="btn btn-sm step" type="button" data-step="-10" aria-label="10 fewer">−10</button>
+                <input id="in-prod" class="input" type="number" min="0" step="1" inputmode="numeric" value="0">
+                <button class="btn btn-sm step" type="button" data-step="10" aria-label="10 more">+10</button>
+              </div>
+            </div>
+            <div class="prod-quote" id="prod-quote">No extra chips ordered.</div>
+          </div>
+
+          <div class="ticket-section" id="ticket-offer">
             <div class="ticket-label">Offer to Apple <i class="info-tip" data-tip="A lower price scores higher, but Tech and Capacity count too. Every team sees your numbers as you type.">i</i></div>
             <div class="offer-grid">
-              <div class="field">
+              <div class="field" id="field-price">
                 <label for="in-price">Price per chip</label>
                 <div class="input-affix"><span class="pre">$</span><input id="in-price" class="input" type="number" min="1" step="1" inputmode="numeric"></div>
               </div>
-              <div class="field">
+              <div class="field" id="field-qty">
                 <label for="in-qty">Quantity</label>
                 <input id="in-qty" class="input" type="number" min="0" step="1" inputmode="numeric">
               </div>
             </div>
-            <div class="offer-meta"><span id="price-cap-hint">Cap —</span><span id="inventory-hint">In stock: 0</span></div>
+            <div class="offer-meta"><span id="price-cap-hint">Cap —</span><span id="margin-hint">Margin —</span><span id="inventory-hint">Can sell: 0</span></div>
             <div class="rank-preview" id="rank-preview" style="display:none;">
               <span class="rank-num" id="rank-preview-num">—</span>
               <span class="rank-txt" id="rank-preview-text">—</span>
@@ -244,14 +263,15 @@
           <div class="ticket-section">
             <div class="kv"><span class="k">Cash <i class="info-tip" data-tip="Only your team and the host can see this. You can go negative - debt just counts against your final Company Value.">i</i></span><span class="v" id="my-capital">$0</span></div>
             <div class="kv"><span class="k">Chips in stock</span><span class="v" id="my-inventory">0</span></div>
-            <div class="kv"><span class="k">Company value <i class="info-tip" data-tip="Cash + unsold chips × $10 + Tech level × $500 + Capacity level × $500. Highest after round 6 wins.">i</i></span><span class="v" id="my-value">$0</span></div>
+            <div class="kv"><span class="k">Production cost this round <i class="info-tip" data-tip="The automatic 50-chip run (already paid) plus your extra order (paid when the round ends).">i</i></span><span class="v" id="my-prodcost">$0</span></div>
+            <div class="kv"><span class="k">Company value <i class="info-tip" data-tip="Cash + unsold chips × $10 + half of everything you've paid for upgrades. Highest after round 6 wins.">i</i></span><span class="v" id="my-value">$0</span></div>
           </div>
         </div>
       </div>
 
       <!-- comms + team -->
       <div class="col-comms">
-        <div class="panel">
+        <div class="panel" id="panel-comms">
           <div class="panel-head" style="padding:8px;">
             <div class="tabs" style="flex:1;">
               <button class="channel-tab active" id="tab-team" data-channel="team" type="button"><span class="icon-slot" data-icon="users"></span>Team</button>
@@ -286,7 +306,7 @@
         <div class="kicker">Market closed</div>
         <h1>Round <span id="res-round">1</span> results</h1>
       </div>
-      <div class="summary-strip">
+      <div class="summary-strip" id="res-summary">
         <div><div class="k">New market price</div><div class="v">$<span id="res-mp">—</span></div></div>
         <div><div class="k">Your rank</div><div class="v" id="res-my-rank">—</div></div>
         <div><div class="k">Your revenue</div><div class="v" id="res-my-rev">—</div></div>
@@ -300,11 +320,11 @@
       <div class="impact" id="res-shock-impact">—</div>
     </div>
     <div class="results-grid">
-      <div class="panel">
+      <div class="panel" id="res-table-panel">
         <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>Apple's purchases <i class="info-tip" data-tip="Apple bought from the highest Competitive Score down until its demand ran out. Unsold chips stay in stock for next round.">i</i></h3></div>
         <div style="overflow-x:auto;">
           <table>
-            <thead><tr><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th><th>Unsold</th><th>Tech</th><th>Cap</th><th>Value</th></tr></thead>
+            <thead><tr><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th><th>Made</th><th>Cost</th><th>Profit</th><th>Unsold</th><th>Value</th></tr></thead>
             <tbody id="res-table-body"></tbody>
           </table>
         </div>
@@ -333,7 +353,7 @@
     </div>
     <div class="results-grid">
       <div class="panel">
-        <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Final standings <i class="info-tip" data-tip="Company Value = cash + unsold chips × $10 + Tech level × $500 + Capacity level × $500.">i</i></h3></div>
+        <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Final standings <i class="info-tip" data-tip="Company Value = cash + unsold chips × $10 + half of everything paid for upgrades.">i</i></h3></div>
         <div id="final-leaderboard"></div>
       </div>
       <div class="panel">

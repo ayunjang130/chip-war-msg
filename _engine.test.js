@@ -70,8 +70,8 @@ assert.strictEqual(e.calcProduction(3), 250, 'production at capacity 3 (100+3*50
 
 // 7) Company value handles debt (negative capital) without crashing
 {
-  const value = e.calcCompanyValue({ capital: -7500, inventory: 40, techLevel: 5, capacityLevel: 5 });
-  approx(value, -7500 + 40 * 10 + 5 * 500 + 5 * 500, 'company value formula with debt');
+  const value = e.calcCompanyValue({ capital: -7500, inventory: 40, techLevel: 5, capacityLevel: 5, upgradeBook: 6000 });
+  approx(value, -7500 + 40 * 10 + 6000 * 0.5, 'company value: cash + chips x $10 + 50% of upgrade spend, works with debt');
 }
 
 console.log('All engine.js checks passed.');
@@ -178,12 +178,12 @@ console.log('All parseShockResponseText checks passed.');
 
 // 14) calcUpgradeCost escalates 1.5x per purchase, and clamps at max level
 {
-  assert.strictEqual(e.calcUpgradeCost('tech', 0), 2000, 'first tech upgrade costs the base price');
-  assert.strictEqual(e.calcUpgradeCost('tech', 1), 3000, 'second tech upgrade costs 1.5x base (2000*1.5)');
-  assert.strictEqual(e.calcUpgradeCost('tech', 2), 4500, 'third tech upgrade costs 1.5^2 x base');
-  approx(e.calcUpgradeCost('tech', 4), 10125, 'fifth tech upgrade follows the curve (2000*1.5^4)');
-  assert.strictEqual(e.calcUpgradeCost('capacity', 0), 1500, 'first capacity upgrade costs the base price');
-  assert.strictEqual(e.calcUpgradeCost('capacity', 1), 2250, 'second capacity upgrade costs 1.5x base (1500*1.5)');
+  assert.strictEqual(e.calcUpgradeCost('tech', 0), 1000, 'first tech upgrade costs the base price');
+  assert.strictEqual(e.calcUpgradeCost('tech', 1), 1500, 'second tech upgrade costs 1.5x base');
+  assert.strictEqual(e.calcUpgradeCost('tech', 2), 2250, 'third tech upgrade costs 1.5^2 x base');
+  approx(e.calcUpgradeCost('tech', 4), 5063, 'fifth tech upgrade follows the curve (1000*1.5^4)');
+  assert.strictEqual(e.calcUpgradeCost('capacity', 0), 800, 'first capacity upgrade costs the base price');
+  assert.strictEqual(e.calcUpgradeCost('capacity', 1), 1200, 'second capacity upgrade costs 1.5x base');
   // level input is clamped so an out-of-range value can never crash or return nonsense
   assert.strictEqual(e.calcUpgradeCost('tech', 99), e.calcUpgradeCost('tech', 5), 'level above max clamps to max, does not extrapolate forever');
 }
@@ -202,19 +202,19 @@ console.log('All calcUpgradeCost + containsProfanity checks passed.');
 
 // 16) calcMaxPrice blocks the "astronomical price" exploit while leaving real premium play intact
 {
-  assert.strictEqual(e.calcMaxPrice(50), 150, '3x ceiling over a $50 market price');
-  assert.strictEqual(e.calcMaxPrice(0), 150, 'round 1 (no market price yet) falls back to the $50 reference (3x = 150)');
-  assert.strictEqual(e.calcMaxPrice(-10), 150, 'a nonsensical negative reference still falls back safely');
+  assert.strictEqual(e.calcMaxPrice(120), 120, 'ceiling is the host-set Apple max price');
+  assert.strictEqual(e.calcMaxPrice(0), 90, 'no setting falls back to the default Apple max price ($90)');
+  assert.strictEqual(e.calcMaxPrice(-10), 90, 'a nonsensical negative setting still falls back safely');
   // the actual exploit scenario: demand exceeds supply, so EVERY offer sells regardless of rank
   const teams = [
-    { teamId: 'exploiter', price: Math.min(999999, e.calcMaxPrice(50)), quantity: 50, techLevel: 0, capacityLevel: 0, lockOrder: 1 },
+    { teamId: 'exploiter', price: Math.min(999999, e.calcMaxPrice(0)), quantity: 50, techLevel: 0, capacityLevel: 0, lockOrder: 1 },
     { teamId: 'normal', price: 50, quantity: 50, techLevel: 2, capacityLevel: 2, lockOrder: 2 }
   ];
   const results = e.resolveApplePurchase({ teams, weights: e.CONFIG.WEIGHTS_DEFAULT, demandPerTeam: 200 }); // 400 total demand, only 100 offered - everyone sells
   const exploiter = results.find((r) => r.teamId === 'exploiter');
   assert.ok(exploiter.purchased > 0, 'the capped price still sells when supply < demand (legitimate premium play preserved)');
   assert.ok(exploiter.revenue < 999999 * 50, 'revenue is nowhere near the uncapped-exploit amount');
-  approx(exploiter.price, 150, 'the clamp actually took effect at 3x, not the requested absurd number');
+  approx(exploiter.price, 90, 'the clamp actually took effect at the Apple max price, not the requested absurd number');
 }
 
 // 17) summarizeShockImpact always matches the real numbers and stays readable
@@ -295,3 +295,69 @@ console.log('All Total-Apple-Demand (3-8 team) checks passed.');
 }
 
 console.log('All shockCategoryTag checks passed.');
+
+// ---------------------------------------------------------------------------
+// 20) Production cost system (v3)
+// ---------------------------------------------------------------------------
+{
+  // unit cost: $15 base, +$2 per Tech level, -$1 per Capacity level, x shock
+  assert.strictEqual(e.calcUnitCost(0, 0), 15, 'base unit cost');
+  assert.strictEqual(e.calcUnitCost(3, 0), 21, 'Tech makes each chip more expensive to produce');
+  assert.strictEqual(e.calcUnitCost(0, 4), 11, 'Capacity (scale) makes each chip cheaper');
+  assert.strictEqual(e.calcUnitCost(5, 5), 20, 'both effects combine');
+  assert.strictEqual(e.calcUnitCost(0, 0, 1.4), 21, 'a Wafer Shortage shock multiplies unit cost');
+
+  // standard vs max output
+  assert.strictEqual(e.calcStandardCapacity(0), 100, 'standard capacity at Capacity 0');
+  assert.strictEqual(e.calcStandardCapacity(2), 200, '+50 standard per Capacity level');
+  assert.strictEqual(e.calcMaxProduction(0), 150, 'hard max is 1.5x standard');
+  assert.strictEqual(e.calcMaxProduction(2), 300, 'hard max scales with Capacity');
+
+  // tiered cost: units beyond standard capacity are overtime (1.5x)
+  const forced = e.calcProductionCost(50, 0, 100, 15);
+  assert.strictEqual(forced.cost, 750, 'forced 50-unit run at $15 = $750');
+  const extra = e.calcProductionCost(80, 50, 100, 15);
+  assert.strictEqual(extra.normal, 50, 'first 50 extra units still fit in standard capacity');
+  assert.strictEqual(extra.overtime, 30, 'the remaining 30 are overtime');
+  assert.strictEqual(extra.cost, 50 * 15 + 30 * 15 * 1.5, 'overtime units cost 1.5x');
+  assert.strictEqual(e.calcProductionCost(0, 50, 100, 15).cost, 0, 'ordering nothing extra costs nothing');
+
+  // demand reacts to price, clamped 40%-160%
+  assert.strictEqual(e.calcDemandFactor(50), 1, 'at the $50 reference price Apple buys the base amount');
+  assert.ok(e.calcDemandFactor(30) > 1, 'a cheaper market makes Apple buy more');
+  assert.ok(e.calcDemandFactor(80) < 1, 'a pricier market makes Apple buy less');
+  assert.strictEqual(e.calcDemandFactor(1000), 0.4, 'demand never drops below 40%');
+  assert.strictEqual(e.calcDemandFactor(1), 1.6, 'demand never rises above 160%');
+  assert.strictEqual(e.calcDemandPerTeam(70, [{ price: 50, quantity: 10 }, { price: 50, quantity: 0 }]), 70, 'teams offering 0 units do not move the average');
+
+  // performance-adjusted price: Tech 1 at $54 scores like $50 at Tech 0
+  approx(e.calcEffectivePrice(54, 1), 50, 'Apple sees a Tech 1 chip at $54 as $50');
+  const r = e.resolveApplePurchase({
+    teams: [
+      { teamId: 'tech', price: 54, quantity: 100, techLevel: 1, capacityLevel: 0, lockOrder: 2 },
+      { teamId: 'plain', price: 52, quantity: 100, techLevel: 0, capacityLevel: 0, lockOrder: 1 }
+    ],
+    weights: e.CONFIG.WEIGHTS_DEFAULT,
+    demandPerTeam: 50
+  });
+  assert.strictEqual(r[0].teamId, 'tech', 'a slightly pricier Tech 1 chip beats a cheaper Tech 0 chip');
+  assert.strictEqual(r[0].revenue, r[0].purchased * 54, 'revenue is charged at the REAL price, not the adjusted one');
+
+  // live preview counts this round's extra production order as sellable stock
+  const pv = e.computeLivePreview({
+    teams: [
+      { teamId: 'a', price: 40, quantity: 120, inventory: 50, extraProduction: 70, techLevel: 0, capacityLevel: 0 },
+      { teamId: 'b', price: 60, quantity: 50, inventory: 50, extraProduction: 0, techLevel: 0, capacityLevel: 0 }
+    ],
+    weights: e.CONFIG.WEIGHTS_DEFAULT,
+    demandPerTeam: 100
+  });
+  assert.strictEqual(pv.a.offered, 120, 'extra production ordered this round is available to sell');
+
+  // new shock field is validated like the others
+  const sh = e.sanitizeShock({ title: 'x', description: 'y', effects: { unitCostMultiplier: 9 } }, 'ai');
+  assert.strictEqual(sh.effects.unitCostMultiplier, 1.8, 'unit-cost shock is clamped to 1.8');
+  assert.strictEqual(sh.categoryTag, 'COST', 'unit-cost shocks are tagged COST');
+  assert.ok(e.summarizeShockImpact({ unitCostMultiplier: 1.4 }).includes('Production cost +40%'), 'summary reports production cost');
+}
+console.log('All production-cost checks passed.');

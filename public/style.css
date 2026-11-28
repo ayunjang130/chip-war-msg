@@ -821,3 +821,59 @@ body:not(.is-live) #session-bar [data-show="live"]{ display:none; }
   .hero-legend{ display:none; }
   .hero-lede{ font-size: 15px; }
 }
+
+/* ---- production (v3) ---- */
+.prod-row{ display:grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 8px; }
+.prod-stat{ background: var(--bg-2); border: 1px solid var(--line-soft); border-radius: var(--r-sm); padding: 7px 9px; }
+.prod-stat .k{ display:block; font-size: 11.5px; color: var(--ink-dim); }
+.prod-stat .v{ font-weight: 700; font-size: 15px; }
+.prod-input{ display:flex; gap: 6px; }
+.prod-input input{ flex:1; text-align:center; font-size: 18px !important; font-weight: 650; padding: 8px !important; }
+.prod-input .step{ min-width: 52px; }
+.prod-quote{ margin-top: 8px; font-size: 13px; color: var(--ink-2); }
+.prod-quote b{ color: var(--ink); }
+.prod-quote .ot{ color: var(--gold); }
+.offer-meta #margin-hint.neg{ color: var(--up); }
+td.profit-pos{ color: var(--ok); }
+td.profit-neg{ color: var(--up); }
+
+/* ---- Analyst: AI / offline mode ---- */
+.a-mode{ display:inline-block; margin-left:6px; padding:1px 6px; border-radius:4px; font-size:10.5px; font-weight:600; vertical-align:2px; color: var(--ink-dim); border:1px solid var(--line); }
+.a-mode.on{ color:#1a1405; background: var(--gold); border-color: var(--gold); }
+.a-msg.bot.ai{ border-left: 2px solid var(--gold); }
+.a-msg ol{ margin: 6px 0 0; padding-left: 20px; }
+.a-msg code{ font-family: var(--mono); font-size: 12px; background: var(--bg-2); padding: 0 4px; border-radius: 3px; }
+.a-msg .a-note{ font-size: 12px; margin-bottom: 4px; }
+.a-input input:disabled, .a-chip:disabled{ opacity:.55; }
+
+/* ---- Step-by-step guide (coach.js) ---- */
+.coach-ring{ position:fixed; z-index:42; pointer-events:none; border:2px solid var(--gold); border-radius: var(--r-lg); opacity:0; transition: opacity .2s, left .25s ease, top .25s ease, width .25s ease, height .25s ease; box-shadow: 0 0 0 4px rgba(227,179,65,.18); }
+.coach-ring.show{ opacity:1; animation: coach-pulse 1.8s ease-in-out infinite; }
+.coach-ring.dim{ box-shadow: 0 0 0 4px rgba(227,179,65,.18), 0 0 0 200vmax rgba(5,9,15,.42); }
+.coach-ring.urgent{ border-color: var(--up); box-shadow: 0 0 0 4px var(--up-soft); }
+.coach-ring.urgent.dim{ box-shadow: 0 0 0 4px var(--up-soft), 0 0 0 200vmax rgba(5,9,15,.42); }
+.coach-ring.flash{ animation: coach-flash .5s ease 2; }
+@keyframes coach-pulse{ 0%,100%{ border-color: var(--gold); } 50%{ border-color: rgba(227,179,65,.45); } }
+@keyframes coach-flash{ 50%{ transform: scale(1.03); } }
+.coach-card{ position:fixed; z-index:52; width: 320px; max-width: calc(100vw - 24px); background: var(--panel-2); border:1px solid rgba(227,179,65,.55); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 14px 16px 12px; opacity:0; visibility:hidden; transform: translateY(6px); transition: opacity .18s, transform .18s, visibility 0s .18s; }
+.coach-card.show{ opacity:1; visibility:visible; transform:none; transition: opacity .18s, transform .18s, visibility 0s; }
+.coach-card.sheet{ width: calc(100vw - 24px); }
+.coach-card.urgent{ border-color: var(--up); }
+.coach-top{ display:flex; align-items:center; gap:10px; font-size:12px; color: var(--ink-dim); }
+.coach-dots{ display:flex; gap:4px; }
+.coach-dots i{ width:6px; height:6px; border-radius:50%; background: var(--line); }
+.coach-dots i.done{ background: rgba(227,179,65,.5); }
+.coach-dots i.now{ background: var(--gold); }
+.coach-lang{ margin-left:auto; background:none; border:1px solid var(--line); color: var(--ink-2); font: inherit; font-size:11.5px; padding: 2px 7px; border-radius: var(--r-sm); cursor:pointer; }
+.coach-lang:hover{ border-color: var(--gold); color: var(--ink); }
+.coach-title{ font-family: var(--display); font-weight:700; font-size:16px; margin: 8px 0 4px; color: var(--ink); }
+.coach-card.urgent .coach-title{ color: var(--up); }
+.coach-text{ font-size:13.5px; line-height:1.5; color: var(--ink-2); }
+.coach-actions{ display:flex; align-items:center; gap:8px; margin-top:12px; }
+.coach-gap{ flex:1; }
+.coach-skip{ background:none; border:none; padding:0; color: var(--ink-dim); font: inherit; font-size:12px; cursor:pointer; text-decoration: underline; text-underline-offset: 3px; }
+.coach-skip:hover{ color: var(--ink); }
+.coach-next.ghosty{ background: transparent; color: var(--gold); border-color: rgba(227,179,65,.5); }
+.coach-toggle.on{ color: var(--gold); }
+.coach-card button:focus-visible, .coach-lang:focus-visible{ outline: 2px solid var(--gold); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce){ .coach-ring, .coach-ring.show, .coach-card{ animation:none; transition:none; } }

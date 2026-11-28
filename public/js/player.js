@@ -64,7 +64,11 @@
   }
   function companyValue(t) {
     if (t.capital == null) return null;
-    return t.capital + t.inventory * 10 + t.techLevel * 500 + t.capacityLevel * 500;
+    return t.capital + t.inventory * 10 + (t.upgradeBook || 0) * 0.5;
+  }
+  function money2(n) {
+    const v = Number(n) || 0;
+    return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 });
   }
 
   const wafer = window.WaferMap ? WaferMap($('wafer')) : null;
@@ -569,6 +573,7 @@
     const tags = [];
     if (s.finalPrice) tags.push('Final price ×' + s.finalPrice);
     if (s.finalQty) tags.push('Final quantity ×' + s.finalQty);
+    if (s.finalProduction) tags.push('Production order ×' + s.finalProduction);
     const ups = (s.techBuys || 0) + (s.capBuys || 0);
     if (ups) tags.push(ups + ' upgrade' + (ups > 1 ? 's' : '') + ' (' + money(s.investSpent) + ')');
     if (s.lockIns) tags.push('Locked in ×' + s.lockIns);
@@ -647,7 +652,7 @@
       $('hdr-demand').textContent = payload.totalDemand.toLocaleString();
       $('tip-demand').setAttribute(
         'data-tip',
-        'Apple buys ' + payload.totalDemand.toLocaleString() + ' chips in total this round (' + payload.demandPerTeam + ' × ' + payload.teams.length + ' teams) from one shared pool. The best-scoring sellers are filled first; the rest can sell nothing.'
+        'Apple buys ' + payload.totalDemand.toLocaleString() + ' chips in total right now (' + payload.demandPerTeam + ' × ' + payload.teams.length + ' teams), best-scoring sellers first. This moves live: Apple buys more when the average price on the board is low, less when it is high' + (payload.baseDemandPerTeam ? ' (' + payload.baseDemandPerTeam + ' per team at a $50 average)' : '') + '.'
       );
     }
     if (payload.timeLeft != null && lastTimeLeft == null) updateTimer(payload.timeLeft);
@@ -665,7 +670,8 @@
     $('my-capital').className = 'v' + (me.capital < 0 ? ' neg' : '');
     $('my-inventory').textContent = me.inventory.toLocaleString();
     $('my-value').textContent = money(companyValue(me));
-    $('inventory-hint').textContent = 'In stock: ' + me.inventory;
+    $('inventory-hint').textContent = 'Can sell: ' + (me.sellable != null ? me.sellable : me.inventory);
+    renderProduction(me, payload);
 
     renderDots('tech-dots', me.techLevel);
     renderDots('cap-dots', me.capacityLevel);
@@ -686,7 +692,7 @@
 
     const priceInput = $('in-price');
     const qtyInput = $('in-qty');
-    qtyInput.max = me.inventory;
+    qtyInput.max = me.sellable != null ? me.sellable : me.inventory;
     if (payload.maxPrice) {
       priceInput.max = payload.maxPrice;
       $('price-cap-hint').textContent = 'Cap $' + payload.maxPrice.toLocaleString();
@@ -711,6 +717,44 @@
     priceTimer = setTimeout(() => {
       socket.emit('UPDATE_INPUT', { roomCode: myRoomCode, teamId: myTeamId, price: Number($('in-price').value) || 0, quantity: Number($('in-qty').value) || 0 });
     }, 120);
+  }
+  // Production order is sent on its own so the server can keep "offer
+  // everything" in sync when the order changes.
+  let prodTimer = null;
+  function sendProductionUpdate() {
+    clearTimeout(prodTimer);
+    prodTimer = setTimeout(() => {
+      socket.emit('UPDATE_INPUT', { roomCode: myRoomCode, teamId: myTeamId, production: Math.max(0, Number($('in-prod').value) || 0) });
+    }, 150);
+  }
+
+  // ---------- production panel ----------
+  function renderProduction(me, payload) {
+    if (me.unitCost == null) return;
+    $('prod-unit').textContent = money2(me.unitCost);
+    $('prod-forced').textContent = (me.producedThisRound || 0) + ' (' + money(me.forcedCostThisRound) + ')';
+    $('prod-cap').textContent = me.standardCapacity + ' / ' + me.maxProduction;
+    $('prod-max-hint').textContent = '— up to ' + (me.maxExtraProduction || 0) + ' more';
+    const input = $('in-prod');
+    input.max = me.maxExtraProduction || 0;
+    if (document.activeElement !== input) input.value = me.extraProduction || 0;
+    input.disabled = me.locked;
+    document.querySelectorAll('.prod-input .step').forEach((b) => (b.disabled = me.locked));
+    const q = $('prod-quote');
+    if (me.extraProduction > 0) {
+      const ot = me.extraOvertimeUnits || 0;
+      q.innerHTML =
+        '<b>+' + me.extraProduction + ' chips</b> for <b>' + money(me.extraProductionCost) + '</b>, paid when the round ends' +
+        (ot ? ' · <span class="ot">' + ot + ' at overtime (' + money2(me.unitCost * 1.5) + ' each)</span>' : '');
+    } else {
+      q.textContent = 'No extra chips ordered. You can sell the ' + me.inventory + ' in stock.';
+    }
+    const prodCost = (me.forcedCostThisRound || 0) + (me.extraProductionCost || 0);
+    $('my-prodcost').textContent = money(prodCost);
+    const m = $('margin-hint');
+    const margin = (Number($('in-price').value) || me.price) - me.unitCost;
+    m.textContent = 'Margin ' + (margin >= 0 ? '+' : '') + money2(margin) + '/chip';
+    m.classList.toggle('neg', margin < 0);
   }
 
   function updateTimer(timeLeft) {
@@ -769,7 +813,9 @@
       tr.innerHTML =
         '<td><b>' + (idx === 0 ? '<span class="star-icon">' + Icons.star + '</span> ' : '') + escapeHtml(r.teamName) + '</b></td>' +
         '<td>$' + r.price + '</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
-        '<td>' + r.unsoldInventory + '</td><td>' + r.techLevel + '</td><td>' + r.capacityLevel + '</td>' +
+        '<td>' + (r.unitsMade != null ? r.unitsMade : '—') + '</td><td>' + (r.productionCost != null ? money(r.productionCost) : '—') + '</td>' +
+        '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + (r.profit != null ? money(r.profit) : '—') + '</td>' +
+        '<td>' + r.unsoldInventory + '</td>' +
         '<td class="' + valCls + '">' + (r.companyValue != null ? money(r.companyValue) : '—') + '</td>';
       body.appendChild(tr);
     });
@@ -814,7 +860,8 @@
       row.innerHTML =
         '<div class="rank">' + (idx === 0 ? Icons.star : '') + (idx + 1) + '</div>' +
         '<div class="name"><b>' + escapeHtml(t.teamName) + '</b>' + (t.teamId === myTeamId ? ' <span class="badge badge-you">You</span>' : '') +
-        '<div class="breakdown">Cash ' + money(t.capital) + ' + ' + t.inventory + ' chips (' + money(t.inventory * 10) + ') + Tech ' + t.techLevel + ' (' + money(t.techLevel * 500) + ') + Capacity ' + t.capacityLevel + ' (' + money(t.capacityLevel * 500) + ')' +
+        '<div class="breakdown">Cash ' + money(t.capital) + ' + ' + t.inventory + ' chips (' + money(t.inventory * 10) + ') + upgrades ' + money((t.upgradeBook || 0) * 0.5) + ' (Tech ' + t.techLevel + ', Capacity ' + t.capacityLevel + ')' +
+        (t.totals ? ' · revenue ' + money(t.totals.revenue) + ', production ' + money(t.totals.productionCost) : '') +
         (mvp && mvp.total > 0 ? ' · MVP ' + escapeHtml(mvp.memberName) : '') + '</div></div>' +
         '<div class="value">' + money(t.companyValue) + '</div>';
       el.appendChild(row);
@@ -867,7 +914,7 @@
         cubicInterpolationMode: 'monotone',
         spanGaps: true
       }));
-    const valueData = seriesFor((r) => (r.companyValue != null ? r.companyValue : r.capital + r.unsoldInventory * 10 + r.techLevel * 500 + r.capacityLevel * 500));
+    const valueData = seriesFor((r) => r.companyValue);
     const priceData = seriesFor((r) => r.price);
     const mpData = [{ label: 'Market price', data: history.map((h) => h.marketPrice), borderColor: '#e3b341', backgroundColor: '#e3b341', cubicInterpolationMode: 'monotone' }];
     charts.value = new Chart($('chart-value').getContext('2d'), { type: 'line', data: { labels, datasets: valueData }, options: chartOptions() });
@@ -877,9 +924,9 @@
 
   function downloadMatchCSV() {
     if (!lastHistory || !lastHistory.length) return;
-    const rows = [['round', 'marketPrice', 'shockTitle', 'teamName', 'price', 'quantityOffered', 'quantitySold', 'revenue', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
+    const rows = [['round', 'marketPrice', 'appleDemandPerTeam', 'shockTitle', 'teamName', 'price', 'unitCost', 'unitsMade', 'productionCost', 'quantityOffered', 'quantitySold', 'revenue', 'profit', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
     lastHistory.forEach((h) =>
-      h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.shock ? h.shock.title : '', r.teamName, r.price, r.quantityOffered, r.quantitySold, r.revenue, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore]))
+      h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.demandPerTeam, h.shock ? h.shock.title : '', r.teamName, r.price, r.unitCost, r.unitsMade, r.productionCost, r.quantityOffered, r.quantitySold, r.revenue, r.profit, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore]))
     );
     const csv = rows.map((row) => row.map((cell) => { const s = String(cell == null ? '' : cell); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
@@ -984,6 +1031,16 @@
   $('btn-undo-cap').addEventListener('click', () => undo('capacity', 'btn-undo-cap'));
   $('in-price').addEventListener('input', sendInputUpdate);
   $('in-qty').addEventListener('input', sendInputUpdate);
+  $('in-prod').addEventListener('input', sendProductionUpdate);
+  document.querySelectorAll('.prod-input .step').forEach((b) =>
+    b.addEventListener('click', () => {
+      const input = $('in-prod');
+      const max = Number(input.max) || 0;
+      input.value = Math.max(0, Math.min(max, (Number(input.value) || 0) + Number(b.dataset.step)));
+      Sound.tick();
+      sendProductionUpdate();
+    })
+  );
   $('btn-lockin').addEventListener('click', () => {
     const price = Number($('in-price').value) || 0;
     const qty = Number($('in-qty').value) || 0;
@@ -991,6 +1048,10 @@
     if (qty === 0 && price === 0) warning = "Your price is $0 and you're offering 0 chips. Apple can't buy anything from you this round.";
     else if (qty === 0) warning = "You're offering 0 chips. Apple can't buy anything from you this round.";
     else if (price === 0) warning = 'Your price is $0. Apple would get your chips for free.';
+    else {
+      const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
+      if (me && me.unitCost && price < me.unitCost) warning = 'Your price ($' + price + ') is below what each chip costs you to make (' + money2(me.unitCost) + '). Every chip you sell loses money.';
+    }
     const doLock = () => {
       Sound.lockIn();
       Juice.squish($('btn-lockin'));
@@ -1108,7 +1169,16 @@
     if (!lastState) return null;
     return Object.assign({}, lastState, { myTeamId, timeLeft: lastTimeLeft });
   }
-  const analyst = Analyst.mount({ mode: 'player', getState: analystState });
+  const analyst = Analyst.mount({ mode: 'player', getState: analystState, socket, roomCode: () => myRoomCode });
+
+  // ---------- step-by-step guide ----------
+  const coach = Coach.mount({
+    toggleButton: $('btn-guide'),
+    getState: () => {
+      if (!lastState) return null;
+      return { round: lastState.round, phase: lastState.phase, timeLeft: lastTimeLeft, me: lastState.teams.find((t) => t.teamId === myTeamId) || null };
+    }
+  });
 
   injectIcons();
   updateSoundToggleIcon();

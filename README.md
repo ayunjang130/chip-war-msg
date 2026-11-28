@@ -7,6 +7,49 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v4 — step-by-step guide + free-form Analyst
+
+**Guide** (`public/js/coach.js`). The player screen rings the one thing to do next (gold outline) with a small card that says what it is, in English or Korean (switchable on the card; defaults to the browser language). It never blocks the screen, since the round timer is live.
+
+- Round 1 walks through the whole ticket in order, with a light spotlight: news → order board → upgrades → production → price → quantity → Analyst → Lock in → wait.
+- Later rounds keep the same order with one-line cards and no dimming.
+- It follows the game: locking in (or a teammate locking in) moves past the lock step; with 30 seconds left it jumps to Lock in. The lobby, results and final screens each get a short card too.
+- **Guide** in the top bar turns it off or back on (remembered per browser).
+
+**Free-form Analyst** (`assistant.js`, `ASSISTANT_ASK` in `server.js`). The quick-answer buttons still run in the browser, free and instant. Anything typed goes to the server and, if `ANTHROPIC_API_KEY` is set, is answered by Claude Haiku 5.5 (streamed). The model gets:
+
+- a rule sheet generated from `engine.CONFIG` and this room's settings, so it can't drift from the real rules;
+- a snapshot built on the server with the same hidden-information rules as the screens (rival cash is never included for players);
+- the browser simulator's numbers for that moment (best price, best production order, upgrade what-ifs).
+
+It replies in the language it was asked in, remembers the last few turns, and declines off-topic requests.
+
+Limits (in `assistant.js`): one question per 2.5 s per person, 12 per person per round, 400 per room, and 3,000 per server per day (`ASSISTANT_DAILY_LIMIT`). With no key, or past a limit, the Analyst answers offline as before; its header badge shows **AI** or **Offline**. Optional overrides: `ANTHROPIC_ASSISTANT_MODEL`, and `ANTHROPIC_BASE_URL` for testing against a mock.
+
+Cost: a question is about 4–5k input tokens and a few hundred output tokens. At Haiku 5.5's $0.10 / $0.50 per million tokens, that is roughly $0.0005–0.001 per question, so about $1 per 1,000 questions. This is billed to the API account that owns the key, not to a claude.ai subscription.
+
+## v3 — production cost system
+
+Before v3 chips were free (100 + 50 per Capacity level appeared every round), so prices had no floor. v3 adds a full cost side, balanced with a simulator (`tools/balance.js`; 5 strategy bots × hundreds of matches):
+
+| Rule | Value | Where |
+| --- | --- | --- |
+| Forced batch every round, paid at round start | 50 chips | `CONFIG.MIN_PRODUCTION` |
+| Unit cost | $15 + $2 × Tech − $1 × Capacity (× shock × inflation) | `calcUnitCost` |
+| Standard output (normal cost) | 100 + 50 × Capacity | `calcStandardCapacity` |
+| Overtime above standard | 1.5× unit cost, up to 1.5× standard | `calcProductionCost`, `calcMaxProduction` |
+| Extra production order | set during the round, made + paid at resolution, before Apple buys | `server.js` `resolveRound` |
+| Apple max price (price cap) | $90, host-adjustable live | `CONFIG.APPLE_MAX_PRICE` (replaces "3× last Market Price") |
+| Price-sensitive demand | 70/team at a $50 average price, × (1 + 0.8 × (50 − avg)/50), 40%–160% | `calcDemandPerTeam` |
+| Tech performance bonus | Apple scores price ÷ (1 + 0.08 × Tech); revenue uses the real price | `calcEffectivePrice` |
+| Upgrade costs | Tech $1,000, Capacity $800, ×1.5 each | `CONFIG.*_UPGRADE_COST` |
+| Company Value | cash + unsold × $10 + 50% of upgrade spend | `calcCompanyValue` |
+| New shocks | Wafer Shortage (+30–60% unit cost), Yield Breakthrough (−20–35%) | `getShockTemplates` |
+
+Why the extra rules: with production cost alone, teams under-produce, supply falls below demand, everyone sells at the cap, and the "3× last Market Price" cap tripled every round (simulated Market Price went $148 → $1,546). Apple's max price plus price-sensitive demand give the market a ceiling to match the new cost floor; Market Price now settles around $50–56. The original rules also let a no-investment price strategy win most matches (Tech strategies 0%); cheaper upgrades, 50% book value and the Tech performance bonus bring every strategy into a 20–25% win-rate band (all-in Tech ~7%, intentionally risky).
+
+UI: the order ticket has a Production section (unit cost, forced batch, standard/max, extra order with live cost and overtime warning, margin per chip). Results show units made, production cost and profit. The host can set Apple's max price. The Analyst runs the same cost and demand math and adds "How many to make?".
+
 ## v2.1 — what changed in this release
 
 - **Projector view (`/broadcast`) rebuilt as a stock board.** Each company's
@@ -35,8 +78,10 @@ State lives in server memory only — no database.
   `/guide/`. If you deploy it on its own domain, set `GAME_URL` at the
   bottom of `official-site/index.html` so its Play / Host buttons point to
   the game.
-- **MSG Analyst** (`js/analyst.js`) — an assistant built into every screen
-  that runs 100% in the browser: no API key, no external AI. It ports the
+- **MSG Analyst** (`js/analyst.js`) — an assistant built into every screen.
+  Its quick-answer buttons run 100% in the browser; free-typed questions use
+  Claude when the server has `ANTHROPIC_API_KEY` (see v4 above), otherwise
+  they are matched by keyword offline. It ports the
   engine's purchase algorithm, so "best price", "buy Tech?", "rivals" and
   "brief me" are exact simulations on what your team can already see, plus
   a rules knowledge base. Answers in English or Korean (it replies in
@@ -330,7 +375,8 @@ pay-as-you-go billing from a claude.ai subscription), then add it as an
 environment variable named `ANTHROPIC_API_KEY` in your host's dashboard
 (Render: your service → **Environment** tab → **Add Environment Variable**).
 Cost is small per call (a short Haiku request each round) but real. The
-lobby screen on `/host` shows whether it's currently active.
+lobby screen on `/host` shows whether it's currently active. The same key
+also turns on the free-form Analyst (v4).
 
 ## Live purchase-rank preview
 

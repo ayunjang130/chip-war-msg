@@ -86,7 +86,7 @@
   function renderAiStatus(aiEnabled) {
     $('ai-shock-status').textContent = aiEnabled
       ? 'Market shocks are written live by an AI model each round.'
-      : 'Market shocks come from the built-in library of 14 events (no ANTHROPIC_API_KEY on the server).';
+      : 'Market shocks come from the built-in library of 16 events (no ANTHROPIC_API_KEY on the server).';
   }
 
   // ---------- shock ----------
@@ -161,6 +161,8 @@
     set('cfg-capital', config.startingCapital);
     set('cfg-inflation', config.inflationRatePerRound);
     set('cfg-volatility', config.marketVolatility);
+    set('cfg-applemax', config.appleMaxPrice);
+    set('live-cfg-applemax', config.appleMaxPrice);
     $('team-max').textContent = config.maxTeams;
     set('live-cfg-demand', config.demandPerTeam);
     set('live-cfg-timer', config.roundTimerSeconds);
@@ -204,7 +206,8 @@
         maxTeams: Number($('cfg-maxteams').value) || 8,
         startingCapital: Number($('cfg-capital').value) || 5000,
         inflationRatePerRound: Number($('cfg-inflation').value) || 0,
-        marketVolatility: Number($('cfg-volatility').value) || 1
+        marketVolatility: Number($('cfg-volatility').value) || 1,
+        appleMaxPrice: Number($('cfg-applemax').value) || 90
       }
     });
     flash('config-saved-hint', 'Saved');
@@ -215,7 +218,8 @@
       config: {
         demandPerTeam: Number($('live-cfg-demand').value) || 70,
         roundTimerSeconds: Number($('live-cfg-timer').value) || 180,
-        marketVolatility: Number($('live-cfg-volatility').value) || 1
+        marketVolatility: Number($('live-cfg-volatility').value) || 1,
+        appleMaxPrice: Number($('live-cfg-applemax').value) || 90
       }
     });
     flash('live-config-saved-hint', 'Applied. Timer changes start next round.');
@@ -287,7 +291,7 @@
     $('round-track').innerHTML = html;
   }
   function teamValue(t) {
-    return t.companyValue != null ? t.companyValue : t.capital + t.inventory * 10 + t.techLevel * 500 + t.capacityLevel * 500;
+    return t.companyValue != null ? t.companyValue : t.capital + t.inventory * 10 + (t.upgradeBook || 0) * 0.5;
   }
   function renderLiveTable(payload) {
     $('live-round').textContent = payload.round;
@@ -307,7 +311,9 @@
         '<td><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(t.teamName) + '</b>' +
         (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + t.members.filter((m) => m.connected).length + '/' + t.memberCount + ' online</span>') + '</td>' +
         '<td><span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></td>' +
-        '<td>$' + t.price + '</td><td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
+        '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? '$' + t.unitCost : '—') + '</td>' +
+        '<td>' + (t.producedThisRound || 0) + (t.extraProduction ? ' + ' + t.extraProduction : '') + '</td>' +
+        '<td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
         '<td class="' + (t.capital < 0 ? 'chg-up' : '') + '">' + (t.capital != null ? money(t.capital) : '—') + '</td>' +
         '<td>' + money(teamValue(t)) + '</td>' +
         '<td><button class="btn btn-ghost btn-sm" data-kick-live="' + t.teamId + '" data-name="' + escapeHtml(t.teamName) + '" type="button">Remove</button></td>';
@@ -318,7 +324,7 @@
   }
 
   function contribCard(teamName, teamId, members) {
-    const total = members.reduce((s, m) => s + (m.total || 0), 0);
+    const total = Math.round(members.reduce((s, m) => s + (m.total || 0), 0) * 10) / 10;
     const sorted = members.slice().sort((a, b) => (b.total || 0) - (a.total || 0));
     return (
       '<div><div style="display:flex; align-items:center; gap:8px; margin-bottom:6px;"><span class="dot" style="background:' + colorFor(teamId) + '"></span><b>' + escapeHtml(teamName) + '</b><span class="muted" style="margin-left:auto; font-size:12px;">' + total + ' pts</span></div>' +
@@ -329,6 +335,7 @@
           const ups = (s.techBuys || 0) + (s.capBuys || 0);
           const bits = [];
           if (s.finalPrice) bits.push('price ×' + s.finalPrice);
+          if (s.finalProduction) bits.push('production ×' + s.finalProduction);
           if (ups) bits.push(ups + ' upgrade' + (ups > 1 ? 's' : ''));
           if (s.lockIns) bits.push('lock ×' + s.lockIns);
           const edits = (s.priceEdits || 0) + (s.qtyEdits || 0);
@@ -376,7 +383,10 @@
       if (i === 0) tr.classList.add('winner');
       tr.innerHTML =
         '<td><span class="dot" style="background:' + colorFor(r.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(r.teamName) + '</b></td>' +
-        '<td>$' + r.price + '</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td><td>' + r.unsoldInventory + '</td><td>' + (r.companyValue != null ? money(r.companyValue) : '—') + '</td>';
+        '<td>$' + r.price + '</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
+        '<td>' + (r.productionCost != null ? money(r.productionCost) : '—') + '</td>' +
+        '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + (r.profit != null ? money(r.profit) : '—') + '</td>' +
+        '<td>' + r.unsoldInventory + '</td><td>' + (r.companyValue != null ? money(r.companyValue) : '—') + '</td>';
       body.appendChild(tr);
     });
   }
@@ -393,7 +403,8 @@
       row.innerHTML =
         '<div class="rank">' + (idx === 0 ? Icons.star : '') + (idx + 1) + '</div>' +
         '<div class="name"><b>' + escapeHtml(t.teamName) + '</b>' + (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : '') +
-        '<div class="breakdown">Cash ' + money(t.capital) + ' + ' + t.inventory + ' chips + Tech ' + t.techLevel + ' + Capacity ' + t.capacityLevel + '</div></div>' +
+        '<div class="breakdown">Cash ' + money(t.capital) + ' + ' + t.inventory + ' chips + upgrades ' + money((t.upgradeBook || 0) * 0.5) + ' (Tech ' + t.techLevel + ', Capacity ' + t.capacityLevel + ')' +
+        (t.totals ? ' · revenue ' + money(t.totals.revenue) + ', production ' + money(t.totals.productionCost) + ', upgrades ' + money(t.totals.upgradeSpend) : '') + '</div></div>' +
         '<div class="value">' + money(t.companyValue) + '</div>';
       el.appendChild(row);
     });
@@ -440,7 +451,7 @@
         cubicInterpolationMode: 'monotone',
         spanGaps: true
       }));
-    charts.value = new Chart($('chart-value').getContext('2d'), { type: 'line', data: { labels, datasets: seriesFor((r) => (r.companyValue != null ? r.companyValue : r.capital + r.unsoldInventory * 10 + r.techLevel * 500 + r.capacityLevel * 500)) }, options: chartOptions() });
+    charts.value = new Chart($('chart-value').getContext('2d'), { type: 'line', data: { labels, datasets: seriesFor((r) => r.companyValue) }, options: chartOptions() });
     charts.price = new Chart($('chart-price').getContext('2d'), { type: 'line', data: { labels, datasets: seriesFor((r) => r.price) }, options: chartOptions() });
     charts.mp = new Chart($('chart-mp').getContext('2d'), { type: 'line', data: { labels, datasets: [{ label: 'Market price', data: history.map((h) => h.marketPrice), borderColor: '#e3b341', backgroundColor: '#e3b341', cubicInterpolationMode: 'monotone' }] }, options: chartOptions() });
   }
@@ -458,19 +469,19 @@
   }
   $('btn-download-csv').addEventListener('click', () => {
     if (!lastHistory.length) return;
-    const rows = [['round', 'marketPrice', 'shockTitle', 'teamName', 'price', 'quantityOffered', 'quantitySold', 'revenue', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
-    lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.shock ? h.shock.title : '', r.teamName, r.price, r.quantityOffered, r.quantitySold, r.revenue, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore])));
+    const rows = [['round', 'marketPrice', 'appleDemandPerTeam', 'shockTitle', 'teamName', 'price', 'unitCost', 'unitsMade', 'productionCost', 'quantityOffered', 'quantitySold', 'revenue', 'profit', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
+    lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.demandPerTeam, h.shock ? h.shock.title : '', r.teamName, r.price, r.unitCost, r.unitsMade, r.productionCost, r.quantityOffered, r.quantitySold, r.revenue, r.profit, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore])));
     downloadCSV(rows, 'chip-war-match-' + (myRoomCode || 'data') + '.csv');
   });
   // Contribution report - one row per person, ready for grading or the
   // club's point ledger.
   $('btn-download-contrib').addEventListener('click', () => {
     if (!lastFinal) return;
-    const rows = [['team', 'finalRank', 'teamCompanyValue', 'member', 'sharePct', 'totalPts', 'pricingPts', 'investmentPts', 'lockInPts', 'talkPts', 'finalPriceSet', 'finalQtySet', 'techBought', 'capacityBought', 'investSpent', 'lockIns', 'priceEdits', 'qtyEdits', 'undos', 'teamMsgs', 'allTeamsMsgs']];
+    const rows = [['team', 'finalRank', 'teamCompanyValue', 'member', 'sharePct', 'totalPts', 'pricingPts', 'investmentPts', 'lockInPts', 'talkPts', 'finalPriceSet', 'finalQtySet', 'finalProductionSet', 'techBought', 'capacityBought', 'investSpent', 'lockIns', 'priceEdits', 'qtyEdits', 'undos', 'teamMsgs', 'allTeamsMsgs']];
     lastFinal.leaderboard.forEach((t, idx) => {
       (t.contributions || []).forEach((m) => {
         const s = m.stats || {};
-        rows.push([t.teamName, idx + 1, t.companyValue, m.memberName, m.share, m.total, m.pricing, m.investment, m.execution, m.communication, s.finalPrice, s.finalQty, s.techBuys, s.capBuys, s.investSpent, s.lockIns, s.priceEdits, s.qtyEdits, s.undos, s.teamMsgs, s.globalMsgs]);
+        rows.push([t.teamName, idx + 1, t.companyValue, m.memberName, m.share, m.total, m.pricing, m.investment, m.execution, m.communication, s.finalPrice, s.finalQty, s.finalProduction || 0, s.techBuys, s.capBuys, s.investSpent, s.lockIns, s.priceEdits, s.qtyEdits, s.undos, s.teamMsgs, s.globalMsgs]);
       });
     });
     downloadCSV(rows, 'chip-war-contribution-' + (myRoomCode || 'data') + '.csv');
@@ -594,7 +605,7 @@
     if (!lastState) return null;
     return Object.assign({}, lastState, { timeLeft: lastTimeLeft });
   }
-  const analyst = Analyst.mount({ mode: 'host', getState: analystState });
+  const analyst = Analyst.mount({ mode: 'host', getState: analystState, socket, roomCode: () => myRoomCode });
 
   injectIcons();
   updateSoundToggleIcon();

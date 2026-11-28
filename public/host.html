@@ -121,13 +121,17 @@
           <button class="disclosure" id="btn-toggle-advanced" type="button"><span class="icon-slot" data-icon="chevronRight"></span>Advanced settings</button>
           <div id="advanced-settings" style="display:none; margin-top:12px;">
             <div class="field">
-              <label for="cfg-demand">Apple demand per team <i class="info-tip" data-tip="Total demand = this × number of teams. The default 70 is below the free production of 100 per round, so not everyone can sell out.">i</i></label>
+              <label for="cfg-demand">Apple demand per team <i class="info-tip" data-tip="What Apple buys per team when the average price is $50. Total = this × teams, and it rises or falls (40%-160%) as prices on the board fall or rise.">i</i></label>
               <input id="cfg-demand" type="number" min="10" step="10" value="70">
               <div class="hint-text" id="total-demand-hint">—</div>
             </div>
             <div class="field"><label for="cfg-capital">Starting budget ($)</label><input id="cfg-capital" type="number" min="500" step="500" value="5000"></div>
             <div class="field">
-              <label for="cfg-inflation">Inflation per round <i class="info-tip" data-tip="Compounds onto every upgrade cost each round. 0.05 = 5% pricier per round, on top of the normal 1.5× per purchase.">i</i></label>
+              <label for="cfg-applemax">Apple's max price ($) <i class="info-tip" data-tip="The most Apple will pay per chip, so it's also the price cap. Chips cost $15 to make at Tech 0, so this sets the widest possible margin. Can be changed mid-match.">i</i></label>
+              <input id="cfg-applemax" type="number" min="20" max="500" step="5" value="90">
+            </div>
+            <div class="field">
+              <label for="cfg-inflation">Inflation per round <i class="info-tip" data-tip="Compounds onto upgrade costs AND the cost of making each chip, every round. 0.05 = 5% pricier per round.">i</i></label>
               <input id="cfg-inflation" type="number" min="0" max="0.5" step="0.01" value="0">
             </div>
             <div class="field">
@@ -162,7 +166,7 @@
             <button class="btn btn-go btn-sm" id="btn-next-round" type="button"><span class="icon-slot" data-icon="play"></span>Start next round now</button></div>
           <div style="overflow-x:auto;">
             <table class="host-table">
-              <thead><tr><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th><th>Unsold</th><th>Value</th></tr></thead>
+              <thead><tr><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th><th>Prod. cost</th><th>Profit</th><th>Unsold</th><th>Value</th></tr></thead>
               <tbody id="live-results-body"></tbody>
             </table>
           </div>
@@ -173,7 +177,7 @@
           <div class="panel-head"><h3><span class="icon-slot" data-icon="activity"></span>Live team status</h3><span class="hint-text" style="margin:0;">Cash is visible only to you and each team</span></div>
           <div style="overflow-x:auto;">
             <table class="host-table">
-              <thead><tr><th>Team</th><th>Lock</th><th>Price</th><th>Qty</th><th>Tech</th><th>Cap</th><th>Cash</th><th>Value</th><th></th></tr></thead>
+              <thead><tr><th>Team</th><th>Lock</th><th>Price</th><th>Unit cost</th><th>Making</th><th>Offer</th><th>Tech</th><th>Cap</th><th>Cash</th><th>Value</th><th></th></tr></thead>
               <tbody id="live-table-body"></tbody>
             </table>
           </div>
@@ -190,10 +194,11 @@
         <div class="panel">
           <div class="panel-head"><h3>Live settings</h3><span class="hint-text" id="live-config-saved-hint" style="margin:0;"></span></div>
           <div class="panel-body">
-            <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
               <div class="field"><label for="live-cfg-demand">Demand / team</label><input id="live-cfg-demand" type="number" min="10" step="10"></div>
               <div class="field"><label for="live-cfg-timer">Timer (s)</label><input id="live-cfg-timer" type="number" min="30" step="10"></div>
               <div class="field"><label for="live-cfg-volatility">Volatility</label><input id="live-cfg-volatility" type="number" min="0.5" max="2" step="0.1"></div>
+              <div class="field"><label for="live-cfg-applemax">Apple max $</label><input id="live-cfg-applemax" type="number" min="20" max="500" step="5"></div>
             </div>
             <div class="hint-text" id="live-total-demand-hint" style="margin-top:-4px;">—</div>
             <button class="btn btn-sm btn-block" id="btn-live-apply" style="margin-top:10px;">Apply now</button>

@@ -570,14 +570,14 @@
       const d = c ? c.c - c.o : 0;
       return (
         '<div class="bc-results-row' + (idx === 0 ? ' first' : '') + '"><div class="rank">' + (idx + 1) + '</div><div class="name">' + escapeHtml(r.teamName) + '</div>' +
-        '<div>$' + r.price + '</div><div>' + r.quantitySold + '</div><div>' + money(r.revenue) + '</div>' +
+        '<div>$' + r.price + '</div><div>' + r.quantitySold + '</div><div class="' + (r.profit != null ? dirClass(r.profit) : '') + '">' + (r.profit != null ? money(r.profit) : money(r.revenue)) + '</div>' +
         '<div class="' + dirClass(d) + '">' + (r.companyValue != null ? money(r.companyValue) : '—') + ' ' + arrow(d) + '</div></div>'
       );
     });
     showOverlay(
       'Market closed',
       'Round ' + payload.round + ' results',
-      ['', 'Company', 'Price', 'Sold', 'Revenue', 'Value'],
+      ['', 'Company', 'Price', 'Sold', 'Profit', 'Value'],
       rows,
       payload.isFinalRound ? 'Final standings next.' : 'Candles update when this closes. Round ' + (payload.round + 1) + ' opens shortly.',
       payload.isFinalRound ? 0 : 11000

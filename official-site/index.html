@@ -181,22 +181,24 @@
   <main>
     <section id="premise">
       <h2>The premise</h2>
-      <p>Apple needs chips, and your company makes them. So do your rivals. Every round, Apple has a fixed amount it will buy, and it buys from the sellers it likes best first. Whoever is left at the end of the queue may sell nothing at all.</p>
-      <p>You control three things: <strong>how much you charge</strong>, <strong>how many chips you offer</strong>, and <strong>what you invest in</strong>. Everyone sees everyone else's price and quantity change live, as they type. That is where the bluffing, undercutting and deal-making happens.</p>
+      <p>Apple needs chips, and your company makes them. So do your rivals. Every chip costs money to make, Apple will only buy so many, and it buys from the sellers it likes best first. Whoever is left at the end of the queue may sell nothing at all, and is stuck with chips it already paid for.</p>
+      <p>You control four things: <strong>how many chips you make</strong>, <strong>how much you charge</strong>, <strong>how many you offer</strong>, and <strong>what you invest in</strong>. Everyone sees everyone else's price and quantity change live, as they type. That is where the bluffing, undercutting and deal-making happens.</p>
       <p>After six rounds, the company with the highest <strong>Company Value</strong> wins.</p>
     </section>
 
     <section id="round">
       <h2>How a round works</h2>
       <p>Every round follows the same order. The default timer is three minutes; the round ends early once every team has locked in.</p>
+      <p>First time playing? The game shows you each step in this order: a gold outline marks what to do next, with a short note beside it (English or Korean). Turn it off with <strong>Guide</strong> in the top bar.</p>
       <ol class="timeline">
-        <li><b>Your factory produces chips</b><span>Every company makes 100 chips for free, plus 50 more for each Capacity level it owned when the round started. They are added to whatever you didn't sell last time.</span></li>
+        <li><b>Your fab runs its minimum batch</b><span>Every company automatically makes 50 chips and pays for them on the spot. That's the fixed cost of keeping the factory open. They join whatever you didn't sell last time.</span></li>
         <li><b>The news hits</b><span>One Market Shock is announced. It changes a rule for this round only, for example Apple buys fewer chips, or Tech counts for more.</span></li>
         <li><b>Invest, if you want to</b><span>Buy Tech or Capacity upgrades. Changed your mind? Undo any purchase from this round for a full refund, as long as you haven't locked in.</span></li>
+        <li><b>Order extra chips, if you want them</b><span>Decide how many more to make this round. You see the cost before you commit; it's charged when the round ends, just before Apple buys.</span></li>
         <li><b>Set your price and quantity, live</b><span>Your numbers appear on every team's order board the moment you type them. Your ticket shows your predicted finishing position, updated on every keystroke.</span></li>
         <li><b>Lock in</b><span>Locking in makes your numbers final. If the timer runs out first, whatever is in your boxes is submitted for you.</span></li>
         <li><b>Apple buys</b><span>Apple ranks every company by Competitive Score and buys from the top down until its demand for the round is used up.</span></li>
-        <li><b>Results</b><span>Revenue lands in your cash, unsold chips stay in stock, and a new Market Price is set for next round.</span></li>
+        <li><b>Results</b><span>Your extra chips are paid for, revenue lands in your cash, unsold chips stay in stock, and every team sees its profit for the round.</span></li>
       </ol>
     </section>
 
@@ -204,15 +206,19 @@
       <h2>How Apple chooses</h2>
       <p>Apple scores every company out of 100 on three things, then combines them with weights the host chooses. The defaults are Price 50%, Tech 30%, Capacity 20%.</p>
       <div class="formula">
-        Price score&nbsp;&nbsp;&nbsp;&nbsp;= (highest − yours) ÷ (highest − lowest) × 100<br>
-        <span class="c">&nbsp;&nbsp;cheapest company gets 100, most expensive gets 0. If everyone charges the same, everyone gets 100.</span><br>
+        Adjusted price = your price ÷ (1 + 0.08 × Tech level)<br>
+        <span class="c">&nbsp;&nbsp;Apple pays for performance: each Tech level makes your price look 8% cheaper.</span><br>
+        Price score&nbsp;&nbsp;&nbsp;&nbsp;= (highest − yours) ÷ (highest − lowest) × 100, on adjusted prices<br>
+        <span class="c">&nbsp;&nbsp;cheapest company gets 100, most expensive gets 0. If everyone is level, everyone gets 100.</span><br>
         Tech score&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;= Tech level × 20<br>
         Capacity score = Capacity level × 20<br><br>
         Competitive Score = Price score × 0.5 + Tech score × 0.3 + Capacity score × 0.2
       </div>
       <h3>One shared pool, not a quota</h3>
-      <p>Apple's total demand is <strong>demand per team × number of teams</strong>. With the default of 70 per team and 5 teams, Apple buys 350 chips in total. That pool is filled from the highest score down. Ties go to whoever locked in first.</p>
-      <p>Because every company makes at least 100 chips a round, supply usually beats demand, so the bottom of the ranking gets squeezed. With five companies each offering 100 chips:</p>
+      <p>Apple's total demand is <strong>demand per team × number of teams</strong>, filled from the highest score down. Ties go to whoever locked in first.</p>
+      <p>Apple also reacts to price. At an average price of $50 it buys the base 70 per team. A cheaper market makes it buy more, a pricier one less, anywhere from 40% to 160% of the base. The demand figure on screen moves live as teams type their prices.</p>
+      <div class="formula">Demand per team = 70 × (1 + 0.8 × (50 − average price) ÷ 50)<span class="c">&nbsp;&nbsp;kept between 28 and 112</span></div>
+      <p>With five companies each offering 100 chips into a 350-chip pool, the bottom of the ranking gets squeezed:</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Rank</th><th class="n">Offered</th><th class="n">Sold</th><th>Why</th></tr></thead>
         <tbody>
@@ -223,44 +229,62 @@
           <tr><td><b>5th</b></td><td class="n">100</td><td class="n">0</td><td>Nothing left</td></tr>
         </tbody>
       </table></div>
-      <div class="note">When total supply is <em>below</em> demand, everyone who offers chips sells all of them, whatever their rank. That is the moment a high price pays off, and it lasts only until a rival offers more.</div>
+      <div class="note">When total supply is <em>below</em> demand, everyone who offers chips sells all of them, whatever their rank. That is when a high price pays off, but a higher average price also shrinks how much Apple buys, and no chip sells above Apple's max price of $90.</div>
     </section>
 
     <section id="money">
       <h2>Money, chips and upgrades</h2>
       <p>Every company starts with <strong>$5,000</strong> (the host can change this). Cash can go negative: you're allowed to borrow to invest, and debt simply counts against you at the end.</p>
+      <h3>Production cost</h3>
+      <p>Chips are not free. What one chip costs you depends on your company:</p>
+      <div class="formula">Unit cost = $15 + $2 × Tech level − $1 × Capacity level</div>
+      <p>Advanced chips cost more to make; a bigger fab makes each one cheaper. Each round you pay for the automatic 50-chip batch, plus any extra chips you order.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Capacity level</th><th class="n">Standard output</th><th class="n">Max output</th></tr></thead>
+        <tbody>
+          <tr><td>0</td><td class="n">100</td><td class="n">150</td></tr>
+          <tr><td>1</td><td class="n">150</td><td class="n">225</td></tr>
+          <tr><td>2</td><td class="n">200</td><td class="n">300</td></tr>
+          <tr><td>3</td><td class="n">250</td><td class="n">375</td></tr>
+          <tr><td>5</td><td class="n">350</td><td class="n">525</td></tr>
+        </tbody>
+      </table></div>
+      <p>Chips up to your standard output cost the normal unit cost. Anything beyond it is <strong>overtime at 1.5×</strong>, up to the max. So the more you make, the more each extra chip costs.</p>
+      <p>Example: Tech 0, Capacity 0, unit cost $15. The automatic 50 cost $750. Ordering 80 more: the next 50 cost $15 each, the last 30 cost $22.50 each, $1,425 in total.</p>
       <h3>Upgrade costs</h3>
       <p>Each upgrade costs 1.5× the previous one of the same kind. Both max out at level 5.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Level</th><th class="n">Tech</th><th class="n">Capacity</th></tr></thead>
         <tbody>
-          <tr><td>0 → 1</td><td class="n">$2,000</td><td class="n">$1,500</td></tr>
-          <tr><td>1 → 2</td><td class="n">$3,000</td><td class="n">$2,250</td></tr>
-          <tr><td>2 → 3</td><td class="n">$4,500</td><td class="n">$3,375</td></tr>
-          <tr><td>3 → 4</td><td class="n">$6,750</td><td class="n">$5,063</td></tr>
-          <tr><td>4 → 5</td><td class="n">$10,125</td><td class="n">$7,594</td></tr>
-          <tr><td><b>All five</b></td><td class="n"><b>$26,375</b></td><td class="n"><b>$19,782</b></td></tr>
+          <tr><td>0 → 1</td><td class="n">$1,000</td><td class="n">$800</td></tr>
+          <tr><td>1 → 2</td><td class="n">$1,500</td><td class="n">$1,200</td></tr>
+          <tr><td>2 → 3</td><td class="n">$2,250</td><td class="n">$1,800</td></tr>
+          <tr><td>3 → 4</td><td class="n">$3,375</td><td class="n">$2,700</td></tr>
+          <tr><td>4 → 5</td><td class="n">$5,063</td><td class="n">$4,050</td></tr>
+          <tr><td><b>All five</b></td><td class="n"><b>$13,188</b></td><td class="n"><b>$10,550</b></td></tr>
         </tbody>
       </table></div>
-      <p><strong>Tech</strong> raises your score immediately, so it helps this round. <strong>Capacity</strong> raises your score immediately too, and from next round on you produce 50 extra chips per level. Some Market Shocks and the host's inflation setting can make upgrades cheaper or dearer for a round.</p>
+      <p><strong>Tech</strong>: +20 Tech score, Apple sees your price as 8% cheaper per level, but each chip costs $2 more to make. <strong>Capacity</strong>: +20 Capacity score, +50 standard output and a higher max, and each chip costs $1 less. Both apply the moment you buy. Some Market Shocks and the host's inflation setting can make upgrades and production cheaper or dearer for a round.</p>
       <h3>Price cap and Market Price</h3>
-      <p>The <strong>Market Price</strong> is the average price Apple actually paid last round, weighted by how many chips each company sold. Your price can't go above <strong>3× the Market Price</strong> ($150 in round 1). Premium pricing is allowed; absurd numbers are not.</p>
+      <p>Apple won't pay more than its <strong>max price, $90</strong> by default, so that's the price cap. The <strong>Market Price</strong> is the average price Apple actually paid last round, weighted by how many chips each company sold. It settles somewhere between production cost, which nobody wants to sell below, and Apple's max.</p>
       <h3>Unsold chips</h3>
-      <p>Chips you don't sell stay in stock and can be offered again next round. At the end of the match each one is worth $10.</p>
+      <p>Chips you don't sell stay in stock and can be offered again next round. On the books each one is worth only $10, less than it cost to make, so overproducing loses money.</p>
     </section>
 
     <section id="winning">
       <h2>Winning</h2>
-      <div class="formula">Company Value = cash + unsold chips × $10 + Tech level × $500 + Capacity level × $500</div>
-      <p>The highest Company Value after round 6 wins. Notice what the formula implies: an upgrade that cost $4,500 only stays on your books as $500. Every upgrade has to earn the difference back in sales before the match ends, so a late upgrade is much harder to justify than an early one.</p>
+      <div class="formula">Company Value = cash + unsold chips × $10 + 50% of everything paid for upgrades</div>
+      <p>The highest Company Value after round 6 wins. Notice what the formula implies: an upgrade loses half its price the moment you buy it, and has to earn that back in profit before the match ends. A late upgrade is much harder to justify than an early one, and so is a warehouse full of chips nobody bought.</p>
     </section>
 
     <section id="shocks">
       <h2>Market shocks</h2>
       <p>Each round opens with one news event that bends the rules for that round only. Shocks exist so that no single strategy wins every match. The strength of each one is rolled fresh every time, and the host can turn overall volatility up or down. If the server has an AI key configured, shocks are written live and react to whatever strategy is dominating the room.</p>
       <div class="shock-list">
-        <div><b>Supply Chain Crisis</b>Capacity bonus production falls 25–55%</div>
-        <div><b>Logistics Breakthrough</b>Capacity bonus production rises 15–45%</div>
+        <div><b>Supply Chain Crisis</b>Capacity upgrades add 25–55% less standard output</div>
+        <div><b>Logistics Breakthrough</b>Capacity upgrades add 15–45% more standard output</div>
+        <div><b>Wafer Shortage</b>Every chip costs 30–60% more to make</div>
+        <div><b>Yield Breakthrough</b>Every chip costs 20–35% less to make</div>
         <div><b>Chip Glut</b>Apple buys 25–45% fewer chips</div>
         <div><b>Emergency Restock</b>Apple buys 30–75% more chips</div>
         <div><b>Apple's Quality Push</b>Tech counts far more in the score</div>
@@ -274,7 +298,7 @@
         <div><b>Import Tariff</b>Capacity upgrades cost 40–90% more</div>
         <div><b>Calm Market</b>Standard rules. The most common draw</div>
       </div>
-      <p style="margin-top:16px;">Production shocks only touch the <em>extra</em> chips from Capacity. The free 100 every company makes is never affected.</p>
+      <p style="margin-top:16px;">Output shocks only touch the extra standard output from Capacity upgrades. The base 100 every company has is never affected.</p>
     </section>
 
     <section id="teams">
@@ -296,7 +320,8 @@
         <tbody>
           <tr><td>Your price was the one locked in for the round</td><td class="n">3</td><td><span class="swatch" style="background:var(--gold)"></span>Pricing</td></tr>
           <tr><td>Your quantity was the one locked in</td><td class="n">2</td><td><span class="swatch" style="background:var(--gold)"></span>Pricing</td></tr>
-          <tr><td>Each change to price or quantity</td><td class="n">0.1<br><small>max 2 per round</small></td><td><span class="swatch" style="background:var(--gold)"></span>Pricing</td></tr>
+          <tr><td>Your extra-production order was the one made</td><td class="n">2</td><td><span class="swatch" style="background:var(--gold)"></span>Pricing</td></tr>
+          <tr><td>Each change to price, quantity or production</td><td class="n">0.1<br><small>max 2 per round</small></td><td><span class="swatch" style="background:var(--gold)"></span>Pricing</td></tr>
           <tr><td>Each upgrade you bought and kept</td><td class="n">4</td><td><span class="swatch" style="background:var(--violet)"></span>Investment</td></tr>
           <tr><td>Pressing Lock In</td><td class="n">3</td><td><span class="swatch" style="background:var(--ok)"></span>Lock-ins</td></tr>
           <tr><td>Team message / All Teams message</td><td class="n">0.5 / 1<br><small>max 3 per round</small></td><td><span class="swatch" style="background:var(--teal)"></span>Talk</td></tr>
@@ -307,29 +332,32 @@
 
     <section id="analyst">
       <h2>The Analyst</h2>
-      <p>Every screen has an <strong>Analyst</strong> button. It is an assistant that runs entirely inside your browser: no account, no AI service, nothing sent anywhere. It uses the exact formula the game server uses, fed with the numbers your team can already see.</p>
+      <p>Every screen has an <strong>Analyst</strong> button. Type any question about the game in your own words, in English or Korean: "why didn't we sell?", "테크 지금 사는 게 맞아?", "what does this shock mean for us?". When the host's server has AI turned on (the badge says <strong>AI</strong>), an AI model answers using the rules, what your team can see, and the game's own simulator numbers. It never sees rival teams' cash.</p>
+      <p>The quick buttons below the chat answer instantly inside your browser, with the exact formula the game server uses. Without AI (badge says <strong>Offline</strong>), typed questions are answered the same way by keyword.</p>
       <ul>
         <li><strong>Brief me</strong>: where you'd finish right now and the one or two changes that matter most.</li>
-        <li><strong>Best price</strong>: simulates every price up to the cap with rivals' numbers held fixed and shows where your revenue peaks, plus the highest price that still sells everything you offered.</li>
-        <li><strong>Buy Tech? / Buy Capacity?</strong>: what the next level does to your rank, sales and Company Value this round.</li>
+        <li><strong>Best price</strong>: simulates every price up to the cap with rivals' numbers held fixed and shows your profit at each, plus the highest price that still sells everything you offered.</li>
+        <li><strong>How many to make?</strong>: tries every extra-production order and shows sales, leftovers, cost and profit for each.</li>
+        <li><strong>Buy Tech? / Buy Capacity?</strong>: what the next level does to your rank, sales, unit cost and Company Value this round.</li>
         <li><strong>Rivals, this shock, rules</strong>: who is ahead and by how much, what the round's news means for you, and any rule in this guide.</li>
       </ul>
-      <p>You can ask in English or Korean. Its numbers are exact for the moment you ask, and they change as soon as a rival changes theirs.</p>
+      <p>Its numbers are exact for the moment you ask, and they change as soon as a rival changes theirs. Each person can ask the AI up to 12 questions per round.</p>
     </section>
 
     <section id="strategy">
       <h2>Strategy</h2>
       <p>There is no single right build. Three broad paths, and what each one is exposed to:</p>
       <div class="paths">
-        <div class="path"><b>Price leader</b><p>Stay cheap, invest little, sell in volume. Keeps cash high.</p><span class="tag">Hurt by: Budget Slack, a rival undercutting you, low demand rounds</span></div>
-        <div class="path"><b>Tech premium</b><p>Buy Tech early, charge more, rely on score from quality.</p><span class="tag">Hurt by: Talent War, Quality Scandal, upgrades that never pay back</span></div>
-        <div class="path"><b>Capacity scale</b><p>Build factories, flood the market in later rounds.</p><span class="tag">Hurt by: Supply Chain Crisis, Chip Glut, unsold stock at $10</span></div>
+        <div class="path"><b>Price leader</b><p>Stay cheap, invest little, keep production tight. Lowest costs, thin margins.</p><span class="tag">Hurt by: Budget Slack, a rival undercutting you, low demand rounds</span></div>
+        <div class="path"><b>Tech premium</b><p>Buy Tech early, charge more and still look cheap to Apple. Each chip costs more.</p><span class="tag">Hurt by: Talent War, Wafer Shortage, upgrades that never pay back</span></div>
+        <div class="path"><b>Capacity scale</b><p>Build the fab, make chips cheaply and in volume.</p><span class="tag">Hurt by: Supply Chain Crisis, Chip Glut, leftover stock at $10</span></div>
       </div>
       <h3>Things good teams notice</h3>
       <ul>
-        <li>Compare total supply on the order board with Apple's demand before you set quantity. If supply is short, everyone sells: raise your price.</li>
+        <li>Never price below your unit cost; the ticket shows your margin per chip as you type.</li>
+        <li>Make only what you expect to sell. Compare total supply on the order board with Apple's demand; if supply is short, everyone sells, so raise your price or make more.</li>
         <li>Your price score depends on the <em>spread</em> between the cheapest and dearest company. One rival going very high makes everyone else look cheaper.</li>
-        <li>Upgrades only keep $500 of value. Round 5 and 6 upgrades rarely pay for themselves.</li>
+        <li>Upgrades keep only half their value. Round 5 and 6 upgrades rarely pay for themselves.</li>
         <li>Locking in early wins ties, but shows your hand.</li>
       </ul>
     </section>
@@ -341,7 +369,7 @@
         <li>Press <strong>Projector view</strong> and put that tab on the big screen. Before the match it shows the code and the companies as they list; during the match it shows every company's value as candles, the leaderboard and the activity feed. It never shows cash.</li>
         <li>Players join on their own devices. You need at least 3 teams; fill gaps with bots (Tech, Capacity or Balanced style).</li>
         <li>Adjust settings if you like, then <strong>Ring the opening bell</strong>.</li>
-        <li>During rounds you can pause, resume, end a round early, remove a team, and change demand, timer and volatility live.</li>
+        <li>During rounds you can pause, resume, end a round early, remove a team, and change demand, timer, volatility and Apple's max price live.</li>
         <li>After round 6, download the match data and the contribution report as CSV, or reset the room to play again.</li>
       </ol>
       <h3>Settings</h3>
@@ -351,13 +379,14 @@
           <tr><td><b>Weights</b></td><td>50 / 30 / 20</td><td>How much Apple cares about Price, Tech and Capacity. A heavier Price weight means a price war.</td></tr>
           <tr><td><b>Round timer</b></td><td>180 s</td><td>Time per round. Can change mid-match; applies from the next round.</td></tr>
           <tr><td><b>Max teams</b></td><td>8</td><td>3 to 8 companies.</td></tr>
-          <tr><td><b>Demand per team</b></td><td>70</td><td>Apple's pool = this × teams. Below the free production of 100 on purpose, so not everyone sells out. Live-adjustable.</td></tr>
+          <tr><td><b>Demand per team</b></td><td>70</td><td>What Apple buys per team at a $50 average price; it rises and falls with the prices on the board. Live-adjustable.</td></tr>
+          <tr><td><b>Apple's max price</b></td><td>$90</td><td>The most Apple pays per chip, and so the price cap. Sets how wide margins can get. Live-adjustable.</td></tr>
           <tr><td><b>Starting budget</b></td><td>$5,000</td><td>Each company's opening cash.</td></tr>
-          <tr><td><b>Inflation</b></td><td>0%</td><td>Upgrade costs rise by this much each round, compounding. Rewards early investment.</td></tr>
+          <tr><td><b>Inflation</b></td><td>0%</td><td>Upgrade and production costs rise by this much each round, compounding.</td></tr>
           <tr><td><b>Market volatility</b></td><td>1.0×</td><td>Scales every shock between 0.5× and 2×. Live-adjustable.</td></tr>
         </tbody>
       </table></div>
-      <div class="note">Want AI-written market shocks? Set an <code>ANTHROPIC_API_KEY</code> environment variable on the game server. Without it, the built-in library of 14 events is used, and the game plays exactly the same otherwise.</div>
+      <div class="note">Want AI-written market shocks and an Analyst that answers any question? Set an <code>ANTHROPIC_API_KEY</code> environment variable on the game server. Without it, the built-in library of 16 events is used, the Analyst answers offline, and the game plays exactly the same otherwise.</div>
     </section>
 
     <section id="faq">
