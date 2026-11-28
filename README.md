@@ -7,6 +7,14 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v5 — captain + suggestions, guide timing
+
+**Captain.** On a team, only the captain sets price and quantity (`UPDATE_INPUT` drops price/quantity from anyone else). The captain is `getTeamLeader(team)`: the team's creator, or the earliest connected member while the creator is offline. That's the same person who can post in All Teams. Upgrades, production orders and Lock In stay open to every member.
+
+**Suggestions.** A teammate's price/quantity boxes become a draft (dashed) that syncs don't overwrite. **Suggest** sends it (`TEAM_SUGGEST`; one open suggestion per person, a new one replaces the old). The captain sees each one in the Offer section with **Apply** / **Pass** (`TEAM_SUGGEST_RESOLVE`), and the team channel logs it. Applying sets the numbers and makes the suggester the price/quantity editor, so they get the final-price/quantity points if it's still the number at lock-in. Sending a suggestion counts as a team message for talk points. Suggestions are visible only to the team and the host, and clear each round.
+
+**Guide timing.** The guide's "Lock in now" jump used a fixed 30 s, so a 30 s round skipped straight to it. It now fires at 30 s or a fifth of the round timer, whichever is shorter (minimum 5 s). The Analyst's lock-in reminder uses the same rule. Teammates who aren't the captain get "suggest" wording on the price/quantity steps.
+
 ## v4 — step-by-step guide + free-form Analyst
 
 **Guide** (`public/js/coach.js`). The player screen rings the one thing to do next (gold outline) with a small card that says what it is, in English or Korean (switchable on the card; defaults to the browser language). It never blocks the screen, since the round timer is live.

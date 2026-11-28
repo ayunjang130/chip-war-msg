@@ -60,7 +60,7 @@ function buildRules(engine, room) {
   for (let l = 0; l < C.TECH_MAX; l++) tech.push(money(engine.calcUpgradeCost('tech', l)));
   for (let l = 0; l < C.CAPACITY_MAX; l++) cap.push(money(engine.calcUpgradeCost('capacity', l)));
   return [
-    'GAME: Chip War (MSG), a classroom economics simulation. Each team runs a semiconductor company and sells chips to Apple over ' + C.ROUNDS + ' rounds (' + (cfg.roundTimerSeconds || C.ROUND_TIMER_SECONDS) + 's each). Up to ' + C.MAX_MEMBERS_PER_TEAM + ' people share one company; anyone on the team can change numbers, invest or lock in.',
+    'GAME: Chip War (MSG), a classroom economics simulation. Each team runs a semiconductor company and sells chips to Apple over ' + C.ROUNDS + ' rounds (' + (cfg.roundTimerSeconds || C.ROUND_TIMER_SECONDS) + 's each). Up to ' + C.MAX_MEMBERS_PER_TEAM + ' people share one company. Only the team CAPTAIN (whoever created the team; if they are offline, the earliest connected member) can set Price and Quantity; other members type their numbers and press Suggest, and the captain can Apply (or Pass on) each suggestion in the Offer section. Anyone on the team can buy upgrades, order production and lock in.',
     'WIN: highest Company Value after round ' + C.ROUNDS + '. Company Value = cash + unsold chips x $' + C.ASSET_RATES.inventory + ' + ' + Math.round(C.UPGRADE_BOOK_RATE * 100) + '% of everything paid for upgrades. Cash can go negative (debt counts against value).',
     'STARTING BUDGET: ' + money(cfg.startingCapital || C.INITIAL_CAPITAL) + '. Tech 0, Capacity 0, no chips in stock.',
     'EACH ROUND, IN ORDER: (1) a market shock is announced; (2) the fab automatically makes ' + C.MIN_PRODUCTION + ' chips and that cost is paid immediately; (3) teams may buy Tech/Capacity upgrades (undo allowed this round until lock-in, full refund), order extra production, and set Price and Quantity - every team sees everyone\'s price/quantity/levels live as they type; (4) Lock In makes it final; the round ends when all teams lock or the timer runs out (unlocked teams submit what is in their boxes); (5) extra production is made and paid; (6) Apple buys; unsold chips carry over.',
@@ -71,7 +71,7 @@ function buildRules(engine, room) {
     'PRICE CAP: Apple never pays more than $' + maxPrice + ' (Apple max price, host setting). Market Price = units-sold-weighted average price Apple actually paid last round (information only).',
     'SHOCKS: one per round, only for that round: changes to production output, unit cost (e.g. Wafer Shortage up, Yield Breakthrough down), upgrade costs, demand, or how much Apple values price/tech/capacity. Host "market volatility" scales them.',
     'HIDDEN INFO: every team\'s price, quantity, Tech, Capacity, stock and lock status are public. Cash is visible only to its own team and the host.',
-    'CONTRIBUTION POINTS (per person): your price is the one locked in 3, your quantity or production order 2, each upgrade you bought and kept 4, pressing Lock In 3, edits 0.1 each (max 2/round), chat 0.5 team / 1 all-teams (max 3/round). Only the team leader (earliest connected member) can post in the All Teams channel.',
+    'CONTRIBUTION POINTS (per person): your price is the one locked in 3 (an applied suggestion counts for the person who suggested it), your quantity or production order 2, each upgrade you bought and kept 4, pressing Lock In 3, edits 0.1 each (max 2/round), chat 0.5 team / 1 all-teams (max 3/round). Only the captain can post in the All Teams channel.',
     'SCREEN (player): order board of all teams (top/left), order ticket (Investment, Production with extra-chip order, Offer to Apple = Price + Quantity, Lock In button, Cash/Stock/Company value), Team / All teams chat and Contribution tabs, Analyst button bottom-right. Host console runs the room; a projector view shows company-value candles.'
   ].join('\n');
 }
@@ -103,7 +103,10 @@ function buildSnapshot(ctx) {
         ', price $' + team.price + ', quantity ' + team.quantity + ', ' + (team.locked ? 'LOCKED' : 'not locked') +
         ', next Tech ' + (team.techLevel < 5 ? money(h.upgradeCost(team, 'tech')) : 'maxed') + ', next Capacity ' + (team.capacityLevel < 5 ? money(h.upgradeCost(team, 'capacity')) : 'maxed') + '.'
     );
-    lines.push('Members: ' + team.members.map((m) => m.memberName + (m.connected ? '' : ' (offline)')).join(', ') + '.');
+    const cap = h.captain(team);
+    lines.push('Members: ' + team.members.map((m) => m.memberName + (m === cap ? ' (captain)' : '') + (m.connected ? '' : ' (offline)')).join(', ') + '.' + (ctx.memberName ? ' The asker ' + (cap && cap.memberName === ctx.memberName ? 'IS the captain.' : 'is NOT the captain, so they suggest numbers rather than set them.') : ''));
+    const sug = (team.suggestions || []).filter((x) => x.status === 'open');
+    if (sug.length) lines.push('Open suggestions: ' + sug.map((x) => x.memberName + ' $' + x.price + ' x ' + x.quantity).join('; ') + '.');
   }
 
   lines.push('');

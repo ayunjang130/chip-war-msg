@@ -183,6 +183,9 @@ function createTeamState(teamId, teamName, startingCapital, isBot = false, botSt
     lastPriceEditor: null,
     lastQtyEditor: null,
     lastProductionEditor: null,
+    // Teammates' price/quantity suggestions for the captain this round:
+    // [{id, memberId, memberName, price, quantity, status: open|applied|dismissed, at}]
+    suggestions: [],
     // ---- production & cost (v3) ----
     upgradeBook: 0, // total paid for upgrades still owned; 50% counts toward Company Value
     producedThisRound: 0, // forced run made at round start
@@ -281,7 +284,11 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     canUndoTech: (team.techPurchasesThisRound || []).length > 0,
     canUndoCapacity: (team.capacityPurchasesThisRound || []).length > 0,
     capital: showCapital ? Math.round(team.capital) : null,
-    upgradeBook: showCapital ? Math.round(team.upgradeBook || 0) : null
+    upgradeBook: showCapital ? Math.round(team.upgradeBook || 0) : null,
+    // Suggestions are team-internal, like contribution.
+    suggestions: showContribution
+      ? (team.suggestions || []).map((x) => ({ id: x.id, memberName: x.memberName, price: x.price, quantity: x.quantity, status: x.status }))
+      : null
   };
 }
 
@@ -647,6 +654,7 @@ async function startRound(room) {
     team.lastPriceEditor = null;
     team.lastQtyEditor = null;
     team.lastProductionEditor = null;
+    team.suggestions = [];
     team.members.forEach((m) => {
       m.roundEditPts = 0;
       m.roundChatPts = 0;
@@ -953,6 +961,7 @@ function resetRoom(room) {
     t.lastPriceEditor = null;
     t.lastQtyEditor = null;
     t.lastProductionEditor = null;
+    t.suggestions = [];
     t.upgradeBook = 0;
     t.producedThisRound = 0;
     t.forcedCostThisRound = 0;
@@ -1183,6 +1192,13 @@ io.on('connection', (socket) => {
     if (!team || team.locked || room.phase !== 'round_active') return;
     const member = actingMember(team);
     if (!member) return;
+    // Price and quantity belong to the captain (the team's creator, or the
+    // earliest connected member if the creator is offline). Everyone else
+    // sends a suggestion instead (TEAM_SUGGEST). Production stays shared.
+    if (!isTeamLeader(team, member.memberId)) {
+      price = null;
+      quantity = null;
+    }
     let changed = false;
     if (price != null) {
       const p = Number(price);
@@ -1340,6 +1356,78 @@ io.on('connection', (socket) => {
     member.roundChatPts += add;
     member.stats.chatPoints = Math.round((member.stats.chatPoints + add) * 100) / 100;
   }
+
+  // ---- Suggestions: teammates propose a price/quantity, the captain
+  // applies or dismisses it. An applied suggestion credits its author if
+  // it's still the number that goes to Apple. ---------------------------
+  function postTeamNotice(team, text, extra) {
+    const msg = Object.assign({ id: genId('msg'), channel: 'team', kind: 'suggest', name: '', team: team.teamName, text, at: Date.now() }, extra || {});
+    team.chatLog = team.chatLog || [];
+    team.chatLog.push(msg);
+    if (team.chatLog.length > 150) team.chatLog.shift();
+    team.members.forEach((m) => {
+      if (m.socketId && m.connected) io.to(m.socketId).emit('CHAT_MESSAGE', msg);
+    });
+  }
+
+  socket.on('TEAM_SUGGEST', ({ roomCode, teamId, price, quantity }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active') return reply({ ok: false, error: 'The round is not open.' });
+    if (team.locked) return reply({ ok: false, error: 'Your team is already locked in.' });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false, error: 'You are not on this team.' });
+    if (isTeamLeader(team, member.memberId)) return reply({ ok: false, error: 'You are the captain - set the numbers directly.' });
+    const p = Number(price), q = Number(quantity);
+    if (Number.isNaN(p) || Number.isNaN(q)) return reply({ ok: false, error: 'Enter a price and a quantity.' });
+    const s = {
+      id: genId('sug'),
+      memberId: member.memberId,
+      memberName: member.memberName,
+      price: Math.max(0, Math.min(Math.round(p), engine.calcMaxPrice(room.config.appleMaxPrice))),
+      quantity: Math.max(0, Math.min(Math.round(q), sellableUnits(room, team))),
+      status: 'open',
+      at: Date.now()
+    };
+    // one open suggestion per person: a new one replaces their last
+    team.suggestions = (team.suggestions || []).filter((x) => !(x.memberId === member.memberId && x.status === 'open'));
+    team.suggestions.push(s);
+    if (team.suggestions.length > 20) team.suggestions.shift();
+    creditChat(room, member, 'team');
+    logContribution(room, member, 'suggest', `Suggested $${s.price} × ${s.quantity}`);
+    postTeamNotice(team, `${member.memberName} suggests $${s.price} × ${s.quantity} chips`, { suggestionId: s.id });
+    reply({ ok: true, suggestion: { id: s.id, price: s.price, quantity: s.quantity } });
+    broadcastState(room);
+  });
+
+  socket.on('TEAM_SUGGEST_RESOLVE', ({ roomCode, teamId, suggestionId, action }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active') return reply({ ok: false, error: 'The round is not open.' });
+    const member = actingMember(team);
+    if (!member || !isTeamLeader(team, member.memberId)) return reply({ ok: false, error: 'Only the captain can do that.' });
+    const s = (team.suggestions || []).find((x) => x.id === suggestionId);
+    if (!s || s.status !== 'open') return reply({ ok: false, error: 'That suggestion is no longer open.' });
+    if (action === 'apply') {
+      if (team.locked) return reply({ ok: false, error: 'Your team is already locked in.' });
+      team.price = Math.max(0, Math.min(s.price, engine.calcMaxPrice(room.config.appleMaxPrice)));
+      team.quantity = Math.max(0, Math.min(s.quantity, sellableUnits(room, team)));
+      // credit goes to whoever proposed it (still subject to "final at lock")
+      const author = findMember(team, s.memberId);
+      team.lastPriceEditor = author ? author.memberId : member.memberId;
+      team.lastQtyEditor = author ? author.memberId : member.memberId;
+      s.status = 'applied';
+      // other open suggestions stay open; the captain can still switch
+      postTeamNotice(team, `${member.memberName} applied ${s.memberName}'s suggestion: $${team.price} × ${team.quantity}`);
+    } else {
+      s.status = 'dismissed';
+      postTeamNotice(team, `${member.memberName} passed on ${s.memberName}'s suggestion`);
+    }
+    reply({ ok: true });
+    broadcastState(room);
+  });
 
   socket.on('CHAT_MESSAGE', ({ roomCode, teamId, channel, text }) => {
     const room = rooms[roomCode];
@@ -1564,7 +1652,8 @@ io.on('connection', (socket) => {
       maxExtra: (t) => maxExtraProduction(room, t),
       extraQuote: (t) => extraProductionQuote(room, t),
       sellable: (t) => sellableUnits(room, t),
-      upgradeCost: (t, kind) => roomUpgradeCost(room, kind, kind === 'tech' ? t.techLevel : t.capacityLevel)
+      upgradeCost: (t, kind) => roomUpgradeCost(room, kind, kind === 'tech' ? t.techLevel : t.capacityLevel),
+      captain: (t) => getTeamLeader(t)
     };
     let system;
     try {
