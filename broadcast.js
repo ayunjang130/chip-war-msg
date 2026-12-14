@@ -260,33 +260,29 @@
     }
   }
 
+  // Round-1 opening session: each team's ask price so far as mini candles
+  // (red = rose in that slice, blue = fell), same style as everything else.
   function drawSpark(canvas, pts, color) {
-    const { ctx, w, h } = sizeCanvas(canvas);
-    ctx.clearRect(0, 0, w, h);
-    if (!pts || pts.length < 2) return;
-    // keep a minimum $20 window so a $5 nudge doesn't look like a crash
-    let min = Math.min.apply(null, pts), max = Math.max.apply(null, pts);
-    if (max - min < 20) {
-      const mid = (max + min) / 2;
-      min = mid - 10;
-      max = mid + 10;
+    if (typeof Candles === 'undefined') return;
+    const vals = (pts || []).filter((v) => v != null && isFinite(v));
+    if (vals.length < 2) {
+      const { ctx, w, h } = sizeCanvas(canvas);
+      ctx.clearRect(0, 0, w, h);
+      return;
     }
-    const r = max - min;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    pts.forEach((v, i) => {
-      const x = (i / (pts.length - 1)) * (w - 4) + 2;
-      const yy = h - 4 - ((v - min) / r) * (h - 8);
-      i ? ctx.lineTo(x, yy) : ctx.moveTo(x, yy);
-    });
-    ctx.stroke();
-    const lastV = pts[pts.length - 1], prevV = pts[pts.length - 2];
-    ctx.fillStyle = lastV > prevV ? UP : lastV < prevV ? DOWN : color;
-    ctx.beginPath();
-    ctx.arc(w - 2, h - 4 - ((lastV - min) / r) * (h - 8), 3.5, 0, Math.PI * 2);
-    ctx.fill();
+    const groups = Math.min(12, vals.length);
+    const per = vals.length / groups;
+    const candles = [];
+    let prev = vals[0];
+    for (let g = 0; g < groups; g++) {
+      const slice = vals.slice(Math.floor(g * per), Math.max(Math.floor(g * per) + 1, Math.floor((g + 1) * per)));
+      const o = prev, c = slice[slice.length - 1];
+      candles.push({ x: g, o, c, h: Math.max(o, ...slice), l: Math.min(o, ...slice) });
+      prev = c;
+    }
+    Candles.chart(canvas, candles, { slots: groups, small: true, axis: false, placeholders: false, minSpan: 20, line: color });
   }
+
 
   // ------------------------------------------------------------------
   // Views
@@ -304,10 +300,14 @@
     return cs.length ? cs[0].o : state ? state.startingCapital : 0;
   }
 
+  // Same rule as the players' chart: a price is drawn only after it has
+  // held for 4 seconds (or the team locks in), so typing doesn't spike.
+  const priceSettler = typeof Candles !== 'undefined' ? Candles.settler(Candles.SETTLE_MS) : null;
   function sampleIntraday(teams) {
     teams.forEach((t) => {
       const arr = (intraday[t.teamId] = intraday[t.teamId] || []);
-      if (!(t.price === 0 && !t.locked)) arr.push(t.price);
+      const r = priceSettler ? priceSettler.observe(t.teamId, t.price, { final: t.locked, ignore: t.price === 0 && !t.locked }) : { value: t.price };
+      if (r.value != null) arr.push(r.value);
       else if (arr.length) arr.push(arr[arr.length - 1]);
       if (arr.length > 400) arr.shift();
     });
@@ -473,7 +473,8 @@
       text.textContent = 'Pre-market';
     } else if (phase === 'round_active') {
       pill.classList.add('live');
-      text.textContent = state.paused ? 'Paused' : 'Market open';
+      text.textContent = state.paused ? 'Paused' : state.sealed ? 'Sealed bids' : 'Market open';
+      if (state.sealed) pill.classList.add('sealed');
     } else if (phase === 'round_results') {
       pill.classList.add('closed');
       text.textContent = 'Round closed';
@@ -527,6 +528,7 @@
     if (payload.phase === 'lobby') {
       phase = 'lobby';
       intraday = {};
+      if (priceSettler) priceSettler.reset();
       $('bc-results-overlay').classList.remove('active');
       render();
     }
@@ -537,6 +539,10 @@
     phase = payload.phase;
     if (phase === 'round_active') sampleIntraday(payload.teams || []);
     if (phase === 'round_active' || phase === 'lobby') $('bc-results-overlay').classList.remove('active');
+    render();
+  });
+  socket.on('MARKET_SEALED', () => {
+    if (state) state.sealed = true;
     render();
   });
   socket.on('TIMER_TICK', ({ timeLeft }) => {

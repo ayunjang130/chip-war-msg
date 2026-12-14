@@ -7,6 +7,44 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v10 — sealed window, early-lock bonus, member-chosen roles
+
+**Sealed window.** In the final `sealedSeconds` of a round (default 20, at most a third of the timer, 0 = off), players and the projector see rival figures frozen as they were when the window opened. This covers price, quantity, levels, inventory, production and Apple demand. Lock status stays live. The rank preview and the AI context use the frozen figures too, and upgrade activity is not posted to the feed. It's all enforced in `publicTeam()` / `broadcastState()` on the server, so nothing leaks to a modified client. The host still sees everything. Events: `MARKET_SEALED`; payload flag `sealed`.
+
+**Early-lock bonus.** The first three companies to press Lock In get +3 / +2 / +1 Competitive Score (`LOCK_ORDER_BONUS` in `engine.js`; host toggle `lockBonus`). Teams auto-submitted when the timer ends get nothing. The engine adds `lockBonus` to CS, and the Analyst's simulator mirrors it.
+
+**Roles.** Members pick a role (`PICK_ROLE`). The set depends on team size: 1 = Chief Executive; 2 = Sales Lead + Operations Lead; 3 = Sales + Investment + Production; 4 = + Market Intelligence. Permissions are `price` (price/quantity/accepting proposals), `lock`, `invest`, `production` and `global` (All Teams posting), checked with `canAct()` on every handler. An unclaimed role, or one whose holder is offline, is covered by the team lead (creator / earliest connected). Picks survive team-size changes where possible (`normalizeRoles`). The client receives `myPerms` / `myRole` per socket and `roles` for its own team (names only). It disables controls, shows owner tags on each ticket section and a role bar, and the guide switches to "X handles this" for steps outside your role.
+
+Host settings (Advanced): Sealed window (s), Early-lock bonus. Both can be changed mid-match.
+
+## v9 — settled prices on live charts
+
+The live price charts (the player's Live price action panel and the projector's opening session) record a price only after it has **held for 4 seconds**, or as soon as the company locks in. Typing (4 → 45) and quick − / + clicks no longer draw spikes. The rule is `Candles.settler()` in `candles.js` (`SETTLE_MS = 4000`). The order board's Trend bars use the same settled price. The order board's price column and the order ticket stay live.
+
+## v8 — one chart style, professional wording, English-only
+
+**Charts.** Every chart now uses the projector's candle style: red = closed higher than it opened, blue = lower, grey = flat. `public/js/candles.js` is the shared module (`Candles.chart`, `Candles.board` for one small chart per team on a shared scale, `Candles.deltaBars` for table cells, `Candles.fromSeries`). Charts redraw themselves when their box changes size (a hidden screen, or a window resize). It's used for:
+- **Player, Live price action:** one chart per company, one candle per time slice of the round (about 12 per round), built from the live prices.
+- **Player order board, Trend column:** up/down bars of each company's last price changes.
+- **Final results (player + host):** Company value by round (IPO + R1–R6, using the server's intra-round high/low), Ask price by round (per company), and Market price by round (single chart).
+- **Projector, opening session:** each company's price so far as mini candles.
+
+Chart.js is no longer loaded by any page. The package dependency and the `/vendor/chart` route are left in place so the lockfile doesn't change.
+
+**Wording.** The order ticket and guide use trading-desk terms: Inventory & production, Production, Offer qty / Offer all, Unit price, unit cost and unit margin. Teammates' suggestions are now **proposals**, which the captain **accepts** or **declines**.
+
+**English only.** The guide's language toggle is gone and the Analyst always answers in English. The AI is told to reply in English whatever language it's asked in. Korean copy has been removed from the guide, the knowledge base, the guide site and code comments.
+
+## v7 — easier order ticket
+
+Same rules as v5 (separate production order; price/quantity captain-only; production shared), with a less number-heavy layout:
+
+- **Your chips this round.** A bar replaces the unit-cost / made / standard-max boxes: blue = in stock, gold = new chips ordered, orange = overtime, and a dashed line where overtime starts. One legend line under it ("In stock 50 · New 80 (30 overtime) · Room for 20 more"). **Make more** is a − / + stepper (10 at a time; you can also type a number), with its cost beside it.
+- **Offer to Apple.** **Sell** (− / +, plus **Sell all**) and **Price** (− / + $1) steppers. One plain sentence replaces the Cap / Margin / Can-sell row, for example: "Each chip costs $15 to make. At $45 you keep $30 per chip sold." It turns red when you'd lose money. The price cap moved into the Price tooltip.
+- Leaving a box snaps it into range. The guide follows the new order: make → sell → price.
+
+(v6, where the quantity also set production, was dropped in favour of this.)
+
 ## v5 — captain + suggestions, guide timing
 
 **Captain.** On a team, only the captain sets price and quantity (`UPDATE_INPUT` drops price/quantity from anyone else). The captain is `getTeamLeader(team)`: the team's creator, or the earliest connected member while the creator is offline. That's the same person who can post in All Teams. Upgrades, production orders and Lock In stay open to every member.

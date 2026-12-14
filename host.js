@@ -167,6 +167,10 @@
     set('live-cfg-demand', config.demandPerTeam);
     set('live-cfg-timer', config.roundTimerSeconds);
     set('live-cfg-volatility', config.marketVolatility);
+    set('cfg-sealed', config.sealedSeconds != null ? config.sealedSeconds : 20);
+    set('live-cfg-sealed', config.sealedSeconds != null ? config.sealedSeconds : 20);
+    if ($('cfg-lockbonus')) $('cfg-lockbonus').checked = config.lockBonus !== false;
+    if ($('live-cfg-lockbonus')) $('live-cfg-lockbonus').checked = config.lockBonus !== false;
     updateWeightHint();
     updateTotalDemandHints();
   }
@@ -207,7 +211,9 @@
         startingCapital: Number($('cfg-capital').value) || 5000,
         inflationRatePerRound: Number($('cfg-inflation').value) || 0,
         marketVolatility: Number($('cfg-volatility').value) || 1,
-        appleMaxPrice: Number($('cfg-applemax').value) || 90
+        appleMaxPrice: Number($('cfg-applemax').value) || 90,
+        sealedSeconds: Math.max(0, Number($('cfg-sealed').value) || 0),
+        lockBonus: $('cfg-lockbonus').checked
       }
     });
     flash('config-saved-hint', 'Saved');
@@ -219,7 +225,9 @@
         demandPerTeam: Number($('live-cfg-demand').value) || 70,
         roundTimerSeconds: Number($('live-cfg-timer').value) || 180,
         marketVolatility: Number($('live-cfg-volatility').value) || 1,
-        appleMaxPrice: Number($('live-cfg-applemax').value) || 90
+        appleMaxPrice: Number($('live-cfg-applemax').value) || 90,
+        sealedSeconds: Math.max(0, Number($('live-cfg-sealed').value) || 0),
+        lockBonus: $('live-cfg-lockbonus').checked
       }
     });
     flash('live-config-saved-hint', 'Applied. Timer changes start next round.');
@@ -300,6 +308,8 @@
     if (payload.totalDemand != null) $('live-demand').textContent = payload.totalDemand.toLocaleString();
     currentTeamCount = payload.teams.length;
     if (payload.phase === 'round_active') renderShock(payload.shock);
+    const sp = $('host-sealed-pill');
+    if (sp) sp.hidden = !payload.sealed;
     const body = $('live-table-body');
     body.innerHTML = '';
     payload.teams.forEach((t) => {
@@ -309,8 +319,11 @@
       if (justLocked) tr.classList.add('lock-flash');
       tr.innerHTML =
         '<td><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(t.teamName) + '</b>' +
-        (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + t.members.filter((m) => m.connected).length + '/' + t.memberCount + ' online</span>') + '</td>' +
-        '<td><span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></td>' +
+        (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + t.members.filter((m) => m.connected).length + '/' + t.memberCount + ' online</span>') +
+        (!t.isBot && t.roles && t.roles.length > 1
+          ? '<div class="host-roles">' + t.roles.map((r) => '<span class="' + (r.holderName ? '' : 'open') + '">' + escapeHtml(r.name.replace(' Lead', '')) + ': ' + escapeHtml(r.holderName || 'open') + '</span>').join('') + '</div>'
+          : '') + '</td>' +
+        '<td>' + (t.lockBonus ? '<span class="lock-bonus">+' + t.lockBonus + '</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></td>' +
         '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? '$' + t.unitCost : '—') + '</td>' +
         '<td>' + (t.producedThisRound || 0) + (t.extraProduction ? ' + ' + t.extraProduction : '') + '</td>' +
         '<td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
@@ -411,49 +424,54 @@
     const humans = payload.leaderboard.filter((t) => !t.isBot && t.contributions && t.contributions.length);
     $('final-contrib').innerHTML = humans.length ? humans.map((t) => contribCard(t.teamName, t.teamId, t.contributions)).join('') : '<div class="empty-state">No human teams.</div>';
     lastHistory = payload.history || [];
+    lastCandles = payload.candles || null;
     renderCharts(lastHistory);
   }
 
   // ---------- charts + CSV ----------
+  // Candle charts, same style as the projector: red = up on the round
+  // before, blue = down. Company value uses the server's intra-round high/low.
+  let lastCandles = null;
   function destroyCharts() {
-    Object.values(charts).forEach((c) => c && c.destroy());
-    charts = {};
-  }
-  function chartOptions() {
-    return {
-      responsive: true,
-      plugins: { legend: { labels: { color: '#b7c1cf', font: { family: 'Archivo' }, boxWidth: 10 } } },
-      scales: { x: { ticks: { color: '#7f8ba0' }, grid: { color: '#1d2838' } }, y: { ticks: { color: '#7f8ba0' }, grid: { color: '#1d2838' } } }
-    };
+    ['chart-value', 'chart-price'].forEach((id) => {
+      const el = $(id);
+      if (el) el.innerHTML = '';
+    });
   }
   function renderCharts(history) {
     destroyCharts();
-    if (!history || !history.length || typeof Chart === 'undefined') return;
-    const labels = history.map((h) => 'R' + h.round);
-    const teamIds = [];
-    const teamMeta = {};
+    if (!history || !history.length || typeof Candles === 'undefined') return;
+    const rounds = history.length;
+    const teamIds = [], teamMeta = {};
     history.forEach((h) =>
       h.results.forEach((r) => {
         if (!(r.teamId in teamMeta)) teamIds.push(r.teamId);
         teamMeta[r.teamId] = r.teamName;
       })
     );
-    const seriesFor = (pick) =>
-      teamIds.map((id) => ({
-        label: teamMeta[id],
-        data: history.map((h) => {
-          const r = h.results.find((x) => x.teamId === id);
-          return r ? pick(r) : null;
-        }),
-        borderColor: colorFor(id),
-        backgroundColor: colorFor(id),
-        tension: 0.3,
-        cubicInterpolationMode: 'monotone',
-        spanGaps: true
-      }));
-    charts.value = new Chart($('chart-value').getContext('2d'), { type: 'line', data: { labels, datasets: seriesFor((r) => r.companyValue) }, options: chartOptions() });
-    charts.price = new Chart($('chart-price').getContext('2d'), { type: 'line', data: { labels, datasets: seriesFor((r) => r.price) }, options: chartOptions() });
-    charts.mp = new Chart($('chart-mp').getContext('2d'), { type: 'line', data: { labels, datasets: [{ label: 'Market price', data: history.map((h) => h.marketPrice), borderColor: '#e3b341', backgroundColor: '#e3b341', cubicInterpolationMode: 'monotone' }] }, options: chartOptions() });
+    const pick = (id, f) => history.map((h) => {
+      const r = h.results.find((x) => x.teamId === id);
+      return r ? f(r) : null;
+    });
+    const start = Number($('cfg-capital') && $('cfg-capital').value) || null;
+    Candles.board(
+      $('chart-value'),
+      teamIds.map((id) => {
+        const srv = lastCandles && lastCandles[id];
+        const candles = srv && srv.length
+          ? srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold }))
+          : Candles.fromSeries(pick(id, (r) => r.companyValue), { offset: 1, first: start });
+        return { id, name: teamMeta[id], color: colorFor(id), candles };
+      }),
+      { slots: rounds + 1, labels: ['IPO'].concat(history.map((h) => 'R' + h.round)), height: 130, minSpan: 500 }
+    );
+    Candles.board(
+      $('chart-price'),
+      teamIds.map((id) => ({ id, name: teamMeta[id], color: colorFor(id), candles: Candles.fromSeries(pick(id, (r) => r.price)) })),
+      { slots: rounds, labels: history.map((h) => 'R' + h.round), height: 100, minSpan: 10, fmt: (v) => '$' + Math.round(v), change: 'abs' }
+    );
+    const mp = $('chart-mp');
+    if (mp) Candles.chart(mp, Candles.fromSeries(history.map((h) => h.marketPrice)), { slots: rounds, labels: history.map((h) => 'R' + h.round), minSpan: 10, fmt: (v) => '$' + Math.round(v) });
   }
   function downloadCSV(rows, name) {
     const csv = rows.map((row) => row.map((cell) => { const s = String(cell == null ? '' : cell); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\n');

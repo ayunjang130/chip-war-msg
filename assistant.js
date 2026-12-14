@@ -60,7 +60,7 @@ function buildRules(engine, room) {
   for (let l = 0; l < C.TECH_MAX; l++) tech.push(money(engine.calcUpgradeCost('tech', l)));
   for (let l = 0; l < C.CAPACITY_MAX; l++) cap.push(money(engine.calcUpgradeCost('capacity', l)));
   return [
-    'GAME: Chip War (MSG), a classroom economics simulation. Each team runs a semiconductor company and sells chips to Apple over ' + C.ROUNDS + ' rounds (' + (cfg.roundTimerSeconds || C.ROUND_TIMER_SECONDS) + 's each). Up to ' + C.MAX_MEMBERS_PER_TEAM + ' people share one company. Only the team CAPTAIN (whoever created the team; if they are offline, the earliest connected member) can set Price and Quantity; other members type their numbers and press Suggest, and the captain can Apply (or Pass on) each suggestion in the Offer section. Anyone on the team can buy upgrades, order production and lock in.',
+    'GAME: Chip War (MSG), a classroom economics simulation. Each team runs a semiconductor company and sells chips to Apple over ' + C.ROUNDS + ' rounds (' + (cfg.roundTimerSeconds || C.ROUND_TIMER_SECONDS) + 's each). Up to ' + C.MAX_MEMBERS_PER_TEAM + ' people share one company. Members pick ROLES, and the set depends on team size: 1 = Chief Executive (everything); 2 = Sales Lead (price, quantity, lock in, All Teams channel) + Operations Lead (upgrades, production); 3 = Sales Lead + Investment Lead (upgrades) + Production Lead (production); 4 = those three + Market Intelligence (All Teams channel; Sales Lead then loses it). A role nobody picked, or whose holder is offline, is covered by the team lead (the creator, or earliest connected member). Members without the price permission enter figures and press Propose; the Sales Lead accepts or declines.',
     'WIN: highest Company Value after round ' + C.ROUNDS + '. Company Value = cash + unsold chips x $' + C.ASSET_RATES.inventory + ' + ' + Math.round(C.UPGRADE_BOOK_RATE * 100) + '% of everything paid for upgrades. Cash can go negative (debt counts against value).',
     'STARTING BUDGET: ' + money(cfg.startingCapital || C.INITIAL_CAPITAL) + '. Tech 0, Capacity 0, no chips in stock.',
     'EACH ROUND, IN ORDER: (1) a market shock is announced; (2) the fab automatically makes ' + C.MIN_PRODUCTION + ' chips and that cost is paid immediately; (3) teams may buy Tech/Capacity upgrades (undo allowed this round until lock-in, full refund), order extra production, and set Price and Quantity - every team sees everyone\'s price/quantity/levels live as they type; (4) Lock In makes it final; the round ends when all teams lock or the timer runs out (unlocked teams submit what is in their boxes); (5) extra production is made and paid; (6) Apple buys; unsold chips carry over.',
@@ -71,8 +71,10 @@ function buildRules(engine, room) {
     'PRICE CAP: Apple never pays more than $' + maxPrice + ' (Apple max price, host setting). Market Price = units-sold-weighted average price Apple actually paid last round (information only).',
     'SHOCKS: one per round, only for that round: changes to production output, unit cost (e.g. Wafer Shortage up, Yield Breakthrough down), upgrade costs, demand, or how much Apple values price/tech/capacity. Host "market volatility" scales them.',
     'HIDDEN INFO: every team\'s price, quantity, Tech, Capacity, stock and lock status are public. Cash is visible only to its own team and the host.',
-    'CONTRIBUTION POINTS (per person): your price is the one locked in 3 (an applied suggestion counts for the person who suggested it), your quantity or production order 2, each upgrade you bought and kept 4, pressing Lock In 3, edits 0.1 each (max 2/round), chat 0.5 team / 1 all-teams (max 3/round). Only the captain can post in the All Teams channel.',
-    'SCREEN (player): order board of all teams (top/left), order ticket (Investment, Production with extra-chip order, Offer to Apple = Price + Quantity, Lock In button, Cash/Stock/Company value), Team / All teams chat and Contribution tabs, Analyst button bottom-right. Host console runs the room; a projector view shows company-value candles.'
+    'SEALED WINDOW: during the final ' + (cfg.sealedSeconds != null ? cfg.sealedSeconds : C.SEALED_SECONDS) + ' seconds of a round (at most a third of the round), rival figures are frozen as they were when the window opened and their changes are hidden; only lock status stays live. The host still sees everything.',
+    'EARLY-LOCK BONUS: ' + (cfg.lockBonus === false ? 'off in this room.' : 'the first three companies to press Lock In get +' + C.LOCK_ORDER_BONUS.join(' / +') + ' Competitive Score points. Teams auto-submitted when the timer runs out get nothing. Ties still go to whoever locked in earlier.'),
+    'CONTRIBUTION POINTS (per person): your price is the one locked in 3 (an accepted proposal counts for the person who proposed it), your quantity or production order 2, each upgrade you bought and kept 4, pressing Lock In 3, edits 0.1 each (max 2/round), chat 0.5 team / 1 all-teams (max 3/round). Only the captain can post in the All Teams channel.',
+    'SCREEN (player): order board of all teams (top/left), order ticket (Investment = Tech/Capacity Buy/Undo; "Inventory & production" = a bar showing inventory on hand (blue), scheduled output (gold) and overtime units (orange) with a "Production" +/- box; "Offer to Apple" = "Offer qty" +/- box with an "Offer all" button and a "Unit price" +/- box, followed by a line showing unit cost and unit margin; Lock In button; Cash/Stock/Company value), Team / All teams chat and Contribution tabs, Analyst button bottom-right. Host console runs the room; a projector view shows company-value candles.'
   ].join('\n');
 }
 
@@ -103,18 +105,25 @@ function buildSnapshot(ctx) {
         ', price $' + team.price + ', quantity ' + team.quantity + ', ' + (team.locked ? 'LOCKED' : 'not locked') +
         ', next Tech ' + (team.techLevel < 5 ? money(h.upgradeCost(team, 'tech')) : 'maxed') + ', next Capacity ' + (team.capacityLevel < 5 ? money(h.upgradeCost(team, 'capacity')) : 'maxed') + '.'
     );
-    const cap = h.captain(team);
-    lines.push('Members: ' + team.members.map((m) => m.memberName + (m === cap ? ' (captain)' : '') + (m.connected ? '' : ' (offline)')).join(', ') + '.' + (ctx.memberName ? ' The asker ' + (cap && cap.memberName === ctx.memberName ? 'IS the captain.' : 'is NOT the captain, so they suggest numbers rather than set them.') : ''));
+    const roles = h.roles(team);
+    lines.push('Members: ' + team.members.map((m) => m.memberName + (m.connected ? '' : ' (offline)')).join(', ') + '.');
+    lines.push('Roles: ' + roles.map((r) => r.name + ' = ' + (r.holderName || 'unclaimed') + (r.actingName && r.actingName !== r.holderName ? ' (covered by ' + r.actingName + ')' : '') + ' [' + r.perms.join(', ') + ']').join('; ') + '.');
+    if (h.member) {
+      const p = h.perms(team, h.member);
+      const can = Object.keys(p).filter((k) => p[k]);
+      lines.push('The asker can: ' + (can.length ? can.join(', ') : 'nothing directly (they can propose price/quantity and use the team channel)') + '.');
+    }
     const sug = (team.suggestions || []).filter((x) => x.status === 'open');
-    if (sug.length) lines.push('Open suggestions: ' + sug.map((x) => x.memberName + ' $' + x.price + ' x ' + x.quantity).join('; ') + '.');
+    if (sug.length) lines.push('Open proposals: ' + sug.map((x) => x.memberName + ' $' + x.price + ' x ' + x.quantity).join('; ') + '.');
   }
 
   lines.push('');
   lines.push(isHost ? 'ALL TEAMS (host view):' : 'ORDER BOARD (all teams, public):');
-  teams.forEach((t) => {
+  if (h.sealed && !isHost) lines.push('SEALED WINDOW IS ON: rival figures below are frozen as they were when it opened; their current figures are hidden from this team.');
+  teams.map((t) => h.view(t)).forEach((t) => {
     const mine = team && t.teamId === team.teamId;
     lines.push(
-      '- ' + t.teamName + (mine ? ' (asker)' : '') + (t.isBot ? ' [bot]' : '') + ': price $' + t.price + ', qty ' + t.quantity + ', stock ' + t.inventory + ', T' + t.techLevel + ' C' + t.capacityLevel + ', ' + (t.locked ? 'locked' : 'open') +
+      '- ' + t.teamName + (mine ? ' (asker)' : '') + (t.isBot ? ' [bot]' : '') + ': price $' + t.price + ', qty ' + t.quantity + ', stock ' + t.inventory + ', T' + t.techLevel + ' C' + t.capacityLevel + ', ' + (t.locked ? 'locked' + (t.lockBonus ? ' (+' + t.lockBonus + ' early-lock bonus)' : '') : 'open') +
         (isHost ? ', cash ' + money(t.capital) + ', value ' + money(h.value(t)) + ', members ' + t.members.length : '')
     );
   });
@@ -138,8 +147,8 @@ function buildSystem(rules, snapshot, analysis, isHost) {
     'You are the MSG Analyst, the built-in assistant of the Chip War economics game. You help ' + (isHost ? 'the HOST (teacher) running the match' : 'a PLAYER (usually a high-school student, possibly playing for the first time)') + '.',
     '',
     'How to answer:',
-    '- Reply in the language of the user\'s latest message (Korean or English). Keep game terms like Tech, Capacity, Lock In, Company Value in English.',
-    '- Be short and concrete: usually 2-5 sentences or a few bullets. Lead with the answer. Plain text; **bold** and "- " bullets are allowed, no tables or headings.',
+    '- Always reply in English, even if the question is written in another language. The game is English-only.',
+    '- Use a concise, professional tone. Be short and concrete: usually 2-5 sentences or a few bullets. Lead with the answer. Plain text; **bold** and "- " bullets are allowed, no tables or headings.',
     '- Use the numbers in SNAPSHOT and SIMULATOR exactly; do not invent numbers. If the simulator has a figure (best price, predicted rank, profit), quote it rather than recomputing. If you do arithmetic, keep it simple and show it.',
     '- Simulator numbers assume rivals keep their current numbers; say so when it matters. Never promise a win.',
     '- If the user asks where something is or what to do next, point to the exact part of the screen.',

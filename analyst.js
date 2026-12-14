@@ -7,7 +7,8 @@
 //     first). Fed with the live numbers every player can already see, it
 //     answers "what if" questions exactly - the same math the server will
 //     run when the round closes.
-//  2. A knowledge base of the rules, matched by keyword (English + Korean).
+//  2. A knowledge base of the rules, matched by keyword. Answers are in
+//     English only (the game is English-only).
 //
 // Free-typed questions go to the server (ASSISTANT_ASK, see assistant.js),
 // which answers them with Claude if the host set ANTHROPIC_API_KEY. The
@@ -46,7 +47,7 @@
       const Qp = pMax === pMin ? 100 : ((pMax - eff[i]) / (pMax - pMin)) * 100;
       const Qt = (Math.min(t.techLevel, TECH_MAX) / TECH_MAX) * 100;
       const Qc = (Math.min(t.capacityLevel, CAP_MAX) / CAP_MAX) * 100;
-      return Object.assign({}, t, { Qp, Qt, Qc, CS: Qp * w.price + Qt * w.tech + Qc * w.capacity });
+      return Object.assign({}, t, { Qp, Qt, Qc, CS: Qp * w.price + Qt * w.tech + Qc * w.capacity + (t.lockBonus || 0) });
     });
     scored.sort((a, b) => b.CS - a.CS || (a.lockOrder || 0) - (b.lockOrder || 0));
     let remaining = teams.length * demand;
@@ -76,7 +77,8 @@
         quantity: Math.max(0, Math.min(q, sellable)),
         techLevel: o.techLevel != null ? o.techLevel : t.techLevel,
         capacityLevel: o.capacityLevel != null ? o.capacityLevel : t.capacityLevel,
-        lockOrder: 0
+        lockOrder: 0,
+        lockBonus: t.lockBonus || 0
       };
     });
   }
@@ -116,91 +118,86 @@
       id: 'goal',
       keys: ['win', 'goal', 'objective', 'company value', 'winner', '이기', '승리', '목표', '기업가치', '회사가치', '우승'],
       en: '<p>The team with the highest <b>Company Value</b> after round 6 wins.</p><p>Company Value = cash + unsold chips × $10 + half of everything you paid for upgrades.</p><p>So every upgrade loses half its price on day one, and every chip you make but never sell costs more than the $10 it is worth. Profit is what wins.</p>',
-      ko: '<p>6라운드가 끝났을 때 <b>Company Value(기업가치)</b>가 가장 높은 팀이 이깁니다.</p><p>Company Value = 현금 + 남은 칩 × $10 + 업그레이드에 쓴 돈의 50%</p><p>업그레이드는 사는 순간 절반 가치가 되고, 만들었는데 못 판 칩은 생산비보다 싸게($10) 잡혀요. 결국 이익이 이깁니다.</p>'
     },
     {
       id: 'score',
       keys: ['score', 'competitive', 'rank', 'ranking', 'how does apple', 'apple choose', 'apple pick', 'algorithm', '점수', '순위', '랭킹', '애플이', '알고리즘', '어떻게 고르'],
       en: '<p>Apple ranks every team by <b>Competitive Score</b> and buys from the top down until its demand runs out.</p><ul><li><b>Price score</b>: Apple compares price <i>per performance</i> - each Tech level makes your price look 8% cheaper. Cheapest (adjusted) = 100, most expensive = 0.</li><li><b>Tech score</b> = Tech level × 20.</li><li><b>Capacity score</b> = Capacity level × 20.</li></ul><p>Score = Price × weight + Tech × weight + Capacity × weight. Ask me "weights" to see this round\'s numbers.</p>',
-      ko: '<p>애플은 모든 팀을 <b>Competitive Score</b> 순으로 줄 세우고, 수요가 바닥날 때까지 1등부터 삽니다.</p><ul><li><b>가격 점수</b>: 애플은 <i>성능 대비 가격</i>을 봐요. Tech 1레벨마다 내 가격이 8% 싸게 보입니다. 보정 가격 기준 제일 싼 팀 100, 제일 비싼 팀 0.</li><li><b>Tech 점수</b> = Tech 레벨 × 20</li><li><b>Capacity 점수</b> = Capacity 레벨 × 20</li></ul><p>총점 = 가격×가중치 + Tech×가중치 + Capacity×가중치. "가중치"라고 물어보면 이번 라운드 숫자를 알려드릴게요.</p>'
     },
     {
       id: 'tech_rule',
       keys: ['what is tech', 'tech do', 'technology', 'tech level', '테크', '기술'],
       en: '<p><b>Tech</b> = better chips. Each level: +20 Tech score, and Apple treats your price as 8% cheaper (so you can charge more and still win). The catch: every chip costs $2 more to make. Upgrades cost $1,000, then 1.5× each time.</p>',
-      ko: '<p><b>Tech</b> = 더 좋은 칩. 레벨당 Tech 점수 +20, 그리고 애플이 내 가격을 8% 싸게 봐줘요(더 비싸게 받아도 이길 수 있음). 대신 칩 하나 만드는 비용이 $2 올라가요. 업그레이드는 $1,000부터 매번 1.5배.</p>'
     },
     {
       id: 'cap_rule',
       keys: ['what is capacity', 'capacity do', 'production', 'produce', 'how many chips', '캐파', '생산', '용량'],
       en: '<p><b>Capacity</b> = a bigger fab. Each level: +20 Capacity score, +50 chips of normal-cost output (standard capacity starts at 100; anything above it is overtime at 1.5× cost), a higher production limit, and every chip costs $1 less to make. Upgrades cost $800, then 1.5× each time.</p>',
-      ko: '<p><b>Capacity</b> = 더 큰 공장. 레벨당 Capacity 점수 +20, 정상 단가로 만들 수 있는 양 +50개(기본 100개, 넘으면 1.5배 초과근무 단가), 생산 한도 증가, 그리고 칩 하나당 생산비 $1 감소. 업그레이드는 $800부터 매번 1.5배.</p>'
     },
     {
       id: 'demand_rule',
       keys: ['demand', 'how much apple', 'apple buy', 'pool', '수요', '애플 수요', '얼마나 사'],
       en: '<p>Apple\'s total demand = demand per team × number of teams, one shared pool filled best score first. It reacts to price: at a $50 average Apple buys the base amount; a cheaper board makes it buy more, a pricier board less (from 40% up to 160%).</p>',
-      ko: '<p>애플 총수요 = 팀당 수요 × 팀 수, 점수 높은 팀부터 채우는 하나의 공동 풀이에요. 가격에 반응해요: 평균 가격 $50이면 기본량, 더 싸면 더 많이, 더 비싸면 덜 삽니다(40%~160%).</p>'
     },
     {
       id: 'lock',
       keys: ['lock', 'lock in', 'timer', 'time runs out', 'timeout', '락', '확정', '시간 끝', '타이머'],
       en: '<p><b>Lock In</b> makes your price, quantity and upgrades final for the round. The round ends early once every team has locked. If the timer runs out first, an unlocked team keeps whatever is currently in its boxes.</p><p>Ties in score go to whoever locked in earlier.</p>',
-      ko: '<p><b>Lock In</b>을 누르면 이번 라운드의 가격·수량·업그레이드가 확정됩니다. 모든 팀이 락인하면 라운드가 바로 끝나요. 타이머가 먼저 끝나면 락인 안 한 팀은 지금 입력돼 있는 값 그대로 제출됩니다.</p><p>점수가 같으면 먼저 락인한 팀이 우선입니다.</p>'
     },
     {
       id: 'undo',
       keys: ['undo', 'cancel upgrade', 'refund', '취소', '환불', '되돌'],
       en: '<p>You can undo any Tech/Capacity purchase made <b>this round</b>, for a full refund, until you lock in. Purchases from earlier rounds are permanent.</p>',
-      ko: '<p><b>이번 라운드</b>에 산 Tech/Capacity는 락인 전까지 전액 환불로 취소할 수 있어요. 이전 라운드 구매는 취소 불가.</p>'
     },
     {
       id: 'cap',
       keys: ['price cap', 'max price', 'ceiling', 'maximum price', '가격 상한', '최대 가격', '상한'],
       en: '<p>Apple won\'t pay more than its <b>max price</b> ($90 unless the host changed it), so that is the price cap.</p>',
-      ko: '<p>애플은 <b>최대 가격</b>(호스트가 바꾸지 않았다면 $90) 이상은 안 내요. 그게 가격 상한입니다.</p>'
     },
     {
       id: 'mp',
       keys: ['market price', '시장가', '마켓 프라이스'],
       en: '<p><b>Market Price</b> is the average price Apple actually paid last round, weighted by units sold. It settles between production cost (nobody wants to sell below it) and Apple\'s max price.</p>',
-      ko: '<p><b>Market Price</b>는 지난 라운드에 애플이 실제로 지불한 평균 가격(판매량 가중)이에요. 생산비(바닥)와 애플 최대 가격(천장) 사이에서 정해집니다.</p>'
     },
     {
       id: 'unsold',
       keys: ['unsold', 'leftover', 'inventory', 'carry over', '재고', '남은', '안 팔'],
       en: '<p>Unsold chips stay in stock and can be offered again next round. They\'re only worth $10 each on the books - less than they cost to make - so overproducing loses money.</p>',
-      ko: '<p>안 팔린 칩은 재고로 남아 다음 라운드에 다시 팔 수 있어요. 다만 장부가는 개당 $10라 생산비보다 낮아서, 너무 많이 만들면 손해예요.</p>'
     },
     {
       id: 'debt',
       keys: ['debt', 'negative', 'broke', 'no money', '빚', '마이너스', '돈이 없'],
       en: '<p>Going into debt is allowed - you can upgrade even with negative cash. Debt simply counts against your Company Value at the end.</p>',
-      ko: '<p>빚은 허용돼요 - 현금이 마이너스여도 업그레이드 가능. 대신 최종 Company Value에서 그만큼 깎입니다.</p>'
     },
     {
       id: 'cost_rule',
       keys: ['cost', 'production', 'produce', 'make', 'unit cost', 'overtime', 'forced', '생산', '원가', '단가', '비용', '만들', '초과'],
-      en: '<p><b>Chips cost money to make.</b> Every round your fab makes 50 automatically and charges you. You can order extra (paid when the round ends, before Apple buys).</p><ul><li>Unit cost = $15 + $2 × Tech − $1 × Capacity</li><li>Up to your standard capacity (100 + 50 × Capacity): normal cost</li><li>Above it: overtime, 1.5× cost, up to 1.5× standard capacity</li></ul><p>Ask me "how many should we make?" for a number.</p>',
-      ko: '<p><b>칩은 돈 주고 만들어요.</b> 매 라운드 공장이 50개를 자동으로 만들고 비용을 빼가요. 추가 생산은 직접 주문하고, 라운드 끝(애플 구매 직전)에 돈이 나갑니다.</p><ul><li>단가 = $15 + $2 × Tech − $1 × Capacity</li><li>정상 생산량(100 + 50 × Capacity)까지: 정상 단가</li><li>그 이상: 초과근무 1.5배 단가, 정상 생산량의 1.5배까지</li></ul><p>"몇 개 만들까?"라고 물어보면 숫자를 알려드려요.</p>'
+      en: '<p><b>Chips cost money to make.</b> Every round your fab makes 50 automatically and charges you. Use <b>+</b> next to <b>Production</b> to schedule extra output (charged at settlement, before Apple buys). The bar shows it: blue = inventory, gold = scheduled, orange = overtime.</p><ul><li>Unit cost = $15 + $2 × Tech − $1 × Capacity</li><li>Up to your standard capacity (100 + 50 × Capacity): normal cost</li><li>Above it: overtime, 1.5× cost, up to 1.5× standard capacity</li></ul><p>Ask me "how many should we make?" for a number.</p>',
     },
     {
       id: 'shock_rule',
       keys: ['shock', 'event', 'news', '쇼크', '이벤트', '뉴스'],
       en: '<p>Every round has one <b>Market Shock</b> that bends the rules for that round only - fewer chips get made, Apple cares more about Tech, upgrades get pricier, and so on. Ask me "this shock" to see what it means for you right now.</p>',
-      ko: '<p>매 라운드 <b>Market Shock</b>이 하나씩 터져서 그 라운드에만 규칙이 바뀌어요 - 생산량 감소, 애플이 Tech를 더 중시, 업그레이드 가격 상승 등. "이번 쇼크"라고 물어보면 지금 우리 팀에 어떤 의미인지 알려드릴게요.</p>'
     },
     {
       id: 'team_rule',
-      keys: ['leader', 'captain', 'suggest', 'teammate', 'all teams channel', 'chat', '리더', '팀장', '제안', '팀원', '채팅', '전체 채널'],
-      en: '<p>Up to 4 people share one company. Only the <b>captain</b> (whoever created the team; if they go offline, the next teammate takes over) sets price and quantity. Everyone else types their numbers and presses <b>Suggest</b>; the captain can apply a suggestion with one click, and if it ends up as the final number, the person who suggested it gets the contribution points. Anyone can buy upgrades, order production and lock in. The Team channel is private; in All Teams only the captain can post.</p>',
-      ko: '<p>한 회사를 최대 4명이 함께 운영해요. 가격과 수량은 <b>팀장</b>(팀을 만든 사람, 오프라인이면 다음 팀원이 대신)만 정할 수 있어요. 다른 팀원은 숫자를 입력하고 <b>Suggest</b>를 눌러 제안하고, 팀장이 한 번에 적용할 수 있어요. 제안이 최종 숫자가 되면 기여 점수는 제안한 사람이 받아요. 업그레이드·생산 주문·락인은 누구나 가능. Team 채널은 우리 팀 전용이고, All Teams 채널은 팀장만 글을 쓸 수 있어요.</p>'
+      keys: ['leader', 'captain', 'role', 'roles', 'sales lead', 'investment lead', 'production lead', 'intelligence', 'suggest', 'propose', 'teammate', 'all teams channel', 'chat', '리더', '팀장', '제안', '팀원', '채팅', '전체 채널'],
+      en: '<p>Up to 4 people share one company and each member picks a <b>role</b>. The roles depend on team size: 1 = Chief Executive (everything); 2 = Sales Lead + Operations Lead; 3 = Sales Lead + Investment Lead + Production Lead; 4 = those three + Market Intelligence. The <b>Sales Lead</b> sets price and quantity and locks in; Investment buys upgrades; Production schedules output; Market Intelligence speaks in All Teams (with fewer than 4 members, the Sales Lead does). A role nobody picked, or whose holder is offline, is covered by the team lead. Anyone without pricing rights can <b>Propose</b> figures to the Sales Lead.</p>',
+    },
+    {
+      id: 'sealed_rule',
+      keys: ['sealed', 'hidden', 'blind', 'last seconds', 'final seconds', 'snipe', 'undercut at the end'],
+      en: '<p><b>Sealed window.</b> In the final seconds of every round (20 by default, at most a third of the round) rival figures freeze as they were when the window opened. Their later changes stay hidden until Apple buys, so waiting to undercut at the last second no longer works. Lock status stays visible. The host still sees everything.</p>'
+    },
+    {
+      id: 'lockbonus_rule',
+      keys: ['lock bonus', 'early lock', 'bonus', 'lock order', 'lock first', 'who locks first'],
+      en: '<p><b>Early-lock bonus.</b> The first three companies to press Lock In get <b>+3 / +2 / +1</b> Competitive Score points (worth roughly $1 of price at typical spreads). Teams auto-submitted when the timer runs out get nothing. Ties still go to whoever locked in earlier.</p>'
     },
     {
       id: 'contrib_rule',
       keys: ['contribution', 'points', 'mvp', 'who did', '기여', '포인트', '공헌'],
       en: '<p><b>Contribution</b> credits the person who actually made each decision:</p><ul><li>Your price was the one locked in: 3 pts (quantity or production order: 2)</li><li>Each upgrade you bought (not undone): 4 pts</li><li>Pressing Lock In: 3 pts</li><li>Editing numbers: 0.1 each, max 2 per round</li><li>Chat: 0.5 team / 1 all-teams, max 3 per round</li></ul>',
-      ko: '<p><b>기여도</b>는 실제로 결정을 내린 사람에게 점수를 줍니다:</p><ul><li>내가 입력한 가격이 최종 확정: 3점 (수량·생산 주문은 2점)</li><li>내가 산 업그레이드(취소 안 된 것): 개당 4점</li><li>Lock In 누르기: 3점</li><li>숫자 수정: 회당 0.1점, 라운드당 최대 2점</li><li>채팅: 팀 0.5 / 전체 1점, 라운드당 최대 3점</li></ul>'
     }
   ];
 
@@ -253,7 +250,7 @@
         ? mode === 'host' ? 'Ask anything about the match. Sees what you see.' : 'Ask anything about the game. Sees only what your team sees.'
         : mode === 'host' ? 'Runs in this browser. Sees what you see.' : 'Runs in this browser. Uses only what your team can see.';
       input.placeholder = on
-        ? mode === 'host' ? 'Ask anything, e.g. why is the market price falling?' : 'Ask anything, e.g. 왜 우리가 못 팔았어?'
+        ? mode === 'host' ? 'Ask anything, e.g. why is the market price falling?' : 'Ask anything, e.g. why didn\'t we sell everything?'
         : mode === 'host' ? 'Ask about the match or settings' : 'Ask anything, e.g. best price?';
     }
     refreshMode(null);
@@ -317,7 +314,7 @@
     function ask(text, intent) {
       if (aiBusy) return;
       add(esc(text), 'me');
-      const lang = intent ? lastLang : hasHangul(text) ? 'ko' : 'en';
+      const lang = 'en'; // the game is English-only; answers are always in English
       lastLang = lang;
       const st = getState();
       if (!intent && aiOn(st)) return aiAsk(text, st, lang);
@@ -549,16 +546,16 @@
 
     function intro(st) {
       if (mode === 'host') {
-        if (aiOn(st)) return '<p>I\'m the MSG Analyst. Ask me anything about this match in English or 한국어 - why the market price moved, which team is in trouble, what a setting will do. I see the same live data as your dashboard.</p><p class="muted">The buttons below answer instantly from this browser.</p>';
+        if (aiOn(st)) return '<p>I\'m the MSG Analyst. Ask me anything about this match: why the market price moved, which company is under pressure, what a setting will do. I see the same live data as your dashboard.</p><p class="muted">The buttons below answer instantly from this browser.</p>';
         return '<p>I\'m the MSG Analyst. I run entirely in this browser and read the same live data as your dashboard.</p><p>Ask about who still needs to lock in, whether the market is oversupplied, what a setting does, or who\'s carrying each team.</p>';
       }
       const live = st && st.phase === 'round_active';
       if (live) greetedRound = st.round;
       return (
         (aiOn(st)
-          ? '<p>I\'m the MSG Analyst. Ask me anything about the game, in your own words, in English or 한국어: "why didn\'t we sell?", "테크 지금 사는 게 맞아?", "what does this shock mean for us?". I only see what your team can see, and I check my numbers with the exact game formula.</p>'
+          ? '<p>I\'m the MSG Analyst. Ask me anything about the game in your own words: "why didn\'t we sell?", "should we buy Tech now?", "what does this shock mean for us?". I only see what your team can see, and I check figures with the exact game formula.</p>'
           : '<p>I\'m the MSG Analyst. I run entirely in this browser and only use numbers your team can already see. I simulate Apple\'s purchase with the exact game formula, so my "what if" numbers match what the server will do - as long as rivals don\'t change theirs.</p>') +
-        (live ? brief(st, lastLang) : '<p>Once a round starts, tap <b>Brief me</b>. You can ask in English or 한국어.</p>')
+        (live ? brief(st, lastLang) : '<p>Once a round starts, tap <b>Brief me</b>.</p>')
       );
     }
 

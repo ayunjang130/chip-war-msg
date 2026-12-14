@@ -898,3 +898,108 @@ td.profit-neg{ color: var(--up); }
 .input.draft{ border-style: dashed; }
 .chat-msg.suggest-notice{ display:flex; gap: 8px; align-items:flex-start; font-size: 12.5px; color: var(--gold); }
 .chat-msg.suggest-notice .act-icon .icon{ width: 13px; height: 13px; }
+
+/* ---- v7: chips bar + steppers (replaces the number-heavy production box) ---- */
+.chip-bar{ position:relative; display:flex; height: 14px; border-radius: 7px; background: var(--bg-2); border: 1px solid var(--line-soft); overflow:hidden; margin-top: 4px; }
+.chip-bar .seg{ height:100%; transition: width .25s ease; }
+.chip-bar .seg.stock{ background: #6f8bb3; }
+.chip-bar .seg.new{ background: var(--gold); }
+.chip-bar .seg.ot{ background: #e8833a; }
+.chip-bar .ot-line{ position:absolute; top:-1px; bottom:-1px; width:0; border-left: 2px dashed rgba(232,131,58,.85); transition: left .25s ease; }
+.chip-legend{ display:flex; flex-wrap:wrap; align-items:center; gap: 4px 14px; margin: 8px 0 12px; font-size: 12.5px; color: var(--ink-2); }
+.chip-legend b{ color: var(--ink); font-weight: 650; }
+.chip-legend .k{ display:inline-block; width:9px; height:9px; border-radius: 2px; margin-right: 6px; vertical-align: 0; }
+.chip-legend .k.stock{ background:#6f8bb3; } .chip-legend .k.new{ background: var(--gold); }
+.chip-legend .otx{ color:#e8833a; }
+.chip-legend .room{ margin-left:auto; color: var(--ink-dim); }
+.step-row{ display:grid; grid-template-columns: 86px minmax(0,1fr) 84px; align-items:center; gap: 10px; margin-top: 10px; }
+.step-row:first-of-type{ margin-top: 0; }
+.ticket-label + .step-row{ margin-top: 2px; }
+.step-label{ font-size: 13.5px; font-weight: 600; color: var(--ink); display:flex; align-items:center; gap: 4px; }
+.stepper{ display:flex; align-items:stretch; border: 1px solid var(--line); border-radius: var(--r); overflow:hidden; background: var(--bg-2); }
+.stepper .step{ flex: 0 0 40px; background: transparent; border: none; color: var(--ink-2); font-size: 20px; line-height: 1; cursor:pointer; }
+.stepper .step:hover:not(:disabled){ background: var(--panel-2); color: var(--ink); }
+.stepper .step:disabled{ opacity:.4; cursor: default; }
+.stepper .input, .stepper .input-affix{ flex:1; min-width:0; }
+.stepper .input{ border:none !important; border-left: 1px solid var(--line-soft) !important; border-right: 1px solid var(--line-soft) !important; border-radius:0 !important; background: transparent !important; text-align:center; font-family: var(--mono); font-size: 18px !important; font-weight: 650; padding: 8px 4px !important; -moz-appearance: textfield; }
+.stepper .input::-webkit-outer-spin-button, .stepper .input::-webkit-inner-spin-button{ -webkit-appearance:none; margin:0; }
+.stepper .input-affix .pre{ left: 10px; font-size: 15px; }
+.stepper .input-affix input{ padding-left: 18px !important; }
+.stepper:focus-within{ border-color: var(--gold); }
+.step-note{ font-family: var(--mono); font-size: 13px; color: var(--ink-2); text-align:right; }
+.sell-all{ justify-self: end; width: 100%; }
+.profit-line{ margin: 12px 0 0; padding: 10px 12px; border-radius: var(--r); background: var(--bg-2); font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+.profit-line b{ color: var(--ink); font-family: var(--mono); font-weight: 600; }
+.profit-line b.pos{ color: var(--ok); }
+.profit-line b.neg{ color: var(--up); }
+.profit-line.neg{ box-shadow: inset 3px 0 0 var(--up); }
+@media (max-width: 380px){ .step-row{ grid-template-columns: 60px minmax(0,1fr) 70px; gap: 8px; } }
+.stepper:has(.input.draft){ border-style: dashed; }
+
+/* teammates' draft boxes: one dashed outline, not dashed input edges */
+.stepper .input.draft{ border-top: none !important; border-bottom: none !important; border-left: 1px solid var(--line-soft) !important; border-right: 1px solid var(--line-soft) !important; }
+.stepper:has(.input.draft){ border-style: dashed; border-color: rgba(227,179,65,.45); }
+/* the live chart keeps its canvas width after a resize; never let it push the page wider */
+.col-market, .col-market .panel{ min-width: 0; }
+.chart-panel-canvas-wrap, .live-chart{ max-width: 100%; }
+/* hidden tooltip bubbles near the right edge must not make phones scroll sideways */
+html, body{ overflow-x: clip; }
+
+/* ---- v8: candle boards (one style for every chart) ---- */
+.live-board{ padding: 10px 12px 12px; }
+.cboard{ display:grid; grid-template-columns: repeat(var(--cb-cols, 2), minmax(0, 1fr)); gap: 10px; }
+.cb-card{ background: var(--bg-2); border: 1px solid var(--line-soft); border-radius: var(--r); padding: 8px 8px 4px; min-width: 0; }
+.cb-card.me{ border-color: rgba(227,179,65,.55); box-shadow: inset 0 0 0 1px rgba(227,179,65,.18); }
+.cb-head{ display:flex; align-items:center; gap: 6px; font-size: 12.5px; min-width: 0; margin-bottom: 4px; }
+.cb-dot{ width: 8px; height: 8px; border-radius: 2px; flex-shrink: 0; }
+.cb-name{ font-weight: 600; color: var(--ink); overflow:hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.cb-px{ margin-left: auto; font-family: var(--mono); color: var(--ink); font-weight: 600; white-space: nowrap; }
+.cb-ch{ font-family: var(--mono); font-size: 11.5px; color: var(--ink-dim); white-space: nowrap; }
+.cb-ch.up{ color: #f0464d; } .cb-ch.down{ color: #3d8bfd; }
+.cb-canvas{ display:block; width: 100%; }
+canvas.cb-single{ display:block; width: 100%; height: 220px; }
+@media (max-width: 520px){ .cboard{ grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---- v10: roles ---- */
+.role-picker-head{ margin: 14px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+.role-list{ display:flex; flex-direction:column; gap: 6px; }
+.rl-row{ display:flex; align-items:center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line-soft); border-radius: var(--r); background: var(--bg-2); }
+.rl-row.mine{ border-color: rgba(227,179,65,.55); }
+.rl-main{ flex:1; min-width:0; }
+.rl-name{ font-size: 13.5px; font-weight: 650; color: var(--ink); }
+.rl-desc{ font-size: 12px; color: var(--ink-dim); line-height: 1.4; margin-top: 2px; }
+.rl-side{ display:flex; flex-direction:column; align-items:flex-end; gap: 4px; flex-shrink:0; }
+.rl-who{ font-size: 12.5px; color: var(--ink); font-weight: 600; }
+.rl-who.open{ color: var(--gold); }
+.rl-cover{ font-size: 11px; color: var(--ink-dim); }
+.roster-row .role-name{ margin-left: auto; font-size: 11.5px; color: var(--gold); }
+.roster-row .role-name + .role{ margin-left: 8px; }
+.role-bar{ display:flex; flex-wrap:wrap; align-items:center; gap: 6px; padding: 8px 14px 10px; border-bottom: 1px solid var(--line-soft); }
+.role-bar[hidden]{ display:none; }
+.rb-label{ font-size: 11.5px; color: var(--ink-dim); margin-right: 2px; }
+.rb-chip{ display:inline-flex; align-items:center; gap: 5px; font-size: 11.5px; color: var(--ink-2); padding: 3px 4px 3px 8px; border: 1px solid var(--line); border-radius: 999px; }
+.rb-chip b{ font-weight: 600; color: var(--ink-dim); }
+.rb-chip.mine{ border-color: rgba(227,179,65,.6); color: var(--gold); }
+.rb-chip.open{ border-style: dashed; }
+.rb-chip .btn{ padding: 1px 8px; font-size: 11px; min-height: 0; border-radius: 999px; }
+.rb-chip:not(:has(.btn)){ padding-right: 8px; }
+.owner-tag{ margin-left: auto; font-size: 11px; font-weight: 500; color: var(--ink-dim); padding: 1px 7px; border: 1px solid var(--line-soft); border-radius: 999px; }
+.owner-tag:empty{ display:none; }
+.owner-tag.mine{ color: var(--gold); border-color: rgba(227,179,65,.45); }
+.ticket-label{ display:flex; align-items:center; gap: 6px; }
+
+/* ---- v10: sealed window + early-lock bonus ---- */
+.sealed-pill{ display:inline-flex; align-items:center; gap: 5px; color: var(--gold); border-color: rgba(227,179,65,.55) !important; }
+.sealed-pill[hidden]{ display:none; }
+.sealed-pill .icon{ width: 12px; height: 12px; }
+.watchlist-row.sealed > div{ color: var(--ink-dim); }
+.sealed-val{ opacity: .6; }
+.seal-ico{ display:inline-flex; margin-left: 4px; color: var(--gold); vertical-align: -1px; }
+.seal-ico .icon{ width: 11px; height: 11px; }
+.lock-bonus{ font-family: var(--mono); font-size: 11px; font-weight: 700; color: var(--gold); margin-right: 6px; }
+body.is-sealed #hdr-timer{ color: var(--gold); }
+.host-roles{ display:flex; flex-wrap:wrap; gap: 4px 10px; margin-top: 3px; font-size: 11.5px; color: var(--ink-dim); font-weight: 400; }
+.host-roles .open{ color: var(--gold); }
+.check-label{ display:flex !important; align-items:center; gap: 8px; cursor:pointer; }
+.check-label input{ width: 16px; height: 16px; accent-color: var(--gold); }
+.bc-phase.live.sealed{ background: rgba(227,179,65,.16); color: var(--gold); } .bc-phase.live.sealed .dot{ background: var(--gold); }

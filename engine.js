@@ -74,6 +74,13 @@ const CONFIG = Object.freeze({
   // Replaces the old "3x last Market Price" cap, which compounded round
   // after round once production became a cost (prices tripled each round).
   APPLE_MAX_PRICE: 90,
+  // Competitive Score bonus for the 1st, 2nd and 3rd company to lock in
+  // (explicitly, before the timer runs out). Rewards committing early
+  // instead of waiting to undercut at the last second.
+  LOCK_ORDER_BONUS: [3, 2, 1],
+  // Final seconds of each round during which rival figures are hidden
+  // ("sealed bids"). Capped at a third of the round timer.
+  SEALED_SECONDS: 20,
 
   // How many real people can share control of one team/company. A "team" is
   // one shared game state (capital, inventory, price, investments) that any
@@ -247,7 +254,8 @@ function resolveApplePurchase({ teams, weights, demandPerTeam }) {
     const Qp = qpMap[t.teamId];
     const Qt = calcTechScore(t.techLevel);
     const Qc = calcCapacityScore(t.capacityLevel);
-    const CS = calcCompetitiveScore(Qp, Qt, Qc, w);
+    // + early-lock bonus (1st/2nd/3rd team to lock in, see LOCK_ORDER_BONUS)
+    const CS = calcCompetitiveScore(Qp, Qt, Qc, w) + (t.lockBonus || 0);
     return { ...t, Qp, Qt, Qc, CS };
   });
 
@@ -287,7 +295,7 @@ function calcCompanyValue(team) {
 }
 
 /* ============================================================================
- * MARKET SHOCKS ("오점 1" fix) - a per-round modifier that stops every match
+ * MARKET SHOCKS ("flaw 1" fix) - a per-round modifier that stops every match
  * from converging on the same "max invest early, dump late" build order.
  *
  * A shock is: { title, description, categoryTag, effects, source }
@@ -588,7 +596,7 @@ function getUnitCostMultiplier(shock) {
 }
 
 /* ============================================================================
- * LIVE PURCHASE-RANK PREVIEW ("오점 2" fix) - pure math, no AI needed. Reuses
+ * LIVE PURCHASE-RANK PREVIEW ("flaw 2" fix) - pure math, no AI needed. Reuses
  * resolveApplePurchase() as a read-only simulation: "if the round ended on
  * these currently-visible numbers right now, who would Apple buy from?"
  * Safe to call on every keystroke - it does not mutate anything.
@@ -602,7 +610,8 @@ function computeLivePreview({ teams, weights, demandPerTeam }) {
     quantity: Math.max(0, Math.min(t.quantity, t.inventory + (t.extraProduction || 0))),
     techLevel: t.techLevel,
     capacityLevel: t.capacityLevel,
-    lockOrder: t.lockOrder || 0
+    lockOrder: t.lockOrder || 0,
+    lockBonus: t.lockBonus || 0
   }));
   // demandPerTeam here is the BASE (shock-adjusted) figure; Apple then
   // reacts to the prices currently on the board.
