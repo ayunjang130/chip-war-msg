@@ -1,6 +1,6 @@
 (function () {
-  const TEAM_COLORS = ['#e7ecf3', '#4fb5c2', '#e3b341', '#d58be0', '#9bd06b', '#b79cf5', '#f2a65a', '#8fa3bf'];
-  const CONTRIB_COLORS = { pricing: '#e3b341', investment: '#a78bfa', execution: '#3fb68b', communication: '#4fb5c2' };
+  const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
+  const CONTRIB_COLORS = { pricing: '#c8a45c', investment: '#9a8fd6', execution: '#4e9f80', communication: '#5fa8b3' };
   const HOST_SESSION_KEY = 'chipwar_host_room';
 
   const socket = io();
@@ -50,11 +50,14 @@
     if (wafer) (id === 'screen-setup' ? wafer.start() : wafer.stop());
   }
   function routeScreen(phase) {
-    const map = { lobby: 'screen-lobby', round_active: 'screen-live', round_results: 'screen-live', game_over: 'screen-gameover' };
+    const map = { lobby: 'screen-lobby', draft: 'screen-live', round_active: 'screen-live', round_results: 'screen-live', game_over: 'screen-gameover' };
     const target = map[phase];
     if (!target) return;
     document.body.classList.toggle('in-round', phase !== 'lobby');
-    document.body.classList.toggle('is-live', phase === 'round_active');
+    document.body.classList.toggle('is-live', phase === 'round_active' || phase === 'draft');
+    if (phase !== 'round_active') document.body.dataset.stage = '';
+    $('host-draft').hidden = phase !== 'draft';
+    $('btn-skip-label').textContent = phase === 'draft' ? 'Close draft' : 'Skip phase';
     if (!$(target).classList.contains('active')) showScreen(target);
     $('live-results-card').style.display = phase === 'round_results' ? '' : 'none';
     lastPhase = phase;
@@ -170,6 +173,7 @@
     set('cfg-sealed', config.sealedSeconds != null ? config.sealedSeconds : 20);
     set('live-cfg-sealed', config.sealedSeconds != null ? config.sealedSeconds : 20);
     if ($('cfg-lockbonus')) $('cfg-lockbonus').checked = config.lockBonus !== false;
+    if ($('cfg-draft')) $('cfg-draft').checked = config.strategyDraft !== false;
     if ($('live-cfg-lockbonus')) $('live-cfg-lockbonus').checked = config.lockBonus !== false;
     updateWeightHint();
     updateTotalDemandHints();
@@ -213,7 +217,8 @@
         marketVolatility: Number($('cfg-volatility').value) || 1,
         appleMaxPrice: Number($('cfg-applemax').value) || 90,
         sealedSeconds: Math.max(0, Number($('cfg-sealed').value) || 0),
-        lockBonus: $('cfg-lockbonus').checked
+        lockBonus: $('cfg-lockbonus').checked,
+        strategyDraft: $('cfg-draft').checked
       }
     });
     flash('config-saved-hint', 'Saved');
@@ -309,7 +314,7 @@
     currentTeamCount = payload.teams.length;
     if (payload.phase === 'round_active') renderShock(payload.shock);
     const sp = $('host-sealed-pill');
-    if (sp) sp.hidden = !payload.sealed;
+    if (sp) sp.hidden = !payload.sealed || (payload.sealedKind && payload.sealedKind !== 'pricing');
     const body = $('live-table-body');
     body.innerHTML = '';
     payload.teams.forEach((t) => {
@@ -323,7 +328,9 @@
         (!t.isBot && t.roles && t.roles.length > 1
           ? '<div class="host-roles">' + t.roles.map((r) => '<span class="' + (r.holderName ? '' : 'open') + '">' + escapeHtml(r.name.replace(' Lead', '')) + ': ' + escapeHtml(r.holderName || 'open') + '</span>').join('') + '</div>'
           : '') + '</td>' +
-        '<td>' + (t.lockBonus ? '<span class="lock-bonus">+' + t.lockBonus + '</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></td>' +
+        '<td>' + (payload.phase === 'round_active' && payload.stage && payload.stage !== 'pricing'
+          ? '<span class="ready-tag' + (t.ready ? ' on' : '') + '">' + (t.ready ? 'Ready' : 'Deciding') + '</span>'
+          : (t.lockBonus ? '<span class="lock-bonus">+' + t.lockBonus + '</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span>') + '</td>' +
         '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? '$' + t.unitCost : '—') + '</td>' +
         '<td>' + (t.producedThisRound || 0) + (t.extraProduction ? ' + ' + t.extraProduction : '') + '</td>' +
         '<td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
@@ -539,9 +546,56 @@
   // ---------- controls ----------
   $('btn-pause').addEventListener('click', () => socket.emit('HOST_PAUSE_TIMER', { roomCode: myRoomCode }));
   $('btn-resume').addEventListener('click', () => socket.emit('HOST_RESUME_TIMER', { roomCode: myRoomCode }));
-  $('btn-skip').addEventListener('click', () =>
-    showConfirm('End this round now?', 'Teams that haven\'t locked in are submitted with whatever is in their boxes.', 'End round', () => socket.emit('HOST_FORCE_SKIP', { roomCode: myRoomCode }))
-  );
+  const SKIP_TEXT = {
+    draft: ['Close the draft now?', 'Companies without a pick get a random strategy.', 'Close draft'],
+    briefing: ['Skip to Invest?', 'Every company moves to the Invest phase now.', 'Skip phase'],
+    invest: ['Close the Invest phase?', 'Upgrades bought so far stand, and are revealed now.', 'Skip phase'],
+    produce: ['Close the Produce phase?', 'Production plans entered so far stand, and are revealed now.', 'Skip phase'],
+    pricing: ['End the round now?', 'Teams that haven\'t locked in are submitted with whatever is in their boxes.', 'End round']
+  };
+  $('btn-skip').addEventListener('click', () => {
+    const k = lastState && lastState.phase === 'draft' ? 'draft' : (lastState && lastState.stage) || 'pricing';
+    const t = SKIP_TEXT[k] || SKIP_TEXT.pricing;
+    showConfirm(t[0], t[1], t[2], () => socket.emit('HOST_FORCE_SKIP', { roomCode: myRoomCode }));
+  });
+  $('btn-extend').addEventListener('click', () => socket.emit('HOST_EXTEND_TIMER', { roomCode: myRoomCode, seconds: 15 }));
+
+  // ---------- phases + draft ----------
+  const STAGE_ORDER = ['briefing', 'invest', 'produce', 'pricing'];
+  let stageLen = 0;
+  function renderHostStage(payload) {
+    const stage = payload.phase === 'round_active' ? payload.stage : payload.phase === 'round_results' ? 'settlement' : null;
+    document.body.dataset.stage = payload.phase === 'round_active' ? payload.stage || '' : '';
+    if (payload.stageLength) stageLen = payload.stageLength;
+    const idx = stage === 'settlement' ? 4 : STAGE_ORDER.indexOf(stage);
+    document.querySelectorAll('#stage-track .st-step').forEach((el) => {
+      const i = el.dataset.stage === 'settlement' ? 4 : STAGE_ORDER.indexOf(el.dataset.stage);
+      el.classList.toggle('done', idx >= 0 && i < idx);
+      el.classList.toggle('now', i === idx);
+    });
+  }
+  function updateHostStageBar(timeLeft) {
+    const fill = $('st-bar-fill');
+    if (fill && stageLen && timeLeft != null) fill.style.width = Math.max(0, Math.min(100, (1 - timeLeft / stageLen) * 100)) + '%';
+  }
+  function renderHostDraft(payload) {
+    const strategies = payload.strategies || {};
+    const teams = payload.teams || [];
+    const locked = teams.filter((t) => t.draftLocked).length;
+    $('host-draft-count').textContent = locked + ' of ' + teams.length + ' locked';
+    $('host-draft-grid').innerHTML = teams
+      .map((t) => {
+        const s = t.strategy && strategies[t.strategy];
+        return (
+          '<div class="hd-card' + (t.draftLocked ? ' locked' : '') + '">' +
+          (s ? Art.card(t.strategy) : '<span class="hd-blank"></span>') +
+          '<div class="hd-name"><span class="dot" style="background:' + colorFor(t.teamId) + '"></span>' + escapeHtml(t.teamName) + '</div>' +
+          '<div class="hd-pick">' + (s ? escapeHtml(s.name) : 'No pick yet') + ' · ' + (t.draftLocked ? 'locked' : 'choosing') + '</div>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
   $('btn-next-round').addEventListener('click', () => socket.emit('HOST_NEXT_ROUND', { roomCode: myRoomCode }));
   $('btn-reset').addEventListener('click', () =>
     showConfirm('Reset the room?', 'Teams stay in the room, but every company goes back to its starting budget and all contribution scores are cleared.', 'Reset room', () => socket.emit('HOST_RESET_GAME', { roomCode: myRoomCode }), { neutral: true })
@@ -562,7 +616,9 @@
   socket.on('STATE_SYNC', (payload) => {
     if (!myRoomCode) return;
     lastState = payload;
-    if (payload.timeLeft != null && payload.phase === 'round_active') updateTimer(payload.timeLeft);
+    if (payload.timeLeft != null && (payload.phase === 'round_active' || payload.phase === 'draft')) updateTimer(payload.timeLeft);
+    renderHostStage(payload);
+    if (payload.phase === 'draft') renderHostDraft(payload);
     $('btn-pause').disabled = !!payload.paused;
     $('btn-resume').disabled = !payload.paused;
     if (payload.phase !== 'lobby') renderLiveTable(payload);
@@ -580,8 +636,13 @@
       Juice.shake($('shock-banner'));
     }
   });
-  socket.on('TIMER_TICK', ({ timeLeft }) => {
+  socket.on('STAGE_START', (p) => {
+    stageLen = p.timeLeft;
+    updateHostStageBar(p.timeLeft);
+  });
+  socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
     updateTimer(timeLeft);
+    if (stage !== 'draft') updateHostStageBar(timeLeft);
     if (lastState) lastState.timeLeft = timeLeft;
   });
   socket.on('ROUND_RESULT', (payload) => {

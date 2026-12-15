@@ -7,6 +7,47 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v12 — professional look, preset Analyst questions
+
+**Look.** The whole interface was restyled so it reads as a serious strategy client rather than a kids' game:
+- Palette: deep ink background, steel rules, muted brass accent. Up/down/committed colours are desaturated; team colours are muted.
+- Shapes: square 2 px corners everywhere. Chamfered frames on the position cards and strategy cards.
+- Titles: expanded capitals with tracking. Buttons are outlined in brass with capitals.
+- Calm motion: fades and short slides, no bounce.
+- Position emblems are framed diamonds with brass line glyphs; strategy cards are engraved line illustrations (`public/js/art.js`, all original).
+- Lobby: the position picker is a full-width row of tall cards under a centred title. A free card can be taken by clicking anywhere on it.
+
+**Analyst.** Free typing is gone. The panel shows 3–6 preset questions that change with the phase (lobby, draft, Briefing, Invest, Produce, Pricing, results). Every answer comes from the in-browser simulator or the rules text, so it is always exact, instant and free. The server's `ASSISTANT_ASK` endpoint and `assistant.js` were removed. `ANTHROPIC_API_KEY` is now used only for AI-written market shocks.
+
+## v11 — phases, strategy draft, position emblems
+
+**Why.** First-time players didn't know where to look: every control was live at once, so rounds ended before they understood them. A round now runs as four phases that every company plays at the same time, each showing only its own controls.
+
+**Round flow.** `room.stage` ∈ `briefing → invest → produce → pricing`, then settlement. Each phase gets a share of the round length (`STAGE_SHARE` 8 / 25 / 17 / 50 %, with minimums `STAGE_MIN`); the default 150 s round gives 12 / 38 / 26 / 75 s.
+- A phase ends early when every company is ready (`STAGE_READY`; Pricing uses Lock In). So a fast team never waits the full timer.
+- **Last call:** when only one company is still deciding, its clock is cut to the later of 15 s or half the phase (once per phase, `STAGE_LAST_CALL`). Slow teams still get enough time; fast teams aren't bored.
+- Invest and Produce choices are hidden from rivals until the phase closes, then shown to everyone at once (`STAGE_REVEAL`).
+- Who confirms a phase: Briefing = anyone; Invest = `invest` permission; Produce = `production`; Pricing = `lock`.
+- The server gates every handler by phase (prices only in Pricing, upgrades only in Invest, production only in Produce).
+- Host: **Skip phase** (`HOST_FORCE_SKIP`), **+15 s** (`HOST_EXTEND_TIMER`).
+
+**Strategy draft.** Before round 1, each company picks one card at the same time (30 s, `DRAFT_PICK`). Picks stay hidden until the reveal (`DRAFT_REVEAL`); no pick means a random card.
+- Cost Leader: +$1,000 cash.
+- Innovator: starts at Tech 1.
+- Mass Producer: starts at Capacity 1.
+
+Balance was checked with `tools/draft-balance.js` (≈ 19–21 % win share per pick against a fair 20 %). Host toggle: `strategyDraft`.
+
+**Screens.**
+- Player: phase track, one phase card (what to do, who decides it, Ready button, which companies are ready), a phase banner animation when a phase opens, a flip-card reveal when hidden choices are shown, an animated settlement in Apple's buying order, and company-value standings.
+- Lobby: position picker with original emblems (`public/js/art.js`).
+- Draft screen: three illustrated cards.
+- Guide: follows the current phase.
+- Phones: the phase card comes first.
+- Final round: the settlement stays on screen 9 s before the podium (`FINAL_RESULTS_MS`).
+- Host: phase track, draft monitor, ready column.
+- Projector: phase banners and reveal tables.
+
 ## v10 — sealed window, early-lock bonus, member-chosen roles
 
 **Sealed window.** In the final `sealedSeconds` of a round (default 20, at most a third of the timer, 0 = off), players and the projector see rival figures frozen as they were when the window opened. This covers price, quantity, levels, inventory, production and Apple demand. Lock status stays live. The rank preview and the AI context use the frozen figures too, and upgrade activity is not posted to the feed. It's all enforced in `publicTeam()` / `broadcastState()` on the server, so nothing leaks to a modified client. The host still sees everything. Events: `MARKET_SEALED`; payload flag `sealed`.
@@ -62,7 +103,7 @@ Same rules as v5 (separate production order; price/quantity captain-only; produc
 - It follows the game: locking in (or a teammate locking in) moves past the lock step; with 30 seconds left it jumps to Lock in. The lobby, results and final screens each get a short card too.
 - **Guide** in the top bar turns it off or back on (remembered per browser).
 
-**Free-form Analyst** (`assistant.js`, `ASSISTANT_ASK` in `server.js`). The quick-answer buttons still run in the browser, free and instant. Anything typed goes to the server and, if `ANTHROPIC_API_KEY` is set, is answered by Claude Haiku 5.5 (streamed). The model gets:
+**Free-form Analyst** (`assistant.js`, `ASSISTANT_ASK` in `server.js`; removed in v12). The quick-answer buttons still run in the browser, free and instant. Anything typed goes to the server and, if `ANTHROPIC_API_KEY` is set, is answered by Claude Haiku 5.5 (streamed). The model gets:
 
 - a rule sheet generated from `engine.CONFIG` and this room's settings, so it can't drift from the real rules;
 - a snapshot built on the server with the same hidden-information rules as the screens (rival cash is never included for players);

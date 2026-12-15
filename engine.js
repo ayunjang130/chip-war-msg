@@ -7,7 +7,7 @@
 
 const CONFIG = Object.freeze({
   ROUNDS: 6,
-  ROUND_TIMER_SECONDS: 180, // 3 minutes, GDD 2.3 / Match Length table
+  ROUND_TIMER_SECONDS: 150, // whole round, split into briefing / invest / produce / pricing phases (v11)
 
   INITIAL_CAPITAL: 5000, // default Starting Budget (host-configurable per room)
   INITIAL_INVENTORY: 0,
@@ -78,6 +78,9 @@ const CONFIG = Object.freeze({
   // (explicitly, before the timer runs out). Rewards committing early
   // instead of waiting to undercut at the last second.
   LOCK_ORDER_BONUS: [3, 2, 1],
+  // Strategy draft: the Cost Leader card's starting cash (balanced against
+  // a free Tech Lv1 / Capacity Lv1, see tools/draft-balance.js).
+  STRATEGY_CASH_BONUS: 1000,
   // Final seconds of each round during which rival figures are hidden
   // ("sealed bids"). Capped at a third of the round timer.
   SEALED_SECONDS: 20,

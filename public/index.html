@@ -11,6 +11,9 @@
 <script src="/js/sound.js"></script>
 <script src="/js/juice.js"></script>
 <script src="/js/wafer.js"></script>
+<div class="phase-banner" id="phase-banner" aria-live="polite"><div class="pb-inner"><div class="pb-emblem" id="pb-emblem"></div><div><div class="pb-kicker" id="pb-kicker">Phase</div><div class="pb-title" id="pb-title">—</div><div class="pb-sub" id="pb-sub">—</div></div></div></div>
+<div class="reveal-overlay" id="reveal-overlay" role="dialog" aria-live="polite"><div class="ro-inner"><div class="ro-kicker" id="ro-kicker">Reveal</div><div class="ro-title" id="ro-title">—</div><div class="ro-grid" id="ro-grid"></div><button class="btn btn-ghost btn-sm" id="ro-close" type="button">Continue</button></div></div>
+<script src="/js/art.js"></script>
 <script src="/js/candles.js"></script>
 <script src="/js/analyst.js"></script>
 <script src="/js/coach.js"></script>
@@ -39,7 +42,8 @@
       <canvas id="wafer" aria-hidden="true"></canvas>
       <div class="hero-top"><span class="icon-slot" data-icon="brand"></span><span class="brand-name">CHIP WAR</span></div>
       <div class="hero-copy">
-        <h1 class="hero-title">Chip War<span class="line2">Market sim</span></h1>
+        <div class="hero-kicker">Semiconductor strategy game</div>
+        <h1 class="hero-title">Chip War</h1>
         <p class="hero-lede">Run a semiconductor company for six rounds. Set your price in front of every rival, invest in Tech and Capacity, and win Apple's orders.</p>
         <div class="hero-legend"><span><i style="background:var(--up)"></i>Price up</span><span><i style="background:var(--down)"></i>Price down</span><span><i style="background:var(--gold)"></i>Inspection sweep</span></div>
       </div>
@@ -134,6 +138,11 @@
       </div>
       <div class="code-chip">Room<b id="lobby-roomcode"></b></div>
     </div>
+    <section class="pos-select" id="pos-select" aria-labelledby="pos-title">
+      <h2 class="frame-title" id="pos-title"><span>Choose your position</span></h2>
+      <p class="pos-sub" id="pos-sub">Each position runs one phase of the round. A position nobody takes is covered by the team lead.</p>
+      <div class="pos-cards" id="lobby-roles"></div>
+    </section>
     <div class="lobby-grid">
       <div class="panel">
         <div class="panel-head"><h3><span class="icon-slot" data-icon="grid"></span>Listed companies</h3><span class="pill"><span id="lobby-count">0</span> teams</span></div>
@@ -141,13 +150,42 @@
       </div>
       <div class="panel" id="lobby-roster-card">
         <div class="panel-head"><h3><span class="icon-slot" data-icon="users"></span>Your team <i class="info-tip tip-left" data-tip="Each member picks a role. The roles depend on team size: 1 = Chief Executive; 2 = Sales + Operations; 3 = Sales + Investment + Production; 4 = those three + Market Intelligence. A role nobody picks is covered by the team lead (crown). You can change roles at any time.">i</i></h3><span class="pill" id="lobby-seats">—</span></div>
-        <div class="panel-body" style="padding-top:4px; padding-bottom:6px;"><div id="lobby-roster-list"></div>
-          <div class="role-picker-head">Choose your role</div>
-          <div class="role-list" id="lobby-roles"></div></div>
+        <div class="panel-body" style="padding-top:4px; padding-bottom:6px;"><div id="lobby-roster-list"></div></div>
       </div>
     </div>
     <div class="waiting-line" id="lobby-waiting-msg"><span class="spin"></span><span>Waiting for the host to ring the opening bell for Round 1.</span></div>
     <div class="bottom-actions"><button class="btn btn-outline-danger" id="btn-leave-room" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave game</button></div>
+  </div>
+</section>
+
+<!-- ============ SCREEN: STRATEGY DRAFT ============ -->
+<section id="screen-draft" class="screen">
+  <div class="wrap draft-wrap">
+    <div class="draft-head">
+      <div>
+        <div class="kicker">Before the opening bell</div>
+        <h1>Choose your strategy</h1>
+        <p class="muted">Every company picks at the same time. All picks are revealed together, then Round 1 opens.</p>
+      </div>
+      <div class="draft-timer"><span class="k">Picks close in</span><span class="v" id="draft-timer">0:30</span></div>
+    </div>
+    <div class="draft-grid">
+      <aside class="draft-side">
+        <h4>Your team</h4>
+        <div class="draft-lineup" id="draft-lineup"></div>
+      </aside>
+      <div class="draft-center">
+        <div class="strategy-cards" id="strategy-cards"></div>
+        <div class="draft-actions">
+          <button class="btn btn-primary btn-lg" id="btn-draft-lock" type="button"><span class="icon-slot" data-icon="lock"></span><span id="btn-draft-lock-label">Lock in strategy</span></button>
+          <div class="hint-text" id="draft-hint">Anyone on your team can pick. Talk it over first.</div>
+        </div>
+      </div>
+      <aside class="draft-side">
+        <h4>Rival companies</h4>
+        <div class="draft-rivals" id="draft-rivals"></div>
+      </aside>
+    </div>
   </div>
 </section>
 
@@ -165,6 +203,14 @@
 <!-- ============ SCREEN: GAME ============ -->
 <section id="screen-game" class="screen">
   <div class="wrap">
+    <nav class="stage-track" id="stage-track" aria-label="Round phases">
+      <div class="st-step" data-stage="briefing"><span class="st-n">1</span><span class="st-l">Briefing</span></div>
+      <div class="st-step" data-stage="invest"><span class="st-n">2</span><span class="st-l">Invest</span></div>
+      <div class="st-step" data-stage="produce"><span class="st-n">3</span><span class="st-l">Produce</span></div>
+      <div class="st-step" data-stage="pricing"><span class="st-n">4</span><span class="st-l">Pricing</span></div>
+      <div class="st-step" data-stage="settlement"><span class="st-n">5</span><span class="st-l">Settlement</span></div>
+      <div class="st-bar"><span id="st-bar-fill"></span></div>
+    </nav>
     <div id="shock-loading" class="shock-loading" style="display:none;"><span class="spin"></span>Reading this round's market news…</div>
     <div id="shock-banner" class="news-strip">
       <div class="category-tag" id="shock-tag">MARKET</div>
@@ -176,7 +222,7 @@
     <div class="game-layout">
       <!-- market -->
       <div class="col-market">
-        <div class="panel">
+        <div class="panel" id="panel-live">
           <div class="panel-head">
             <h3><span class="icon-slot" data-icon="trending"></span>Live price action <i class="info-tip" data-tip="Each company's ask price through the round. One candle per time slice: red if the price rose, blue if it fell, grey if unchanged. A new price is charted once it has held for 4 seconds, or immediately when the company locks in.">i</i></h3>
             <span class="live-badge"><span class="dot"></span>Live</span>
@@ -199,6 +245,17 @@
         <div class="panel">
           <div class="panel-head"><h3><span class="icon-slot" data-icon="target"></span>Order ticket</h3><span class="pill" id="ticket-state">Open</span></div>
           <div class="role-bar" id="role-bar" hidden></div>
+          <div class="stage-hero" id="stage-hero">
+            <div class="sh-emblem" id="sh-emblem"></div>
+            <div class="sh-body">
+              <div class="sh-kicker" id="sh-kicker">Phase</div>
+              <div class="sh-title" id="sh-title">—</div>
+              <div class="sh-text" id="sh-text">—</div>
+            </div>
+            <button class="btn btn-primary btn-block btn-lg" id="btn-stage-ready" type="button"><span class="icon-slot" data-icon="check"></span><span id="btn-stage-ready-label">Ready</span></button>
+            <div class="sh-wait" id="sh-wait"></div>
+          </div>
+          <div class="ticket-summary" id="ticket-summary"></div>
           <div class="ticket-section" id="ticket-invest">
             <div class="ticket-label">Investment <i class="info-tip" data-tip="Optional. Each upgrade costs 1.5× the last one. You can undo this round's purchases for a full refund until you lock in.">i</i><span class="owner-tag" id="owner-invest"></span></div>
             <div class="upgrade-row">
@@ -334,6 +391,14 @@
       <div class="title" id="res-shock-title">—</div>
       <div class="desc" id="res-shock-desc">—</div>
       <div class="impact" id="res-shock-impact">—</div>
+    </div>
+    <div class="panel settle-panel" id="settle-panel">
+      <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>Settlement: Apple buys from the top score down</h3><span class="pill" id="settle-demand">—</span></div>
+      <div class="settle-rows" id="settle-rows"></div>
+    </div>
+    <div class="panel standings-panel" id="standings-panel">
+      <div class="panel-head"><h3><span class="icon-slot" data-icon="award"></span>Standings: company value</h3></div>
+      <div class="live-board" id="standings-board"></div>
     </div>
     <div class="results-grid">
       <div class="panel" id="res-table-panel">

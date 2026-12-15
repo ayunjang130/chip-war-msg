@@ -10,8 +10,8 @@
 (function (global) {
   'use strict';
 
-  const UP = '#f0464d', DOWN = '#3d8bfd', FLAT = '#7f8ba0';
-  const GRID = '#1d2838', AXIS = '#6f7b90', GOLD = '#e3b341';
+  const UP = '#d64b4f', DOWN = '#3e80d6', FLAT = '#7f8ba0';
+  const GRID = '#1d2838', AXIS = '#6f7b90', GOLD = '#c8a45c';
 
   function money(n) {
     n = Math.round(n || 0);
@@ -172,7 +172,7 @@
         if (!c.v) return;
         const bh = (c.v / (range.maxVol || 1)) * volH;
         const col = colorOf(c);
-        ctx.fillStyle = col === UP ? 'rgba(240,70,77,.55)' : col === DOWN ? 'rgba(61,139,253,.55)' : 'rgba(127,139,160,.5)';
+        ctx.fillStyle = col === UP ? 'rgba(214,75,79,.55)' : col === DOWN ? 'rgba(62,128,214,.55)' : 'rgba(127,139,160,.5)';
         ctx.fillRect(xc(c.x) - bodyW / 2, volTop + volH - bh, bodyW, bh);
       });
       ctx.strokeStyle = GRID;

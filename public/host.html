@@ -11,6 +11,7 @@
 <script src="/js/sound.js"></script>
 <script src="/js/juice.js"></script>
 <script src="/js/wafer.js"></script>
+<script src="/js/art.js"></script>
 <script src="/js/candles.js"></script>
 <script src="/js/analyst.js"></script>
 </head>
@@ -30,7 +31,8 @@
     <div class="seg" data-show="live" id="timer-controls">
       <button id="btn-pause" type="button"><span class="icon-slot" data-icon="pause"></span>Pause</button>
       <button id="btn-resume" type="button"><span class="icon-slot" data-icon="play"></span>Resume</button>
-      <button id="btn-skip" type="button"><span class="icon-slot" data-icon="skip"></span>End round now</button>
+      <button id="btn-extend" type="button" title="Add 15 seconds to this phase">+15 s</button>
+      <button id="btn-skip" type="button"><span class="icon-slot" data-icon="skip"></span><span id="btn-skip-label">Skip phase</span></button>
     </div>
     <button class="btn btn-sm" id="btn-open-broadcast-bar" type="button"><span class="icon-slot" data-icon="monitor"></span>Projector view</button>
   </div>
@@ -115,7 +117,7 @@
             <div class="hint-text" id="weight-sum-hint">—</div>
           </div>
           <div class="two-col" style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
-            <div class="field"><label for="cfg-timer">Round timer (s)</label><input id="cfg-timer" type="number" min="30" step="10" value="180"></div>
+            <div class="field"><label for="cfg-timer">Round length (s) <i class="info-tip" data-tip="Total time for one round. It is split into four phases: Briefing 8%, Invest 25%, Produce 17%, Pricing 50% (150 s gives 12 / 38 / 26 / 75 s). A phase ends early once every company is ready.">i</i></label><input id="cfg-timer" type="number" min="60" step="10" value="150"></div>
             <div class="field"><label for="cfg-maxteams">Max teams</label><input id="cfg-maxteams" type="number" min="3" max="8" step="1" value="8"></div>
           </div>
           <button class="disclosure" id="btn-toggle-advanced" type="button"><span class="icon-slot" data-icon="chevronRight"></span>Advanced settings</button>
@@ -133,6 +135,9 @@
             <div class="field">
               <label for="cfg-sealed">Sealed window (s) <i class="info-tip" data-tip="For the final N seconds of each round, players see rival figures frozen and their changes hidden, so nobody can wait and undercut at the last second. At most a third of the round. 0 turns it off. You still see everything. Can be changed mid-match.">i</i></label>
               <input id="cfg-sealed" type="number" min="0" max="60" step="5" value="20">
+            </div>
+            <div class="field">
+              <label class="check-label" for="cfg-draft"><input id="cfg-draft" type="checkbox" checked> Strategy draft <i class="info-tip" data-tip="Before round 1, every company picks one strategy card at the same time: Cost Leader (+$1,000 cash), Innovator (Tech 1) or Mass Producer (Capacity 1). Picks stay hidden until all are in. Takes 30 seconds.">i</i></label>
             </div>
             <div class="field">
               <label class="check-label" for="cfg-lockbonus"><input id="cfg-lockbonus" type="checkbox" checked> Early-lock bonus <i class="info-tip" data-tip="The first three companies to press Lock In get +3 / +2 / +1 Competitive Score (roughly $1 of price at typical spreads). Rewards committing instead of stalling. Can be changed mid-match.">i</i></label>
@@ -158,6 +163,19 @@
 <!-- ============ SCREEN: LIVE ============ -->
 <section id="screen-live" class="screen">
   <div class="wrap">
+    <nav class="stage-track" id="stage-track" aria-label="Round phases">
+      <div class="st-step" data-stage="briefing"><span class="st-n">1</span><span class="st-l">Briefing</span></div>
+      <div class="st-step" data-stage="invest"><span class="st-n">2</span><span class="st-l">Invest</span></div>
+      <div class="st-step" data-stage="produce"><span class="st-n">3</span><span class="st-l">Produce</span></div>
+      <div class="st-step" data-stage="pricing"><span class="st-n">4</span><span class="st-l">Pricing</span></div>
+      <div class="st-step" data-stage="settlement"><span class="st-n">5</span><span class="st-l">Settlement</span></div>
+      <div class="st-bar"><span id="st-bar-fill"></span></div>
+    </nav>
+    <div class="panel host-draft" id="host-draft" hidden>
+      <div class="panel-head"><h3><span class="icon-slot" data-icon="target"></span>Strategy draft</h3><span class="pill" id="host-draft-count">—</span></div>
+      <div class="host-draft-grid" id="host-draft-grid"></div>
+      <div class="hint-text" style="padding:0 14px 12px;">Only you see the picks before the reveal. Skip phase closes the draft now; teams without a pick get a random strategy.</div>
+    </div>
     <div class="shock-loading" id="shock-loading" style="display:none;"><span class="spin"></span>Deciding this round's market shock…</div>
     <div class="news-strip" id="shock-banner">
       <div class="category-tag" id="shock-tag">MARKET</div>
@@ -168,7 +186,7 @@
 
     <div class="host-grid">
       <div>
-        <div class="panel" id="live-results-card" style="display:none; margin-bottom:14px; border-color:rgba(227,179,65,.4);">
+        <div class="panel" id="live-results-card" style="display:none; margin-bottom:14px; border-color:rgba(200,164,92,.4);">
           <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Round <span id="res-round">1</span> results</h3>
             <button class="btn btn-go btn-sm" id="btn-next-round" type="button"><span class="icon-slot" data-icon="play"></span>Start next round now</button></div>
           <div style="overflow-x:auto;">
@@ -203,7 +221,7 @@
           <div class="panel-body">
             <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
               <div class="field"><label for="live-cfg-demand">Demand / team</label><input id="live-cfg-demand" type="number" min="10" step="10"></div>
-              <div class="field"><label for="live-cfg-timer">Timer (s)</label><input id="live-cfg-timer" type="number" min="30" step="10"></div>
+              <div class="field"><label for="live-cfg-timer">Round length (s)</label><input id="live-cfg-timer" type="number" min="30" step="10"></div>
               <div class="field"><label for="live-cfg-volatility">Volatility</label><input id="live-cfg-volatility" type="number" min="0.5" max="2" step="0.1"></div>
               <div class="field"><label for="live-cfg-applemax">Apple max $</label><input id="live-cfg-applemax" type="number" min="20" max="500" step="5"></div>
               <div class="field"><label for="live-cfg-sealed">Sealed (s)</label><input id="live-cfg-sealed" type="number" min="0" max="60" step="5"></div>

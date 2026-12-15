@@ -94,12 +94,12 @@
   // gold core. Filled, not stroked, so it reads at 24px.
   Icons.brand =
     '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">' +
-    '<g fill="#e3b341">' +
+    '<g fill="#c8a45c">' +
     [7, 12, 17, 22].map(function (p) {
       return '<rect x="' + p + '" y="1" width="3" height="4" rx=".5"/><rect x="' + p + '" y="27" width="3" height="4" rx=".5"/><rect x="1" y="' + p + '" width="4" height="3" rx=".5"/><rect x="27" y="' + p + '" width="4" height="3" rx=".5"/>';
     }).join('') +
-    '</g><rect x="6" y="6" width="20" height="20" rx="2.5" fill="#1b2534" stroke="#e3b341" stroke-width="1.5"/>' +
-    '<rect x="11" y="11" width="10" height="10" rx="1" fill="#e3b341"/></svg>';
+    '</g><rect x="6" y="6" width="20" height="20" rx="2.5" fill="#1b2534" stroke="#c8a45c" stroke-width="1.5"/>' +
+    '<rect x="11" y="11" width="10" height="10" rx="1" fill="#c8a45c"/></svg>';
 
   global.Icons = Icons;
 })(window);

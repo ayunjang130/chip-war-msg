@@ -10,11 +10,9 @@
 //  2. A knowledge base of the rules, matched by keyword. Answers are in
 //     English only (the game is English-only).
 //
-// Free-typed questions go to the server (ASSISTANT_ASK, see assistant.js),
-// which answers them with Claude if the host set ANTHROPIC_API_KEY. The
-// server builds the game snapshot itself; this file only adds its own
-// simulator numbers so the model never has to do the game's math. With no
-// key, or past a usage limit, everything is answered offline as before.
+// Players pick from preset questions that change with the phase of the
+// round (no free typing): every answer is computed or written here, so it
+// is always correct and costs nothing.
 (function (global) {
   'use strict';
 
@@ -142,12 +140,12 @@
     {
       id: 'lock',
       keys: ['lock', 'lock in', 'timer', 'time runs out', 'timeout', '락', '확정', '시간 끝', '타이머'],
-      en: '<p><b>Lock In</b> makes your price, quantity and upgrades final for the round. The round ends early once every team has locked. If the timer runs out first, an unlocked team keeps whatever is currently in its boxes.</p><p>Ties in score go to whoever locked in earlier.</p>',
+      en: '<p><b>Lock In</b> (Pricing phase) makes your price and quantity final for the round. The round ends early once every team has locked. If the timer runs out first, an unlocked team keeps whatever is currently in its boxes.</p><p>Ties in score go to whoever locked in earlier.</p>',
     },
     {
       id: 'undo',
       keys: ['undo', 'cancel upgrade', 'refund', '취소', '환불', '되돌'],
-      en: '<p>You can undo any Tech/Capacity purchase made <b>this round</b>, for a full refund, until you lock in. Purchases from earlier rounds are permanent.</p>',
+      en: '<p>Yes, during the <b>Invest phase</b>: any Tech/Capacity purchase made this round can be undone for a full refund until the phase closes. After that, and for earlier rounds, purchases are permanent.</p>',
     },
     {
       id: 'cap',
@@ -177,7 +175,7 @@
     {
       id: 'shock_rule',
       keys: ['shock', 'event', 'news', '쇼크', '이벤트', '뉴스'],
-      en: '<p>Every round has one <b>Market Shock</b> that bends the rules for that round only - fewer chips get made, Apple cares more about Tech, upgrades get pricier, and so on. Ask me "this shock" to see what it means for you right now.</p>',
+      en: '<p>Every round has one <b>Market Shock</b> that bends the rules for that round only - fewer chips get made, Apple cares more about Tech, upgrades get pricier, and so on. Tap "What does this news mean?" during Briefing to see what it means for you right now.</p>',
     },
     {
       id: 'team_rule',
@@ -187,7 +185,17 @@
     {
       id: 'sealed_rule',
       keys: ['sealed', 'hidden', 'blind', 'last seconds', 'final seconds', 'snipe', 'undercut at the end'],
-      en: '<p><b>Sealed window.</b> In the final seconds of every round (20 by default, at most a third of the round) rival figures freeze as they were when the window opened. Their later changes stay hidden until Apple buys, so waiting to undercut at the last second no longer works. Lock status stays visible. The host still sees everything.</p>'
+      en: '<p><b>Sealed window.</b> In the final seconds of the Pricing phase (20 by default, at most a third of it) rival figures freeze as they were when the window opened. Their later changes stay hidden until Apple buys, so waiting to undercut at the last second no longer works. Lock status stays visible. The host still sees everything.</p>'
+    },
+    {
+      id: 'phases_rule',
+      keys: ['phase', 'phases', 'stage', 'briefing', 'ready', 'last call', 'what now', 'what do i do', 'order of the round', 'next step'],
+      en: '<p><b>Four phases per round.</b> Every company plays them at the same time: <b>Briefing</b> (read the news, press Ready), <b>Invest</b> (Tech or Capacity, hidden from rivals until the phase closes), <b>Produce</b> (extra chips, also hidden) and <b>Pricing</b> (price, quantity, lock in). A phase ends when every company is ready or its timer runs out. If you are the last company deciding, you get a 15-second last call.</p>'
+    },
+    {
+      id: 'draft_rule',
+      keys: ['draft', 'strategy card', 'card', 'cost leader', 'innovator', 'mass producer', 'which strategy'],
+      en: '<p><b>Strategy draft.</b> Before round 1 each company picks one card, hidden until everyone has picked. <b>Cost Leader</b>: +$1,000 cash, the most flexible. <b>Innovator</b>: starts at Tech 1, so Apple treats your price as 8% cheaper from round one, but each chip costs $2 more. <b>Mass Producer</b>: starts at Capacity 1, more chips at normal cost and $1 cheaper each. In simulations all three win about equally often; pick the one that fits your plan, and consider what rivals are likely to choose.</p>'
     },
     {
       id: 'lockbonus_rule',
@@ -210,6 +218,7 @@
     let lastLang = 'en';
     let greetedRound = null;
     let alertedRound = null;
+    let chipKey = null;
 
     const fab = document.createElement('button');
     fab.className = 'analyst-fab';
@@ -221,63 +230,65 @@
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', 'MSG Analyst');
     panel.innerHTML =
-      '<div class="analyst-head"><span class="orb">' + Icons.spark + '</span><div><div class="t">MSG Analyst <span class="a-mode"></span></div><div class="s"></div></div><button class="btn btn-ghost btn-sm close" type="button" aria-label="Close">' + Icons.close + '</button></div>' +
-      '<div class="analyst-log" aria-live="polite"></div><div class="a-chips"></div>' +
-      '<form class="a-input"><input type="text" maxlength="400" aria-label="Ask the analyst"><button class="btn btn-primary btn-sm" type="submit">Ask</button></form>';
+      '<div class="analyst-head"><span class="orb">' + Icons.spark + '</span><div><div class="t">MSG Analyst</div><div class="s"></div></div><button class="btn btn-ghost btn-sm close" type="button" aria-label="Close">' + Icons.close + '</button></div>' +
+      '<div class="analyst-log" aria-live="polite"></div>' +
+      '<div class="a-ask"><div class="a-ask-label"></div><div class="a-chips"></div></div>';
     document.body.appendChild(fab);
     document.body.appendChild(panel);
     const log = panel.querySelector('.analyst-log');
     const chips = panel.querySelector('.a-chips');
-    const input = panel.querySelector('input');
-    const sendBtn = panel.querySelector('.a-input button');
-    const modeBadge = panel.querySelector('.a-mode');
+    const chipLabel = panel.querySelector('.a-ask-label');
     const subLine = panel.querySelector('.analyst-head .s');
-    const socket = opts.socket || null;
-    const roomCode = opts.roomCode || (() => null);
-    const convo = []; // [{role:'user'|'assistant', text}] for follow-up questions
-    let aiBusy = false;
-    let aiSeq = 0;
-    const pending = {};
+    subLine.textContent = mode === 'host' ? 'Exact figures from the live match.' : 'Exact figures, using only what your team can see.';
 
-    function aiOn(st) {
-      return !!(socket && st && st.assistantAI && roomCode());
+    // Questions offered depend on where the match is. Every answer is
+    // computed here with the game's own formula, so it is always exact.
+    function chipSet(st) {
+      if (mode === 'host') {
+        if (!st || st.phase === 'lobby') return ['Before the match', [['Settings guide', 'settings'], ['How a round works', 'kb:phases_rule'], ['Strategy draft', 'kb:draft_rule'], ['Pacing tips', 'pacing']]];
+        return ['About the match', [['Match status', 'status'], ['Supply vs demand', 'supply'], ['This round\'s news', 'shock'], ['Pacing tips', 'pacing'], ['Top contributors', 'contributors'], ['Settings guide', 'settings']]];
+      }
+      const ph = st && st.phase;
+      if (!st || ph === 'lobby') return ['Before the match', [['How do we win?', 'kb:goal'], ['How a round works', 'kb:phases_rule'], ['What do the positions do?', 'kb:team_rule'], ['Strategy cards', 'kb:draft_rule']]];
+      if (ph === 'draft') return ['Strategy draft', [['Which card should we pick?', 'kb:draft_rule'], ['How do we win?', 'kb:goal'], ['How a round works', 'kb:phases_rule']]];
+      if (ph === 'round_results') return ['Between rounds', [['Brief me', 'brief'], ['Why did we sell that much?', 'kb:score'], ['What happens to unsold chips?', 'kb:unsold'], ['How Apple decides', 'kb:demand_rule']]];
+      if (ph === 'game_over') return ['After the match', [['How the winner is decided', 'kb:goal'], ['Contribution points', 'kb:contrib_rule']]];
+      const stage = st.stage;
+      if (stage === 'briefing') return ['Briefing', [['Brief me', 'brief'], ['What does this news mean?', 'shock'], ['Rivals', 'rivals'], ['What happens this round?', 'kb:phases_rule']]];
+      if (stage === 'invest') return ['Invest phase', [['Should we buy Tech?', 'tech'], ['Should we buy Capacity?', 'capacity'], ['What does Tech do?', 'kb:tech_rule'], ['Can we undo?', 'kb:undo']]];
+      if (stage === 'produce') return ['Produce phase', [['How many should we make?', 'production'], ['What does a chip cost us?', 'kb:cost_rule'], ['What if we don\'t sell them?', 'kb:unsold']]];
+      return ['Pricing phase', [['Best price for us', 'price'], ['Rivals', 'rivals'], ['How Apple ranks us', 'kb:score'], ['Early-lock bonus', 'kb:lockbonus_rule'], ['Sealed board', 'kb:sealed_rule']]];
     }
-    function refreshMode(st) {
-      const on = aiOn(st || getState());
-      modeBadge.textContent = on ? 'AI' : 'Offline';
-      modeBadge.classList.toggle('on', on);
-      subLine.textContent = on
-        ? mode === 'host' ? 'Ask anything about the match. Sees what you see.' : 'Ask anything about the game. Sees only what your team sees.'
-        : mode === 'host' ? 'Runs in this browser. Sees what you see.' : 'Runs in this browser. Uses only what your team can see.';
-      input.placeholder = on
-        ? mode === 'host' ? 'Ask anything, e.g. why is the market price falling?' : 'Ask anything, e.g. why didn\'t we sell everything?'
-        : mode === 'host' ? 'Ask about the match or settings' : 'Ask anything, e.g. best price?';
+    function renderChips(st) {
+      const set = chipSet(st);
+      const key = set[0] + '|' + set[1].map((c) => c[1]).join(',');
+      if (key === chipKey) return;
+      chipKey = key;
+      chipLabel.textContent = 'Questions for now · ' + set[0];
+      chips.innerHTML = set[1].map((c) => '<button type="button" class="a-chip" data-q="' + c[1] + '">' + esc(c[0]) + '</button>').join('');
     }
-    refreshMode(null);
-
-    const CHIPS = mode === 'host'
-      ? [['Match status', 'status'], ['Supply vs demand', 'supply'], ['This shock', 'shock'], ['Pacing tips', 'pacing'], ['Top contributors', 'contributors'], ['Settings guide', 'settings']]
-      : [['Brief me', 'brief'], ['Best price', 'price'], ['How many to make?', 'production'], ['Buy Tech?', 'tech'], ['Buy Capacity?', 'capacity'], ['Rivals', 'rivals'], ['This shock', 'shock']];
-    chips.innerHTML = CHIPS.map((c) => '<button type="button" class="a-chip" data-q="' + c[1] + '">' + c[0] + '</button>').join('');
-    chips.querySelectorAll('.a-chip').forEach((b) =>
-      b.addEventListener('click', () => {
-        ask(b.textContent, b.dataset.q);
-      })
-    );
+    chips.addEventListener('click', (e) => {
+      const b = e.target.closest('.a-chip');
+      if (b) ask(b.textContent, b.dataset.q);
+    });
+    renderChips(null);
 
     function open() {
-      refreshMode();
+      const st = getState();
+      renderChips(st);
       panel.classList.add('open');
       fab.style.display = 'none';
       fab.classList.remove('has-alert');
-      const st = getState();
       if (!log.childElementCount) {
         say(intro(st));
       } else if (st && st.phase === 'round_active' && greetedRound !== st.round && mode === 'player') {
         greetedRound = st.round;
         say(brief(st, lastLang));
       }
-      setTimeout(() => input.focus(), 50);
+      setTimeout(() => {
+        const first = chips.querySelector('.a-chip');
+        if (first) first.focus();
+      }, 50);
     }
     function close() {
       panel.classList.remove('open');
@@ -287,13 +298,6 @@
     panel.querySelector('.close').addEventListener('click', close);
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape' && panel.classList.contains('open')) close();
-    });
-    panel.querySelector('form').addEventListener('submit', (e) => {
-      e.preventDefault();
-      const q = input.value.trim();
-      if (!q) return;
-      input.value = '';
-      ask(q, null);
     });
 
     function add(html, who) {
@@ -309,225 +313,11 @@
       setTimeout(() => {
         typing.innerHTML = html;
         log.scrollTop = log.scrollHeight;
-      }, 320);
+      }, 280);
     }
     function ask(text, intent) {
-      if (aiBusy) return;
       add(esc(text), 'me');
-      const lang = 'en'; // the game is English-only; answers are always in English
-      lastLang = lang;
-      const st = getState();
-      if (!intent && aiOn(st)) return aiAsk(text, st, lang);
-      const html = answer(intent || classify(text), text, st, lang);
-      remember('user', text);
-      remember('assistant', plain(html));
-      say(html);
-    }
-
-    // ---------------- free-form (server + Claude) ----------------
-    function plain(html) {
-      const d = document.createElement('div');
-      d.innerHTML = String(html).replace(/<\/(p|li|tr)>/g, '\n').replace(/<br\s*\/?>/g, '\n').replace(/<\/t[dh]>/g, ' | ');
-      return (d.textContent || '').replace(/\n{3,}/g, '\n\n').trim();
-    }
-    function remember(role, text) {
-      if (!text) return;
-      convo.push({ role, text: String(text).slice(0, 900) });
-      while (convo.length > 8) convo.shift();
-    }
-    // Small, safe markdown: escape first, then **bold**, `code`, bullets.
-    function md(text) {
-      const lines = esc(text).split('\n');
-      let out = '', list = null, para = [];
-      const inline = (t) => t.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
-      const flushPara = () => {
-        if (para.length) out += '<p>' + inline(para.join('<br>')) + '</p>';
-        para = [];
-      };
-      const flushList = () => {
-        if (list) out += '<' + list.tag + '>' + list.items.map((i) => '<li>' + inline(i) + '</li>').join('') + '</' + list.tag + '>';
-        list = null;
-      };
-      lines.forEach((raw) => {
-        const l = raw.trim();
-        const b = l.match(/^[-*•]\s+(.*)$/);
-        const n = l.match(/^\d+[.)]\s+(.*)$/);
-        if (b || n) {
-          flushPara();
-          const tag = b ? 'ul' : 'ol';
-          if (!list || list.tag !== tag) {
-            flushList();
-            list = { tag, items: [] };
-          }
-          list.items.push((b || n)[1]);
-        } else if (!l) {
-          flushPara();
-          flushList();
-        } else {
-          flushList();
-          para.push(l.replace(/^#+\s*/, ''));
-        }
-      });
-      flushPara();
-      flushList();
-      return out || '<p></p>';
-    }
-    function setBusy(on) {
-      aiBusy = on;
-      input.disabled = on;
-      sendBtn.disabled = on;
-      chips.querySelectorAll('.a-chip').forEach((b) => (b.disabled = on));
-      if (!on) setTimeout(() => input.focus(), 30);
-    }
-    const NOTES = {
-      limit_member: ['You\'ve used this round\'s AI questions. Offline answer:', '이번 라운드 AI 질문 횟수를 다 썼어요. 오프라인 답변:'],
-      limit_fast: ['One question at a time - wait a few seconds. Offline answer:', '조금만 천천히 물어봐 주세요. 오프라인 답변:'],
-      limit_room: ['This room has used up its AI questions. Offline answer:', '이 방의 AI 질문 한도를 다 썼어요. 오프라인 답변:'],
-      limit_day: ['AI questions are used up for today. Offline answer:', '오늘 AI 질문 한도를 다 썼어요. 오프라인 답변:'],
-      other: ['AI is unavailable right now. Offline answer:', '지금은 AI를 쓸 수 없어요. 오프라인 답변:']
-    };
-    function offline(bubble, text, st, lang, reason) {
-      const ko = lang === 'ko';
-      const n = reason === 'disabled' ? null : NOTES[reason] || NOTES.other;
-      const html = answer(classify(text), text, st, lang);
-      bubble.classList.remove('ai');
-      bubble.innerHTML = (n ? '<p class="muted a-note">' + (ko ? n[1] : n[0]) + '</p>' : '') + html;
-      remember('user', text);
-      remember('assistant', plain(html));
-      log.scrollTop = log.scrollHeight;
-    }
-    function aiAsk(text, st, lang) {
-      const id = 'q' + ++aiSeq + '-' + Date.now();
-      const bubble = add('<span class="a-typing"><i></i><i></i><i></i></span>', 'bot');
-      bubble.classList.add('ai');
-      const job = { bubble, text, acc: '', st, lang, raf: 0, done: false };
-      pending[id] = job;
-      setBusy(true);
-      const finish = (ok, reason) => {
-        if (job.done) return;
-        job.done = true;
-        clearTimeout(job.timer);
-        delete pending[id];
-        if (ok && job.acc.trim()) {
-          bubble.innerHTML = md(job.acc);
-          remember('user', text);
-          remember('assistant', job.acc);
-        } else if (job.acc.trim()) {
-          bubble.innerHTML = md(job.acc) + '<p class="muted">' + (lang === 'ko' ? '(답변이 중간에 끊겼어요)' : '(answer was cut off)') + '</p>';
-        } else {
-          offline(bubble, text, getState() || st, lang, reason);
-        }
-        log.scrollTop = log.scrollHeight;
-        setBusy(false);
-      };
-      job.finish = finish;
-      job.timer = setTimeout(() => finish(false, 'timeout'), 45000);
-      let analysis = '';
-      try {
-        analysis = analysisText(st);
-      } catch (e) {}
-      socket.emit('ASSISTANT_ASK', { roomCode: roomCode(), id, question: text, history: convo.slice(-6), analysis }, (res) => {
-        if (!res || !res.ok) finish(false, (res && res.reason) || 'error');
-      });
-    }
-    if (socket) {
-      socket.on('ASSISTANT_CHUNK', ({ id, text }) => {
-        const job = pending[id];
-        if (!job || job.done) return;
-        job.acc += text || '';
-        if (!job.raf) {
-          job.raf = requestAnimationFrame(() => {
-            job.raf = 0;
-            if (job.done) return;
-            const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
-            job.bubble.innerHTML = md(job.acc);
-            if (nearBottom) log.scrollTop = log.scrollHeight;
-          });
-        }
-      });
-      socket.on('ASSISTANT_DONE', ({ id, ok, reason }) => {
-        const job = pending[id];
-        if (job) job.finish(ok, reason);
-      });
-    }
-
-    // Plain-text numbers from the simulator, sent along with a free-form
-    // question so the model quotes exact figures instead of guessing.
-    function analysisText(st) {
-      if (!st || st.phase !== 'round_active' || !st.teams || !st.teams.length) return '';
-      const L = [];
-      const supply = st.teams.reduce((s, t) => s + Math.max(0, Math.min(t.quantity, t.sellable != null ? t.sellable : t.inventory)), 0);
-      const total = st.totalDemand || st.demandPerTeam * st.teams.length;
-      L.push('Supply offered now ' + supply + ' vs Apple demand ' + total + (supply > total ? ' (oversupplied by ' + (supply - total) + ')' : ' (short by ' + (total - supply) + ')') + '.');
-      if (mode === 'host') {
-        const res = resolve(entriesFrom(st), st.weights, demandPerTeam(st.baseDemandPerTeam || st.demandPerTeam, entriesFrom(st)));
-        L.push('Predicted ranking if the round ended now: ' + res.map((r) => '#' + r.rank + ' ' + r.teamName + ' score ' + r.CS.toFixed(1) + ' sells ' + r.sold + '/' + r.quantity + ' rev ' + money(r.revenue)).join('; ') + '.');
-        return L.join('\n');
-      }
-      const me = myTeam(st);
-      if (!me) return L.join('\n');
-      const sim = simMine(st, me.teamId);
-      const base = sim.me;
-      const cost = roundCost(me, me.extraProduction || 0);
-      L.push('Asker now: predicted rank #' + base.rank + ' of ' + st.teams.length + ', score ' + base.CS.toFixed(1) + ' (price ' + base.Qp.toFixed(0) + ', tech ' + base.Qt.toFixed(0) + ', capacity ' + base.Qc.toFixed(0) + '), sells ' + base.sold + ' of ' + base.quantity + ' offered, revenue ' + money(base.revenue) + ' - production cost this round ' + money(cost) + ' = profit ' + money(base.revenue - cost) + '. Margin per chip $' + (me.price - me.unitCost).toFixed(2) + '.');
-      L.push('Predicted ranking: ' + sim.all.map((r) => '#' + r.rank + ' ' + r.teamName + ' (' + r.CS.toFixed(1) + ', sells ' + r.sold + ')').join('; ') + '.');
-      const scan = priceScan(st);
-      const lastRisk = scan.best.rank === st.teams.length && scan.best.sold > 0 ? ' WARNING: at that price they rank last and only sell because supply is currently below demand; if a rival adds quantity or undercuts, they could sell nothing.' : '';
-      L.push('Price scan (rivals fixed, $1-$' + (st.maxPrice || 90) + '): revenue peaks at $' + scan.best.price + ' (rank #' + scan.best.rank + ', sells ' + scan.best.sold + ', revenue ' + money(scan.best.revenue) + ', profit ' + money(scan.best.profit) + ').' + lastRisk + (scan.sellOut ? ' Highest price that still sells all ' + scan.offered + ' offered: $' + scan.sellOut.price + '.' : ' No price sells everything offered.') + ' Current $' + scan.current.price + ': rank #' + scan.current.rank + ', sells ' + scan.current.sold + ', profit ' + money(scan.current.profit) + '.');
-      const prod = productionScan(st);
-      if (prod.max > 0 || (me.extraProduction || 0) > 0) {
-        const forced = me.forcedCostThisRound || 0; // already paid, same for every option
-        L.push('Extra production scan (offer everything at current price; profit = revenue - all production cost this round): best +' + prod.best.extra + ' (sells ' + prod.best.sold + ', leftover ' + prod.best.leftover + ', extra cost ' + money(prod.best.cost) + ', profit ' + money(prod.best.profit - forced) + ')' + (prod.current ? '; current +' + prod.current.extra + ' gives profit ' + money(prod.current.profit - forced) : '') + '. Max extra +' + prod.max + '.');
-      }
-      ['tech', 'capacity'].forEach((k) => {
-        const ev = upgradeEval(st, k);
-        const label = k === 'tech' ? 'Tech' : 'Capacity';
-        if (ev.maxed) return L.push(label + ' is maxed.');
-        L.push('If they buy ' + label + ' Lv' + (ev.lvl + 1) + ' now (' + money(ev.cost) + '): rank #' + ev.before.rank + ' -> #' + ev.after.rank + ', sells ' + ev.before.sold + ' -> ' + ev.after.sold + ', revenue ' + signedMoney(ev.deltaRevenue) + ', unit cost $' + me.unitCost + ' -> $' + ev.newUnit + ', Company Value effect this round ' + signedMoney(ev.valueNow) + ' (' + ev.roundsLeft + ' rounds left after this one).');
-      });
-      return L.join('\n');
-    }
-
-    // ---------------- intent classification ----------------
-    function classify(q) {
-      const s = q.toLowerCase();
-      const has = (...words) => words.some((w) => s.includes(w));
-      if (mode === 'host') {
-        if (has('status', "who hasn't", 'who has not', 'not locked', 'lock', '누가', '상태', '락')) return 'status';
-        if (has('supply', 'demand', 'oversupp', '공급', '수요')) return 'supply';
-        if (has('shock', 'event', '쇼크', '이벤트')) return 'shock';
-        if (has('pace', 'pacing', 'skip', 'pause', 'timer', '진행', '타이머', '스킵')) return 'pacing';
-        if (has('contrib', 'mvp', 'grade', '기여', '평가')) return 'contributors';
-        if (has('setting', 'weight', 'volatil', 'inflation', 'config', '설정', '가중치', '변동성', '인플레')) return 'settings';
-        if (has('bot', '봇')) return 'bots';
-        if (has('broadcast', 'projector', 'share screen', '프로젝터', '공유 화면', '방송')) return 'broadcast';
-      } else {
-        if (has('brief', 'what should', 'advice', 'recommend', 'help me', 'strategy', '추천', '뭐 해', '뭘 해', '어떻게 해', '전략', '조언', '브리핑')) return 'brief';
-        if (has('how many', 'make more', 'produce', 'production order', 'extra chips', 'should we make', '몇 개', '얼마나 만들', '생산량', '추가 생산', '만들까')) return 'production';
-        if (has('best price', 'what price', 'optimal', 'price should', 'how much should', 'pricing', '최적', '가격 얼마', '얼마에', '가격 추천', '가격을')) return 'price';
-        if (has('buy tech', 'upgrade tech', 'tech worth', 'tech?', '테크 사', '기술 사', '테크 업', '기술 업')) return 'tech';
-        if (has('buy capacity', 'upgrade capacity', 'capacity worth', 'capacity?', '캐파 사', '캐파 업', '용량 사', '생산 늘')) return 'capacity';
-        if (has('rival', 'competitor', 'threat', 'other team', 'opponent', '경쟁', '라이벌', '상대', '다른 팀')) return 'rivals';
-        if (has('this shock', 'current shock', 'shock mean', '이번 쇼크', '지금 쇼크', '쇼크 의미')) return 'shock';
-        if (has('weight', '가중치')) return 'weights';
-        if (has('my rank', 'where am i', 'predicted', '내 순위', '몇 등', '예상')) return 'rank';
-        if (has('supply', 'oversupp', '공급')) return 'supply';
-      }
-      // rules
-      let best = null, bestHits = 0;
-      KB.forEach((k) => {
-        const hits = k.keys.filter((w) => s.includes(w)).length;
-        if (hits > bestHits) {
-          best = k;
-          bestHits = hits;
-        }
-      });
-      if (best) return 'kb:' + best.id;
-      if (mode === 'player' && has('tech', '테크')) return 'tech';
-      if (mode === 'player' && has('capacity', '캐파')) return 'capacity';
-      if (mode === 'player' && has('price', '가격')) return 'price';
-      if (has('shock', '쇼크')) return 'shock';
-      return 'fallback';
+      say(answer(intent, text, getState(), 'en'));
     }
 
     function answer(intent, raw, st, lang) {
@@ -545,17 +335,12 @@
     }
 
     function intro(st) {
-      if (mode === 'host') {
-        if (aiOn(st)) return '<p>I\'m the MSG Analyst. Ask me anything about this match: why the market price moved, which company is under pressure, what a setting will do. I see the same live data as your dashboard.</p><p class="muted">The buttons below answer instantly from this browser.</p>';
-        return '<p>I\'m the MSG Analyst. I run entirely in this browser and read the same live data as your dashboard.</p><p>Ask about who still needs to lock in, whether the market is oversupplied, what a setting does, or who\'s carrying each team.</p>';
-      }
+      if (mode === 'host') return '<p>I read the same live data as your dashboard and compute every figure with the game\'s own formula. Pick a question below.</p>';
       const live = st && st.phase === 'round_active';
       if (live) greetedRound = st.round;
       return (
-        (aiOn(st)
-          ? '<p>I\'m the MSG Analyst. Ask me anything about the game in your own words: "why didn\'t we sell?", "should we buy Tech now?", "what does this shock mean for us?". I only see what your team can see, and I check figures with the exact game formula.</p>'
-          : '<p>I\'m the MSG Analyst. I run entirely in this browser and only use numbers your team can already see. I simulate Apple\'s purchase with the exact game formula, so my "what if" numbers match what the server will do - as long as rivals don\'t change theirs.</p>') +
-        (live ? brief(st, lastLang) : '<p>Once a round starts, tap <b>Brief me</b>.</p>')
+        '<p>I use only numbers your team can already see, and I run Apple\'s purchase with the exact game formula, so my figures match what the server will do as long as rivals keep theirs. Pick a question below; the list changes with each phase.</p>' +
+        (live ? brief(st, lastLang) : '')
       );
     }
 
@@ -909,11 +694,11 @@
 
     // ---------------- passive alerts ----------------
     function update(st) {
-      if (st && st.assistantAI !== undefined && !aiBusy) refreshMode(st);
+      renderChips(st);
       if (!st || st.phase !== 'round_active') return;
-      if (mode === 'player') {
+      if (mode === 'player' && st.stage === 'pricing') {
         const me = st.teams && st.teams.find((t) => t.teamId === st.myTeamId);
-        if (me && !me.locked && st.timeLeft != null && st.timeLeft > 0 && st.timeLeft <= Math.min(30, Math.max(5, Math.round((st.roundTimerSeconds || 180) * 0.2))) && alertedRound !== st.round) {
+        if (me && !me.locked && st.timeLeft != null && st.timeLeft > 0 && st.timeLeft <= 15 && alertedRound !== st.round) {
           alertedRound = st.round;
           if (!panel.classList.contains('open')) fab.classList.add('has-alert');
         }

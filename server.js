@@ -17,7 +17,6 @@ const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 const engine = require('./engine');
-const assistant = require('./assistant');
 
 const app = express();
 const server = http.createServer(app);
@@ -44,6 +43,7 @@ const rooms = {};
 // socket.id -> { roomCode, teamId?, memberId?, role: 'player' | 'host' }
 const socketMeta = {};
 
+const FINAL_RESULTS_MS = 9000; // last round: settlement on screen this long, then final standings
 const NEXT_ROUND_DELAY_MS = 20000; // auto-advance this long after results, host can skip it
 
 function genId(prefix) {
@@ -254,7 +254,7 @@ function roleOfMember(team, member) {
 function sealedSecondsFor(room) {
   const s = Number(room.config.sealedSeconds);
   if (!s || s <= 0) return 0;
-  return Math.max(5, Math.min(s, Math.floor((room.config.roundTimerSeconds || 180) / 3)));
+  return Math.max(5, Math.min(s, Math.floor(stageSeconds(room, 'pricing') / 3)));
 }
 function isSealed(room) {
   return room.phase === 'round_active' && !!room.sealed;
@@ -275,6 +275,7 @@ function sealMarket(room) {
       }
     };
   });
+  snap.kind = 'pricing';
   room.sealed = snap;
   io.to(room.code).emit('MARKET_SEALED', { seconds: room.timeLeft });
   postGlobalMessage(room, { name: 'MARKET', text: `Sealed bidding: rival figures are hidden for the final ${room.timeLeft} seconds.`, kind: 'system', actionType: 'sealed' });
@@ -366,7 +367,8 @@ function createRoom(hostSocketId) {
       appleMaxPrice: engine.CONFIG.APPLE_MAX_PRICE, // Apple's walk-away price = the price cap
       marketVolatility: 1, // scales how far each round's shock swings from neutral, 0.5-2.0
       sealedSeconds: engine.CONFIG.SEALED_SECONDS, // final N seconds: rival figures hidden (0 = off)
-      lockBonus: true // +3/+2/+1 Competitive Score for the first three teams to lock in
+      lockBonus: true, // +3/+2/+1 Competitive Score for the first three teams to lock in
+      strategyDraft: true // pick a company strategy card before round 1
     }
   };
   return rooms[code];
@@ -390,6 +392,7 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
       members: team.members.map((m) => ({ memberName: m.memberName, connected: m.connected, isLeader: !!leaderNow && m === leaderNow })),
       locked: team.locked,
       lockBonus: team.lockBonus || 0,
+      ready: !!team.ready,
       sealed: true
     };
   }
@@ -415,6 +418,10 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     roles: publicRoles(team),
     lockBonus: team.lockBonus || 0,
     sealed: false,
+    ready: !!team.ready,
+    draftLocked: !!team.draftLocked,
+    strategy: isOwn || isPrivileged || (room && room.draftRevealed) ? team.strategy || null : null,
+    strategyBy: isOwn || isPrivileged ? team.strategyBy || null : null,
     companyValue: isPrivileged || opts.includeValue ? Math.round(engine.calcCompanyValue(team)) : null,
     price: team.price,
     quantity: team.quantity,
@@ -484,14 +491,19 @@ function broadcastState(room) {
       totalDemand: shownDemand * teamList.length,
       roundTimerSeconds: room.config.roundTimerSeconds,
       sealed: sealedNow,
+      sealedKind: sealedNow ? room.sealed.kind || 'pricing' : null,
       sealedSeconds: sealedSecondsFor(room),
+      stage: room.stage || null,
+      stageLength: room.stageLength || null,
+      lastCall: !!room.lastCall,
+      draftRevealed: !!room.draftRevealed,
+      strategies: STRATEGIES,
       lockBonusOn: room.config.lockBonus !== false,
       lockBonusTable: engine.CONFIG.LOCK_ORDER_BONUS,
       // This round's real scoring weights (config x shock x volatility).
       // Not secret - it's what lets the in-browser analyst run the exact
       // same purchase simulation the server will run.
       weights: roomWeights(room),
-      assistantAI: assistant.enabled(),
       shock: publicShock(room.activeShock, false),
       preview: myPreview,
       teams: teamList.map((t) => publicTeam(t, team.teamId, false, room))
@@ -519,9 +531,14 @@ function broadcastState(room) {
       baseDemandPerTeam,
       totalDemand,
       weights: roomWeights(room),
-      assistantAI: assistant.enabled(),
       shock: publicShock(room.activeShock, true),
       sealed: sealedNow,
+      stage: room.stage || null,
+      stageLength: room.stageLength || null,
+      sealedKind: room.sealed ? room.sealed.kind || 'pricing' : null,
+      lastCall: !!room.lastCall,
+      strategies: STRATEGIES,
+      draftRevealed: !!room.draftRevealed,
       candles: room.valueCandles,
       teams: teamList.map((t) => publicTeam(t, null, true, room))
     });
@@ -544,6 +561,12 @@ function broadcastState(room) {
       demandPerTeam: sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam,
       totalDemand: (sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam) * teamList.length,
       sealed: sealedNow,
+      stage: room.stage || null,
+      stageLength: room.stageLength || null,
+      sealedKind: room.sealed ? room.sealed.kind || 'pricing' : null,
+      lastCall: !!room.lastCall,
+      strategies: STRATEGIES,
+      draftRevealed: !!room.draftRevealed,
       roomCode: room.code,
       startingCapital: room.config.startingCapital,
       shock: publicShock(room.activeShock, false),
@@ -784,6 +807,238 @@ function touchCandle(room, team) {
 
 // ---- Round lifecycle -------------------------------------------------------
 
+// ============================================================================
+// Match flow (v11). Everyone moves through the same screens together:
+//
+//   lobby (join + pick roles) -> draft (strategy cards, revealed together)
+//   -> each round: briefing -> invest -> produce -> pricing -> results
+//   -> game_over
+//
+// Within a round, `room.stage` says which decision is open. Rivals' upgrade
+// and production choices stay hidden until their stage ends and are then
+// revealed to everyone at once (STAGE_REVEAL). A stage ends when its timer
+// runs out or every company is ready. When only one company is still
+// deciding, its clock drops to LAST_CALL_SECONDS, but never below half the
+// stage, so early teams don't wait long and the slow one is never rushed.
+// ============================================================================
+const STAGES = ['briefing', 'invest', 'produce', 'pricing'];
+const STAGE_SHARE = { briefing: 0.08, invest: 0.25, produce: 0.17, pricing: 0.5 };
+const STAGE_MIN = { briefing: 8, invest: 20, produce: 15, pricing: 40 };
+const LAST_CALL_SECONDS = 15;
+const DRAFT_SECONDS = 30;
+const DRAFT_REVEAL_MS = 5500;
+const STRATEGIES = {
+  cost: { key: 'cost', name: 'Cost Leader', desc: 'Start with extra cash. Win on price and keep your options open.', bonus: '+$' + engine.CONFIG.STRATEGY_CASH_BONUS.toLocaleString('en-US') + ' starting cash' },
+  innovator: { key: 'innovator', name: 'Innovator', desc: 'Start at Tech 1. Apple sees your price as 8% cheaper from round one.', bonus: 'Start at Tech Lv1' },
+  scale: { key: 'scale', name: 'Mass Producer', desc: 'Start at Capacity 1. More output at normal cost and cheaper chips.', bonus: 'Start at Capacity Lv1' }
+};
+
+function stageSeconds(room, stage) {
+  return Math.max(STAGE_MIN[stage], Math.round((room.config.roundTimerSeconds || 150) * STAGE_SHARE[stage]));
+}
+function stageIs(room, stage) {
+  return room.phase === 'round_active' && room.stage === stage;
+}
+// Who on a team marks it ready in each stage.
+function stagePerm(stage) {
+  return stage === 'invest' ? 'invest' : stage === 'produce' ? 'production' : stage === 'pricing' ? 'lock' : null;
+}
+function teamReady(room, t) {
+  return room.stage === 'pricing' ? !!t.locked : !!t.ready;
+}
+// Freeze what rivals can see at the start of a hidden stage.
+function hideRivals(room) {
+  const snap = { demandPerTeam: liveDemandPerTeam(room), teams: {}, kind: room.stage };
+  Object.values(room.teams).forEach((t) => {
+    snap.teams[t.teamId] = {
+      pub: publicTeam(t, null, false, room, { includeValue: true }),
+      raw: {
+        teamId: t.teamId,
+        price: t.price,
+        quantity: t.quantity,
+        inventory: t.inventory,
+        extraProduction: Math.min(t.extraProduction || 0, maxExtraProduction(room, t)),
+        techLevel: t.techLevel,
+        capacityLevel: t.capacityLevel
+      }
+    };
+  });
+  room.sealed = snap;
+}
+
+function startStageTimer(room, seconds) {
+  if (room.timerHandle) clearInterval(room.timerHandle);
+  room.timeLeft = seconds;
+  room.stageLength = seconds;
+  room.stageStartedAt = Date.now();
+  room.lastCall = false;
+  const token = (room.stageToken = (room.stageToken || 0) + 1);
+  room.timerHandle = setInterval(() => {
+    if (room.paused || room.stageToken !== token) return;
+    room.timeLeft -= 1;
+    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage });
+    if (room.stage === 'pricing') {
+      const sealAt = sealedSecondsFor(room);
+      if (sealAt && !room.sealed && room.timeLeft > 0 && room.timeLeft <= sealAt && Object.values(room.teams).some((t) => !t.locked)) {
+        sealMarket(room);
+        broadcastState(room);
+      }
+    }
+    if (room.timeLeft <= 0) {
+      clearInterval(room.timerHandle);
+      endStage(room);
+    }
+  }, 1000);
+}
+
+function enterStage(room, stage) {
+  room.stage = stage;
+  room.sealed = null;
+  Object.values(room.teams).forEach((t) => (t.ready = false));
+  if (stage === 'invest' || stage === 'produce') hideRivals(room);
+  startStageTimer(room, stageSeconds(room, stage));
+  io.to(room.code).emit('STAGE_START', { round: room.round, stage, index: STAGES.indexOf(stage), timeLeft: room.timeLeft });
+  broadcastState(room);
+  scheduleBots(room);
+}
+
+// The stage's time is up (or everyone is ready): reveal and move on.
+function endStage(room) {
+  if (room.phase !== 'round_active') return;
+  if (room.timerHandle) clearInterval(room.timerHandle);
+  room.stageToken = (room.stageToken || 0) + 1; // cancels any pending advance
+  const stage = room.stage;
+  if (stage === 'pricing') return resolveRound(room);
+  room.sealed = null;
+  if (stage === 'invest') {
+    io.to(room.code).emit('STAGE_REVEAL', {
+      stage,
+      teams: Object.values(room.teams).map((t) => ({
+        teamId: t.teamId,
+        teamName: t.teamName,
+        techFrom: t.roundStartTechLevel,
+        techTo: t.techLevel,
+        capFrom: t.roundStartCapacityLevel,
+        capTo: t.capacityLevel
+      }))
+    });
+  } else if (stage === 'produce') {
+    io.to(room.code).emit('STAGE_REVEAL', {
+      stage,
+      teams: Object.values(room.teams).map((t) => ({
+        teamId: t.teamId,
+        teamName: t.teamName,
+        extra: Math.min(t.extraProduction || 0, maxExtraProduction(room, t)),
+        total: sellableUnits(room, t)
+      }))
+    });
+  }
+  enterStage(room, STAGES[STAGES.indexOf(stage) + 1]);
+}
+
+// Called after anything that can make a team ready.
+function maybeAdvance(room) {
+  if (room.phase === 'draft') return maybeFinishDraft(room);
+  if (room.phase !== 'round_active') return;
+  const teams = Object.values(room.teams);
+  const waiting = teams.filter((t) => !teamReady(room, t));
+  if (teams.length && waiting.length === 0) {
+    // everyone is ready: short beat so the last click registers, then go
+    const token = room.stageToken;
+    setTimeout(() => {
+      if (room.stageToken === token && room.phase === 'round_active') endStage(room);
+    }, 900);
+    return;
+  }
+  if (waiting.length === 1 && teams.length > 1 && !room.lastCall) {
+    const elapsed = Math.round((Date.now() - (room.stageStartedAt || Date.now())) / 1000);
+    const floor = Math.max(LAST_CALL_SECONDS, Math.ceil((room.stageLength || 0) / 2) - elapsed);
+    if (room.timeLeft > floor) {
+      room.lastCall = true;
+      room.timeLeft = floor;
+      io.to(room.code).emit('STAGE_LAST_CALL', { stage: room.stage, timeLeft: room.timeLeft, teamName: waiting[0].teamName });
+      io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage });
+    }
+  }
+}
+
+// ---- Strategy draft (before round 1) --------------------------------------
+function startDraft(room) {
+  room.phase = 'draft';
+  room.draftRevealed = false;
+  Object.values(room.teams).forEach((t) => {
+    t.strategy = null;
+    t.draftLocked = false;
+  });
+  if (room.timerHandle) clearInterval(room.timerHandle);
+  room.timeLeft = DRAFT_SECONDS;
+  const token = (room.stageToken = (room.stageToken || 0) + 1);
+  room.timerHandle = setInterval(() => {
+    if (room.paused || room.stageToken !== token) return;
+    room.timeLeft -= 1;
+    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: 'draft' });
+    if (room.timeLeft <= 0) {
+      clearInterval(room.timerHandle);
+      finishDraft(room);
+    }
+  }, 1000);
+  io.to(room.code).emit('DRAFT_START', { timeLeft: room.timeLeft, strategies: Object.values(STRATEGIES) });
+  broadcastLobby(room);
+  broadcastState(room);
+  // bots pick after a moment
+  Object.values(room.teams)
+    .filter((t) => t.isBot)
+    .forEach((bot) =>
+      setTimeout(() => {
+        if (room.phase !== 'draft' || bot.draftLocked) return;
+        const pref = { tech: 'innovator', capacity: 'scale', balanced: 'cost' }[bot.botStrategy] || 'cost';
+        bot.strategy = Math.random() < 0.7 ? pref : Object.keys(STRATEGIES)[Math.floor(Math.random() * 3)];
+        bot.draftLocked = true;
+        broadcastState(room);
+        maybeFinishDraft(room);
+      }, 2000 + Math.random() * 4000)
+    );
+}
+function maybeFinishDraft(room) {
+  if (room.phase !== 'draft' || room.draftRevealed) return;
+  if (Object.values(room.teams).every((t) => t.draftLocked)) {
+    const token = room.stageToken;
+    setTimeout(() => {
+      if (room.stageToken === token) finishDraft(room);
+    }, 900);
+  }
+}
+function applyStrategy(room, t) {
+  if (t.strategy === 'cost') {
+    t.capital += engine.CONFIG.STRATEGY_CASH_BONUS;
+  } else if (t.strategy === 'innovator') {
+    t.techLevel = Math.max(t.techLevel, 1);
+    t.upgradeBook = (t.upgradeBook || 0) + engine.calcUpgradeCost('tech', 0);
+  } else if (t.strategy === 'scale') {
+    t.capacityLevel = Math.max(t.capacityLevel, 1);
+    t.upgradeBook = (t.upgradeBook || 0) + engine.calcUpgradeCost('capacity', 0);
+  }
+}
+function finishDraft(room) {
+  if (room.phase !== 'draft' || room.draftRevealed) return;
+  if (room.timerHandle) clearInterval(room.timerHandle);
+  room.stageToken = (room.stageToken || 0) + 1;
+  const keys = Object.keys(STRATEGIES);
+  Object.values(room.teams).forEach((t) => {
+    if (!t.strategy) t.strategy = keys[Math.floor(Math.random() * keys.length)]; // no pick = random, like a random champion
+    t.draftLocked = true;
+    applyStrategy(room, t);
+  });
+  room.draftRevealed = true;
+  io.to(room.code).emit('DRAFT_REVEAL', {
+    picks: Object.values(room.teams).map((t) => ({ teamId: t.teamId, teamName: t.teamName, strategy: t.strategy, name: STRATEGIES[t.strategy].name }))
+  });
+  broadcastState(room);
+  setTimeout(() => {
+    if (room.phase === 'draft') startRound(room);
+  }, DRAFT_REVEAL_MS);
+}
+
 async function startRound(room) {
   if (room.timerHandle) clearInterval(room.timerHandle);
   if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
@@ -795,6 +1050,7 @@ async function startRound(room) {
   // while we're still waiting on the shock decision below.
   room.lockCounter = 0;
   room.sealed = null;
+  room.stage = 'briefing';
   room.paused = false;
 
   // Let clients show a brief "deciding this round's market shock..." beat
@@ -850,30 +1106,14 @@ async function startRound(room) {
     touchCandle(room, team); // the forced run's cost lands inside this round's candle
   });
 
-  room.timeLeft = room.config.roundTimerSeconds;
   io.to(room.code).emit('ROUND_START', {
     round: room.round,
     totalRounds: engine.CONFIG.ROUNDS,
-    timeLeft: room.timeLeft,
+    timeLeft: stageSeconds(room, 'briefing'),
+    stage: 'briefing',
     shock: publicShock(room.activeShock, false)
   });
-  broadcastState(room);
-  scheduleBots(room);
-
-  room.timerHandle = setInterval(() => {
-    if (room.paused) return;
-    room.timeLeft -= 1;
-    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft });
-    const sealAt = sealedSecondsFor(room);
-    if (sealAt && !room.sealed && room.timeLeft > 0 && room.timeLeft <= sealAt && Object.values(room.teams).some((t) => !t.locked)) {
-      sealMarket(room);
-      broadcastState(room);
-    }
-    if (room.timeLeft <= 0) {
-      clearInterval(room.timerHandle);
-      resolveRound(room);
-    }
-  }, 1000);
+  enterStage(room, 'briefing');
 }
 
 // ---- AI bots (prototype-only convenience, not in the original GDD) -------
@@ -882,17 +1122,28 @@ async function startRound(room) {
 // the round, following one of three simple heuristics mirroring the GDD's
 // "Three Strategic Paths".
 function scheduleBots(room) {
+  const stage = room.stage;
+  const token = room.stageToken;
   Object.values(room.teams)
     .filter((t) => t.isBot)
     .forEach((bot) => {
-      const delay = (0.3 + Math.random() * 0.5) * room.config.roundTimerSeconds * 1000;
+      const delay = (1.5 + Math.random() * 4.5) * 1000 * (stage === 'pricing' ? 2 : 1);
       setTimeout(() => {
-        if (room.phase === 'round_active' && !bot.locked) botAct(room, bot);
+        if (room.phase !== 'round_active' || room.stage !== stage || room.stageToken !== token) return;
+        if (stage === 'pricing') {
+          if (!bot.locked) botAct(room, bot);
+          return;
+        }
+        if (stage === 'invest') botInvest(room, bot);
+        if (stage === 'produce') botProduce(room, bot);
+        bot.ready = true;
+        broadcastState(room);
+        maybeAdvance(room);
       }, delay);
     });
 }
 
-function botAct(room, team) {
+function botInvest(room, team) {
   const strat = team.botStrategy || 'balanced';
   let budget = Math.max(0, team.capital) * (strat === 'balanced' ? 0.35 : 0.55);
   const priority =
@@ -919,7 +1170,17 @@ function botAct(room, team) {
     }
     if (!bought) break;
   }
+}
 
+function botProduce(room, team) {
+  const strat = team.botStrategy || 'balanced';
+  const share = roomDemandPerTeam(room) * (strat === 'capacity' ? 1.3 : strat === 'tech' ? 0.9 : 1.05);
+  team.extraProduction = Math.max(0, Math.min(maxExtraProduction(room, team), Math.round(share - team.inventory)));
+  team.quantity = sellableUnits(room, team);
+}
+
+function botAct(room, team) {
+  const strat = team.botStrategy || 'balanced';
   // Price: around the going rate, never below cost + 20%.
   const unitCost = roomUnitCost(room, team);
   const base = room.marketPrice > 0 ? room.marketPrice : 50;
@@ -927,9 +1188,6 @@ function botAct(room, team) {
   const priceMultiplier = strat === 'tech' ? 1.15 : strat === 'capacity' ? 0.9 : 1.0;
   team.price = Math.min(engine.calcMaxPrice(room.config.appleMaxPrice), Math.max(Math.ceil(unitCost * 1.2), Math.round(base * priceMultiplier + jitter)));
 
-  // Production: order enough to cover roughly a fair share of demand.
-  const share = roomDemandPerTeam(room) * (strat === 'capacity' ? 1.3 : strat === 'tech' ? 0.9 : 1.05);
-  team.extraProduction = Math.max(0, Math.min(maxExtraProduction(room, team), Math.round(share - team.inventory)));
   team.quantity = sellableUnits(room, team);
 
   team.locked = true;
@@ -941,11 +1199,7 @@ function botAct(room, team) {
 }
 
 function maybeEarlyResolve(room) {
-  const teams = Object.values(room.teams);
-  if (room.phase === 'round_active' && teams.length > 0 && teams.every((t) => t.locked)) {
-    if (room.timerHandle) clearInterval(room.timerHandle);
-    resolveRound(room);
-  }
+  maybeAdvance(room);
 }
 
 // Phase 5/6/7: Lock In (timeout auto-submit) -> Apple Purchase -> Results
@@ -958,6 +1212,8 @@ function resolveRound(room) {
   if (room.phase !== 'round_active') return;
   if (room.timerHandle) clearInterval(room.timerHandle);
   room.sealed = null;
+  room.stage = null;
+  room.stageToken = (room.stageToken || 0) + 1;
 
   // Timeout Auto-Submit Rule: anyone who never locked gets a safe default -
   // last round's price (else current MP, else $50) and quantity 0, so a
@@ -1068,7 +1324,9 @@ function resolveRound(room) {
         techLevel: team.techLevel,
         capacityLevel: team.capacityLevel,
         companyValue: teamValue(team),
-        competitiveScore: Math.round(r.CS * 10) / 10
+        competitiveScore: Math.round(r.CS * 10) / 10,
+        lockBonus: team.lockBonus || 0,
+        buyOrder: results.indexOf(r) + 1 // Apple's purchase order (highest score first)
       };
     })
     .sort((a, b) => b.revenue - a.revenue);
@@ -1084,7 +1342,8 @@ function resolveRound(room) {
     totalDemand: demandThisRound * entries.length,
     results: resultRows,
     isFinalRound: room.round >= engine.CONFIG.ROUNDS,
-    shock: publicShock(room.activeShock, false)
+    shock: publicShock(room.activeShock, false),
+    candles: room.valueCandles
   };
   room.history.push(payload);
   room.lastResultsPayload = payload; // so a reconnecting client can be caught up
@@ -1092,7 +1351,10 @@ function resolveRound(room) {
   broadcastState(room);
 
   if (room.round >= engine.CONFIG.ROUNDS) {
-    endGame(room);
+    // short pause so players see the final settlement before the podium
+    room.nextRoundHandle = setTimeout(() => {
+      if (room.phase === 'round_results') endGame(room);
+    }, FINAL_RESULTS_MS);
   } else {
     room.nextRoundHandle = setTimeout(() => {
       if (room.phase === 'round_results') startRound(room);
@@ -1387,11 +1649,11 @@ io.on('connection', (socket) => {
     // Price and quantity belong to the captain (the team's creator, or the
     // earliest connected member if the creator is offline). Everyone else
     // sends a suggestion instead (TEAM_SUGGEST). Production stays shared.
-    if (!canAct(team, member, 'price')) {
+    if (!canAct(team, member, 'price') || room.stage !== 'pricing') {
       price = null;
       quantity = null;
     }
-    if (!canAct(team, member, 'production')) production = null;
+    if (!canAct(team, member, 'production') || room.stage !== 'produce') production = null;
     let changed = false;
     if (price != null) {
       const p = Number(price);
@@ -1451,6 +1713,7 @@ io.on('connection', (socket) => {
     const team = room.teams[teamId];
     if (!team || team.locked || room.phase !== 'round_active') return;
     const member = actingMember(team);
+    if (room.stage !== 'invest') return;
     if (member && !canAct(team, member, 'invest')) {
       const h = roleHolder(team, roleKeyFor(team, 'invest'));
       io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Only the ' + ROLE_INFO[roleKeyFor(team, 'invest')].name + (h ? ' (' + h.memberName + ')' : '') + ' can buy upgrades.' });
@@ -1500,7 +1763,7 @@ io.on('connection', (socket) => {
     const team = room.teams[teamId];
     if (!team || team.locked || room.phase !== 'round_active') return;
     const member = actingMember(team);
-    if (member && !canAct(team, member, 'invest')) return;
+    if (room.stage !== 'invest' || (member && !canAct(team, member, 'invest'))) return;
     if (!member) return;
     const ledger = kind === 'tech' ? team.techPurchasesThisRound : team.capacityPurchasesThisRound;
     const roundStartLevel = kind === 'tech' ? team.roundStartTechLevel : team.roundStartCapacityLevel;
@@ -1537,6 +1800,7 @@ io.on('connection', (socket) => {
     if (!team || team.locked || room.phase !== 'round_active') return;
     const member = actingMember(team);
     if (!member) return;
+    if (room.stage !== 'pricing') return;
     if (!canAct(team, member, 'lock')) {
       const h = roleHolder(team, roleKeyFor(team, 'lock'));
       io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Only the ' + ROLE_INFO[roleKeyFor(team, 'lock')].name + (h ? ' (' + h.memberName + ')' : '') + ' can lock in.' });
@@ -1561,6 +1825,58 @@ io.on('connection', (socket) => {
     member.roundChatPts += add;
     member.stats.chatPoints = Math.round((member.stats.chatPoints + add) * 100) / 100;
   }
+
+  // ---- Stage ready: the member responsible for this stage says "done".
+  socket.on('STAGE_READY', ({ roomCode, teamId }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active' || room.stage === 'pricing') return reply({ ok: false });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false });
+    const perm = stagePerm(room.stage);
+    if (perm && !canAct(team, member, perm)) {
+      const k = roleKeyFor(team, perm);
+      return reply({ ok: false, error: 'The ' + (k ? ROLE_INFO[k].name : 'responsible member') + ' confirms this phase.' });
+    }
+    team.ready = true;
+    reply({ ok: true });
+    broadcastState(room);
+    maybeAdvance(room);
+  });
+
+  // ---- Strategy draft: any member picks; any member locks the pick in.
+  socket.on('DRAFT_PICK', ({ roomCode, teamId, strategy, lock }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'draft' || room.draftRevealed) return reply({ ok: false, error: 'The draft is closed.' });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false });
+    if (team.draftLocked) return reply({ ok: false, error: 'Your strategy is already locked.' });
+    if (strategy != null) {
+      if (!STRATEGIES[strategy]) return reply({ ok: false, error: 'Unknown strategy.' });
+      team.strategy = strategy;
+      team.strategyBy = member.memberName;
+    }
+    if (lock) {
+      if (!team.strategy) return reply({ ok: false, error: 'Pick a strategy first.' });
+      team.draftLocked = true;
+    }
+    reply({ ok: true });
+    broadcastState(room);
+    maybeFinishDraft(room);
+  });
+
+  socket.on('HOST_EXTEND_TIMER', ({ roomCode, seconds }) => {
+    const room = rooms[roomCode];
+    if (!room || socket.id !== room.hostSocketId) return;
+    if (room.phase !== 'round_active' && room.phase !== 'draft') return;
+    room.timeLeft += Math.max(5, Math.min(60, Number(seconds) || 15));
+    room.lastCall = true; // don't cut it back down
+    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage || room.phase });
+    broadcastState(room);
+  });
 
   // ---- Roles: a member claims one of the roles available for the team's
   // current size. A role held by someone who is online can't be taken;
@@ -1608,6 +1924,7 @@ io.on('connection', (socket) => {
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
     if (!team || room.phase !== 'round_active') return reply({ ok: false, error: 'The round is not open.' });
+    if (room.stage !== 'pricing') return reply({ ok: false, error: 'Proposals open in the pricing phase.' });
     if (team.locked) return reply({ ok: false, error: 'Your team is already locked in.' });
     const member = actingMember(team);
     if (!member) return reply({ ok: false, error: 'You are not on this team.' });
@@ -1729,6 +2046,7 @@ io.on('connection', (socket) => {
       room.config.sealedSeconds = Math.min(60, Math.max(0, Math.round(Number(config.sealedSeconds) || 0)));
     }
     if (config.lockBonus != null) room.config.lockBonus = !!config.lockBonus;
+    if (config.strategyDraft != null) room.config.strategyDraft = !!config.strategyDraft;
     if (config.appleMaxPrice != null) {
       room.config.appleMaxPrice = Math.min(500, Math.max(20, Math.round(Number(config.appleMaxPrice) || engine.CONFIG.APPLE_MAX_PRICE)));
       // nobody may sit above a lowered cap
@@ -1816,13 +2134,16 @@ io.on('connection', (socket) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'lobby') return;
     if (Object.keys(room.teams).length < 3) return; // GDD 2.2: minimum 3 teams
-    startRound(room);
+    if (room.config.strategyDraft !== false) startDraft(room);
+    else startRound(room);
   });
 
   socket.on('HOST_NEXT_ROUND', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'round_results') return;
-    startRound(room);
+    if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
+    if (room.round >= engine.CONFIG.ROUNDS) endGame(room);
+    else startRound(room);
   });
 
   socket.on('HOST_PAUSE_TIMER', ({ roomCode }) => {
@@ -1841,78 +2162,16 @@ io.on('connection', (socket) => {
 
   socket.on('HOST_FORCE_SKIP', ({ roomCode }) => {
     const room = rooms[roomCode];
-    if (!room || socket.id !== room.hostSocketId || room.phase !== 'round_active') return;
-    resolveRound(room);
+    if (!room || socket.id !== room.hostSocketId) return;
+    if (room.phase === 'draft') return finishDraft(room);
+    if (room.phase !== 'round_active') return;
+    endStage(room); // skips the current phase; in pricing this resolves the round
   });
 
   socket.on('HOST_RESET_GAME', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
     resetRoom(room);
-  });
-
-  // ---- MSG Analyst, free-form mode (see assistant.js) ----------------------
-  // Quick-chip questions are answered in the browser. Free text comes here
-  // and is answered by Claude when ANTHROPIC_API_KEY is set; otherwise (or
-  // when a limit is hit) the client falls back to its offline answers.
-  socket.on('ASSISTANT_ASK', async (payload, cb) => {
-    const reply = typeof cb === 'function' ? cb : () => {};
-    const { roomCode, id, question, history, analysis } = payload || {};
-    const meta = socketMeta[socket.id];
-    const room = rooms[roomCode];
-    if (!assistant.enabled()) return reply({ ok: false, reason: 'disabled' });
-    if (!room || !meta || meta.roomCode !== roomCode) return reply({ ok: false, reason: 'auth' });
-    const isHost = meta.role === 'host' && room.hostSocketId === socket.id;
-    let team = null, member = null;
-    if (!isHost) {
-      team = meta.teamId ? room.teams[meta.teamId] : null;
-      member = team ? findMemberBySocket(team, socket.id) : null;
-      if (!team || !member) return reply({ ok: false, reason: 'auth' });
-    }
-    const q = assistant.clip(String(question || '').trim(), assistant.LIMITS.QUESTION_CHARS);
-    if (!q) return reply({ ok: false, reason: 'empty' });
-    const key = isHost ? 'host' : team.teamId + ':' + member.memberId;
-    const limited = assistant.checkLimits(room, key, room.round);
-    if (limited) return reply({ ok: false, reason: 'limit_' + limited });
-    reply({ ok: true, remaining: assistant.remainingFor(room, key, room.round) });
-
-    const h = {
-      ROUNDS: engine.CONFIG.ROUNDS,
-      publicShock: (sh) => publicShock(sh, false),
-      maxPrice: engine.calcMaxPrice(room.config.appleMaxPrice),
-      liveDemand: liveDemandPerTeam(room),
-      baseDemand: roomDemandPerTeam(room),
-      weights: roomWeights(room),
-      value: (t) => Math.round(engine.calcCompanyValue(t)),
-      unitCost: (t) => roomUnitCost(room, t),
-      standard: (t) => roomStandardCapacity(room, t),
-      maxProd: (t) => roomMaxProduction(room, t),
-      maxExtra: (t) => maxExtraProduction(room, t),
-      extraQuote: (t) => extraProductionQuote(room, t),
-      sellable: (t) => sellableUnits(room, t),
-      upgradeCost: (t, kind) => roomUpgradeCost(room, kind, kind === 'tech' ? t.techLevel : t.capacityLevel),
-      captain: (t) => getTeamLeader(t),
-      view: (t) => (isHost ? t : viewOf(room, t, team && team.teamId)),
-      sealed: isSealed(room),
-      roles: (t) => publicRoles(t),
-      perms: (t, m) => permsFor(t, m),
-      member
-    };
-    let system;
-    try {
-      const snapshot = assistant.buildSnapshot({ room, team, isHost, h, memberName: member && member.memberName });
-      system = assistant.buildSystem(assistant.buildRules(engine, room), snapshot, assistant.clip(analysis || '', assistant.LIMITS.ANALYSIS_CHARS), isHost);
-    } catch (err) {
-      console.warn('[assistant] context build failed', err);
-      return socket.emit('ASSISTANT_DONE', { id, ok: false, reason: 'error' });
-    }
-    const messages = assistant.sanitizeHistory(history).concat([{ role: 'user', content: q }]);
-    const result = await assistant.streamAnswer({
-      system,
-      messages,
-      onText: (delta) => socket.emit('ASSISTANT_CHUNK', { id, text: delta })
-    });
-    socket.emit('ASSISTANT_DONE', { id, ok: result.ok, reason: result.reason || null });
   });
 
   socket.on('disconnect', () => {

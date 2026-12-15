@@ -1,10 +1,10 @@
 (function () {
   // Team colors deliberately avoid red/blue (reserved for price direction).
-  const TEAM_COLORS = ['#e7ecf3', '#4fb5c2', '#e3b341', '#d58be0', '#9bd06b', '#b79cf5', '#f2a65a', '#8fa3bf'];
-  const COLOR_UP = '#f0464d';
-  const COLOR_DOWN = '#3d8bfd';
+  const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
+  const COLOR_UP = '#d64b4f';
+  const COLOR_DOWN = '#3e80d6';
   const SESSION_KEY = 'chipwar_session';
-  const CONTRIB_COLORS = { pricing: '#e3b341', investment: '#a78bfa', execution: '#3fb68b', communication: '#4fb5c2' };
+  const CONTRIB_COLORS = { pricing: '#c8a45c', investment: '#9a8fd6', execution: '#4e9f80', communication: '#5fa8b3' };
 
   const socket = io();
 
@@ -95,10 +95,11 @@
   function setPhaseClasses(phase) {
     document.body.classList.toggle('in-round', phase === 'round_active' || phase === 'round_results' || phase === 'game_over');
     document.body.classList.toggle('is-live', phase === 'round_active');
+    if (phase !== 'round_active') document.body.dataset.stage = '';
   }
   function routeScreen(phase) {
     if (!myTeamId) return;
-    const map = { lobby: 'screen-lobby', round_active: 'screen-game', round_results: 'screen-results', game_over: 'screen-gameover' };
+    const map = { lobby: 'screen-lobby', draft: 'screen-draft', round_active: 'screen-game', round_results: 'screen-results', game_over: 'screen-gameover' };
     const target = map[phase];
     if (!target) return;
     setPhaseClasses(phase);
@@ -341,6 +342,7 @@
   ['btn-leave-room', 'btn-leave-room-bar', 'btn-leave-room-final'].forEach((id) => $(id).addEventListener('click', leaveRoom));
 
   // ---------- lobby ----------
+  let lobbyMyRole = null;
   function renderLobby(payload) {
     $('lobby-roomcode').textContent = payload.roomCode;
     $('bar-room').textContent = payload.roomCode;
@@ -383,8 +385,17 @@
       const open = me.maxMembers - me.memberCount;
       $('lobby-seats').textContent = open > 0 ? open + ' open seat' + (open === 1 ? '' : 's') : 'Full';
       const many = (me.roles || []).length > 1;
-      $('lobby-roles').innerHTML = many ? roleListHtml(me, false) : '';
-      document.querySelector('.role-picker-head').style.display = many ? '' : 'none';
+      const before = lobbyMyRole;
+      const myR = (me.roles || []).find((r) => r.holderName === myMemberName);
+      lobbyMyRole = myR ? myR.key : null;
+      $('lobby-roles').innerHTML = roleListHtml(me, false);
+      $('pos-sub').textContent = many
+        ? 'Each position runs part of the round. A position nobody takes is covered by the team lead. You can switch until the match starts.'
+        : 'You run every phase yourself. Teammates who join will split the positions.';
+      if (lobbyMyRole && lobbyMyRole !== before) {
+        const row = document.querySelector('#lobby-roles .pos-card[data-role-key="' + lobbyMyRole + '"]');
+        if (row) row.classList.add('just-picked');
+      }
     }
   }
 
@@ -430,7 +441,8 @@
   // of the round (about 12 per round), red when the price rose in that
   // slice, blue when it fell. Same look as the projector.
   function liveSlices() {
-    const T = Math.max(10, (lastState && lastState.roundTimerSeconds) || 180);
+    // the price chart covers the Pricing phase only
+    const T = Math.max(10, currentStage === 'pricing' && currentStageLength ? currentStageLength : (lastState && lastState.roundTimerSeconds) || 180);
     const size = Math.max(5, Math.ceil(T / 12));
     return { size, slots: Math.ceil(T / size) };
   }
@@ -509,6 +521,7 @@
     return r ? r.actingName : null;
   }
   // Role cards: who holds each role, and Take / Release buttons.
+  const ROLE_RUNS = { ceo: 'Every phase', sales: 'Pricing', operations: 'Invest · Produce', investment: 'Invest', production: 'Produce', intel: 'Briefing · All Teams' };
   function roleListHtml(team, compact) {
     const roles = (team && team.roles) || [];
     return roles
@@ -523,12 +536,23 @@
             ? ''
             : '<button type="button" class="btn btn-sm" data-pick-role="' + r.key + '">Take</button>';
         if (compact) {
-          return '<span class="rb-chip' + (mine ? ' mine' : '') + (!r.holderName ? ' open' : '') + '" title="' + escapeHtml(r.desc) + '"><b>' + escapeHtml(r.name) + '</b> ' + escapeHtml(who) + (btn && !mine ? btn : '') + '</span>';
+          return '<span class="rb-chip' + (mine ? ' mine' : '') + (!r.holderName ? ' open' : '') + '" title="' + escapeHtml(r.desc) + '">' + Art.emblem(r.key, { size: 22 }) + '<b>' + escapeHtml(r.name) + '</b> ' + escapeHtml(who) + (btn && !mine ? btn : '') + '</span>';
         }
+        const single = roles.length === 1;
+        const cardBtn = single
+          ? ''
+          : mine
+            ? '<button type="button" class="btn btn-sm btn-ghost" data-pick-role="">Release</button>'
+            : heldOnline
+              ? ''
+              : '<button type="button" class="btn btn-sm btn-primary" data-pick-role="' + r.key + '">Take position</button>';
         return (
-          '<div class="rl-row' + (mine ? ' mine' : '') + '">' +
-          '<div class="rl-main"><div class="rl-name">' + escapeHtml(r.name) + '</div><div class="rl-desc">' + escapeHtml(r.desc) + '</div></div>' +
-          '<div class="rl-side"><span class="rl-who' + (r.holderName ? '' : ' open') + '">' + escapeHtml(who) + '</span>' + covered + btn + '</div>' +
+          '<div class="pos-card' + (mine || single ? ' mine' : '') + (r.holderName && !mine ? ' taken' : '') + (!r.holderName && !single ? ' open' : '') + '" data-role-key="' + r.key + '">' +
+          '<div class="pc-runs">' + escapeHtml(ROLE_RUNS[r.key] || '') + '</div>' +
+          '<div class="pc-emblem">' + Art.emblem(r.key, { size: 92 }) + '</div>' +
+          '<div class="pc-name">' + escapeHtml(r.name) + '</div>' +
+          '<div class="pc-desc">' + escapeHtml(r.desc) + '</div>' +
+          '<div class="pc-foot"><div class="pc-who' + (r.holderName || single ? '' : ' open') + '">' + escapeHtml(single ? 'You' : who) + '</div>' + (single ? '' : covered) + cardBtn + '</div>' +
           '</div>'
         );
       })
@@ -562,7 +586,12 @@
     });
   }
   document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-pick-role]');
+    let b = e.target.closest('[data-pick-role]');
+    // clicking anywhere on a free position card takes it
+    if (!b) {
+      const card = e.target.closest('.pos-card');
+      if (card && !card.classList.contains('mine') && !card.classList.contains('taken')) b = card.querySelector('[data-pick-role]');
+    }
     if (!b || !myRoomCode || !myTeamId) return;
     b.disabled = true;
     socket.emit('PICK_ROLE', { roomCode: myRoomCode, teamId: myTeamId, role: b.dataset.pickRole || null }, (res) => {
@@ -725,7 +754,7 @@
     if (payload.phase === 'round_active') renderShock(payload.shock);
 
     renderTicker(payload.teams);
-    if (payload.phase === 'round_active') sampleChartPoint(payload.teams);
+    if (payload.phase === 'round_active' && payload.stage === 'pricing') sampleChartPoint(payload.teams);
 
     const me = payload.teams.find((t) => t.teamId === myTeamId);
     if (!me) return;
@@ -743,10 +772,11 @@
     $('cap-level').textContent = me.capacityLevel;
     myPerms = payload.myPerms || { price: true, lock: true, invest: true, production: true, global: true };
     myRoleName = payload.myRole || null;
-    sealedNow = !!payload.sealed;
+    sealedNow = !!payload.sealed && (payload.sealedKind || 'pricing') === 'pricing'; // invest/produce hiding is not the sealed window
     $('sealed-pill').hidden = !sealedNow;
     document.body.classList.toggle('is-sealed', sealedNow);
     renderRoleBar(me);
+    renderStage(payload, me);
     const investTitle = can('invest') ? '' : (roleFor(me, 'invest') ? roleFor(me, 'invest').name + ' (' + (actingFor(me, 'invest') || 'open') + ') buys upgrades' : '');
     $('btn-buy-tech').disabled = me.locked || me.techLevel >= 5 || !can('invest');
     $('btn-buy-cap').disabled = me.locked || me.capacityLevel >= 5 || !can('invest');
@@ -796,7 +826,7 @@
         : 'Lock in' + (nextBonus ? ' · +' + nextBonus + ' bonus' : '');
     $('ticket-state').textContent = me.locked ? 'Locked' : 'Open';
     $('ticket-state').style.color = me.locked ? 'var(--ok)' : '';
-    $('ticket-state').style.borderColor = me.locked ? 'rgba(63,182,139,.5)' : '';
+    $('ticket-state').style.borderColor = me.locked ? 'rgba(78,159,128,.5)' : '';
     const waiting = payload.teams.filter((t) => !t.locked).length;
     $('lockin-status').textContent = me.locked
       ? (waiting ? 'Waiting for ' + waiting + ' more compan' + (waiting > 1 ? 'ies' : 'y') + ' to lock in.' : 'Everyone is in. Apple is buying…')
@@ -1009,8 +1039,10 @@
     $('res-my-value').textContent = mine && mine.companyValue != null ? money(mine.companyValue) : '—';
     $('res-waiting-text').textContent = payload.isFinalRound ? 'Tallying final Company Values…' : 'Round ' + (payload.round + 1) + ' opens automatically in a few seconds.';
     renderRoundContribution(payload.round);
+    renderSettlement(payload);
+    renderStandings(payload);
 
-    if (mine && myIdx === 0 && mine.revenue > 0) triggerCelebration(mine.revenue);
+    if (mine && myIdx === 0 && mine.revenue > 0) setTimeout(() => triggerCelebration(mine.revenue), 600 + payload.results.length * 500);
   }
   function renderRoundContribution(round) {
     const el = $('res-contrib');
@@ -1364,7 +1396,11 @@
     if (!payload.teams.some((t) => t.teamId === myTeamId)) return;
     lastState = payload;
     if (payload.timeLeft != null) lastTimeLeft = payload.timeLeft;
-    renderGameState(payload);
+    if (payload.phase === 'draft') {
+      renderDraft(payload);
+      routeScreen('draft');
+      if (payload.timeLeft != null) updateDraftTimer(payload.timeLeft);
+    } else renderGameState(payload);
     setPhaseClasses(payload.phase);
     if (payload.phase === 'round_active') routeScreen('round_active');
     if (payload.phase === 'round_results') renderRoundContribution(payload.round);
@@ -1376,6 +1412,7 @@
   });
   socket.on('ROUND_START', (payload) => {
     lastTicker = {};
+    closeReveal();
     routeScreen('round_active');
     if (payload && payload.timeLeft != null) updateTimer(payload.timeLeft);
     if (payload && payload.shock) {
@@ -1383,11 +1420,69 @@
       Sound.shock();
       Juice.shake($('shock-banner'));
     }
+    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
+    phaseBanner('Round ' + payload.round + ' of ' + (payload.totalRounds || (lastState && lastState.totalRounds) || 6), 'Briefing', STAGE_COPY.briefing.banner, myRoleKey(me));
   });
-  socket.on('TIMER_TICK', ({ timeLeft }) => {
+  socket.on('STAGE_START', (p) => {
+    currentStageLength = p.timeLeft || currentStageLength;
+    updateTimer(p.timeLeft);
+    updateStageBar(p.timeLeft);
+    hideLastCall();
+    if (p.stage === 'pricing') {
+      currentStage = 'pricing';
+      resetLiveChart(); // the price chart starts when pricing opens
+    }
+    if (p.stage === 'briefing') return; // ROUND_START already announced it
+    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
+    const copy = STAGE_COPY[p.stage];
+    if (!copy) return;
+    // phones: bring the phase card into view (it sits at the top on narrow screens)
+    if (window.innerWidth <= 860 && document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+      const bar = $('session-bar');
+      const pos = getComputedStyle(bar).position;
+      const offset = pos === 'fixed' || pos === 'sticky' ? bar.offsetHeight : 0;
+      const y = $('stage-track').getBoundingClientRect().top + window.scrollY - offset - 8;
+      window.scrollTo({ top: Math.max(0, y), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+    const show = () => phaseBanner('Phase ' + (p.index + 1) + ' of 4', copy.name, copy.banner, stageOwnerKey(me, p.stage));
+    // after a reveal, wait for it to close so the two don't overlap
+    if (revealOpen) {
+      const wait = setInterval(() => {
+        if (!revealOpen) {
+          clearInterval(wait);
+          show();
+        }
+      }, 150);
+    } else show();
+  });
+  socket.on('STAGE_REVEAL', showStageReveal);
+  socket.on('STAGE_LAST_CALL', showLastCall);
+  socket.on('DRAFT_START', (p) => {
+    draftStrategies = {};
+    (p.strategies || []).forEach((s) => (draftStrategies[s.key] = s));
+    $('strategy-cards').dataset.built = '';
+    draftRevealed = false;
+    document.body.classList.remove('draft-revealed');
+    routeScreen('draft');
+    updateDraftTimer(p.timeLeft);
+    Sound.shock();
+  });
+  socket.on('DRAFT_REVEAL', (p) => {
+    draftRevealed = true;
+    document.body.classList.add('draft-revealed');
+    const picks = (p.picks || []).slice().sort((a, b) => (a.teamId === myTeamId ? -1 : b.teamId === myTeamId ? 1 : 0));
+    const html = picks
+      .map((t, i) => revealCard(t, '<div class="rc-art">' + Art.card(t.strategy) + '</div><div class="rc-big rc-strat">' + escapeHtml(t.name) + '</div>', i))
+      .join('');
+    openReveal('Strategy draft closed', 'Every company’s strategy', html, 5000);
+    Sound.shock();
+  });
+  socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
+    if (stage === 'draft') return updateDraftTimer(timeLeft);
+    updateStageBar(timeLeft);
     updateTimer(timeLeft);
     if (lastState) lastState.timeLeft = timeLeft;
-    if (lastTeamsSnapshot) sampleChartPoint(lastTeamsSnapshot);
+    if (lastTeamsSnapshot && currentStage === 'pricing') sampleChartPoint(lastTeamsSnapshot);
     analyst.update(analystState());
   });
   socket.on('ROUND_RESULT', (payload) => {
@@ -1444,6 +1539,343 @@
     updateSoundToggleIcon();
   });
 
+
+  // ---------- staged round flow ----------
+  // A round runs in four phases that every company plays at the same time:
+  // Briefing -> Invest -> Produce -> Pricing, then Settlement. Each phase
+  // shows only its own controls, with one card that says what to do.
+  const STAGE_ORDER = ['briefing', 'invest', 'produce', 'pricing'];
+  const STAGE_PERM = { briefing: null, invest: 'invest', produce: 'production', pricing: 'lock' };
+  const STAGE_COPY = {
+    briefing: {
+      name: 'Briefing',
+      title: 'Read the market',
+      you: "Read this round's market news above, then check last round's prices on the order board. Agree a plan in the team chat and press Ready.",
+      banner: 'Read the news and agree a plan',
+      ready: 'Ready'
+    },
+    invest: {
+      name: 'Invest',
+      title: 'Buy upgrades, or skip',
+      you: 'Technology makes Apple treat your price as cheaper. Capacity lets you make more chips at normal cost. Rivals see your choice only when this phase ends.',
+      crew: 'decides the upgrades. Tell them what you think in the team chat.',
+      banner: 'Tech or Capacity? Choices stay hidden until the phase ends',
+      ready: 'Done investing'
+    },
+    produce: {
+      name: 'Produce',
+      title: 'Plan production',
+      you: '50 chips are made automatically. Add more with + if you expect to sell them. Gold past the dashed line costs 1.5x (overtime).',
+      crew: 'plans production. Tell them how many chips you expect to sell.',
+      banner: 'How many chips will you make? Hidden until the phase ends',
+      ready: 'Production set'
+    },
+    pricing: {
+      name: 'Pricing',
+      title: 'Set your price and lock in',
+      you: 'Set a quantity and a unit price, then lock in. The first companies to lock in earn bonus points. In the last seconds the board is sealed.',
+      crew: 'sets the price and locks in. Propose your numbers below.',
+      banner: 'Price, quantity, lock in. Early locks score a bonus',
+      ready: null
+    }
+  };
+  let currentStage = null;
+  let currentStageLength = 0;
+  let heroEmblemKey = null;
+  function myRoleKey(me) {
+    const r = ((me && me.roles) || []).find((x) => x.holderName === myMemberName);
+    return r ? r.key : ((me && me.roles && me.roles.length === 1 && me.roles[0].key) || 'ceo');
+  }
+  function stageOwnerKey(me, stage) {
+    const perm = STAGE_PERM[stage];
+    if (!perm) return myRoleKey(me);
+    const r = roleFor(me, perm);
+    return r ? r.key : 'ceo';
+  }
+  function renderStage(payload, me) {
+    const stage = payload.phase === 'round_active' ? payload.stage || null : null;
+    document.body.dataset.stage = stage || '';
+    if (!stage) return;
+    if (stage !== currentStage) hideLastCall();
+    currentStage = stage;
+    if (payload.stageLength) currentStageLength = payload.stageLength;
+    const idx = STAGE_ORDER.indexOf(stage);
+    document.querySelectorAll('#stage-track .st-step').forEach((el) => {
+      const i = STAGE_ORDER.indexOf(el.dataset.stage);
+      const j = i < 0 ? STAGE_ORDER.length : i;
+      el.classList.toggle('done', j < idx);
+      el.classList.toggle('now', j === idx);
+    });
+    const copy = STAGE_COPY[stage];
+    const perm = STAGE_PERM[stage];
+    const mine = !perm || can(perm);
+    const owner = perm ? roleFor(me, perm) : null;
+    $('sh-kicker').textContent = 'Phase ' + (idx + 1) + ' of 4 · Round ' + payload.round;
+    $('sh-title').textContent = copy.title;
+    $('sh-text').textContent = mine || !owner ? copy.you : owner.name + ' (' + (owner.actingName || 'open') + ') ' + copy.crew;
+    const key = stageOwnerKey(me, stage);
+    if (key !== heroEmblemKey) {
+      heroEmblemKey = key;
+      $('sh-emblem').innerHTML = Art.emblem(key, { size: 64 });
+    }
+    const btn = $('btn-stage-ready');
+    btn.hidden = !copy.ready;
+    if (copy.ready) {
+      btn.disabled = !!me.ready || !mine;
+      btn.classList.toggle('is-done', !!me.ready);
+      btn.classList.toggle('not-mine', !mine && !me.ready);
+      $('btn-stage-ready-label').textContent = me.ready ? 'Ready. Waiting for other companies' : mine ? copy.ready : owner ? owner.name + ' confirms this phase' : copy.ready;
+    }
+    const teams = payload.teams || [];
+    const readyN = teams.filter((t) => t.ready).length;
+    $('sh-wait').innerHTML =
+      '<div class="sw-count"><b>' + readyN + '</b> of ' + teams.length + ' companies ' + (stage === 'pricing' ? 'locked in' : 'ready') + '</div>' +
+      '<div class="sw-chips">' +
+      teams.map((t) => '<span class="sw-chip' + (t.ready ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + (t.ready ? ': ready' : ': deciding') + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('') +
+      '</div>';
+    renderTicketSummary(stage, me);
+    updateStageBar(lastTimeLeft);
+  }
+  function renderTicketSummary(stage, me) {
+    const el = $('ticket-summary');
+    const bits = [];
+    if (stage === 'produce' || stage === 'pricing') bits.push('<span><i>Upgrades</i><b>Tech ' + me.techLevel + ' · Capacity ' + me.capacityLevel + '</b></span>');
+    if (stage === 'pricing') bits.push('<span><i>Chips to sell</i><b>' + (me.inventory + (me.extraProduction || 0)).toLocaleString() + '</b></span>');
+    el.innerHTML = bits.join('');
+    el.hidden = !bits.length;
+  }
+  function updateStageBar(timeLeft) {
+    const fill = $('st-bar-fill');
+    if (!fill || !currentStageLength || timeLeft == null) return;
+    fill.style.width = Math.max(0, Math.min(100, (1 - timeLeft / currentStageLength) * 100)) + '%';
+    document.body.classList.toggle('stage-hurry', timeLeft <= Math.min(10, Math.ceil(currentStageLength / 4)) && timeLeft > 0);
+  }
+  $('btn-stage-ready').addEventListener('click', () => {
+    const b = $('btn-stage-ready');
+    b.disabled = true;
+    socket.emit('STAGE_READY', { roomCode: myRoomCode, teamId: myTeamId }, (res) => {
+      if (!res || !res.ok) {
+        b.disabled = false;
+        if (res && res.error) appendBlockedNotice(res.error);
+        Sound.error();
+      } else Sound.lockIn();
+    });
+  });
+
+  // Big phase card that sweeps across the screen when a phase opens.
+  let bannerTimer = null;
+  function phaseBanner(kicker, title, sub, emblemKey) {
+    const el = $('phase-banner');
+    $('pb-kicker').textContent = kicker;
+    $('pb-title').textContent = title;
+    $('pb-sub').textContent = sub || '';
+    $('pb-emblem').innerHTML = emblemKey ? Art.emblem(emblemKey, { size: 84 }) : '';
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => el.classList.remove('show'), 1900);
+  }
+  $('phase-banner').addEventListener('click', () => $('phase-banner').classList.remove('show'));
+
+  // Reveal: what every company chose in the hidden phase, all at once.
+  let revealTimer = null;
+  let revealOpen = false;
+  function openReveal(kicker, title, cardsHtml, ms) {
+    const el = $('reveal-overlay');
+    $('ro-kicker').textContent = kicker;
+    $('ro-title').textContent = title;
+    $('ro-grid').innerHTML = cardsHtml;
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    revealOpen = true;
+    clearTimeout(revealTimer);
+    revealTimer = setTimeout(closeReveal, ms || 3600);
+  }
+  function closeReveal() {
+    clearTimeout(revealTimer);
+    $('reveal-overlay').classList.remove('show');
+    revealOpen = false;
+  }
+  $('ro-close').addEventListener('click', closeReveal);
+  function lvlHtml(label, from, to) {
+    const up = to > from, down = to < from;
+    return '<div class="rc-line' + (up ? ' up' : down ? ' down' : ' same') + '"><span>' + label + '</span><b>' + (up || down ? from + ' → ' + to : 'Lv ' + to) + '</b></div>';
+  }
+  function revealCard(t, inner, i) {
+    return '<div class="rc' + (t.teamId === myTeamId ? ' me' : '') + '" style="--i:' + i + ';--c:' + colorFor(t.teamId) + '"><div class="rc-head"><span class="rc-sym">' + escapeHtml(symbolFor(t.teamName)) + '</span><span class="rc-name">' + escapeHtml(t.teamName) + '</span></div>' + inner + '</div>';
+  }
+  function showStageReveal(p) {
+    const teams = (p.teams || []).slice().sort((a, b) => (a.teamId === myTeamId ? -1 : b.teamId === myTeamId ? 1 : 0));
+    if (p.stage === 'invest') {
+      const html = teams.map((t, i) => {
+        const none = t.techTo === t.techFrom && t.capTo === t.capFrom;
+        return revealCard(t, lvlHtml('Tech', t.techFrom, t.techTo) + lvlHtml('Capacity', t.capFrom, t.capTo) + (none ? '<div class="rc-note">Saved the cash</div>' : ''), i);
+      }).join('');
+      openReveal('Invest phase closed', 'Upgrades revealed', html, 3400);
+    } else if (p.stage === 'produce') {
+      const html = teams.map((t, i) => revealCard(t, '<div class="rc-big">' + t.total.toLocaleString() + '<small>chips ready</small></div><div class="rc-note">' + (t.extra > 0 ? '+' + t.extra + ' extra made' : 'Standard run only') + '</div>', i)).join('');
+      openReveal('Produce phase closed', 'Production revealed', html, 3400);
+    }
+    Sound.shock();
+  }
+
+  // Last call: every other company is ready, so the clock is cut.
+  function showLastCall(p) {
+    let el = $('last-call');
+    if (!el) {
+      el = document.createElement('div');
+      el.id = 'last-call';
+      el.className = 'last-call';
+      el.setAttribute('role', 'status');
+      $('stage-track').after(el);
+    }
+    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
+    const meWaiting = me && !me.ready;
+    el.innerHTML = '<span class="icon-slot">' + Icons.clock + '</span>' + (meWaiting ? '<b>Last call.</b> Every other company is ready. Finish this phase in ' + p.timeLeft + ' seconds.' : '<b>Last call</b> for ' + escapeHtml(p.teamName) + ': ' + p.timeLeft + ' seconds left in this phase.');
+    el.classList.toggle('mine', !!meWaiting);
+    el.hidden = false;
+    Sound.tick();
+  }
+  function hideLastCall() {
+    const el = $('last-call');
+    if (el) el.hidden = true;
+  }
+
+  // ---------- strategy draft ----------
+  const STRAT_KEYS = ['cost', 'innovator', 'scale'];
+  let draftStrategies = null;
+  let draftRevealed = false;
+  function buildStrategyCards() {
+    const wrap = $('strategy-cards');
+    if (wrap.dataset.built) return;
+    const strategies = draftStrategies || {};
+    wrap.innerHTML = STRAT_KEYS.map((k, i) => {
+      const s = strategies[k] || { name: k, desc: '', bonus: '' };
+      return (
+        '<button type="button" class="strat-card" data-strategy="' + k + '" style="--i:' + i + '">' +
+        '<span class="sc-art">' + Art.card(k) + '</span>' +
+        '<span class="sc-name">' + escapeHtml(s.name) + '</span>' +
+        '<span class="sc-bonus">' + escapeHtml(s.bonus) + '</span>' +
+        '<span class="sc-desc">' + escapeHtml(s.desc) + '</span>' +
+        '<span class="sc-by"></span>' +
+        '</button>'
+      );
+    }).join('');
+    wrap.dataset.built = '1';
+  }
+  function renderDraft(payload) {
+    if (payload.strategies) draftStrategies = payload.strategies;
+    if (!draftStrategies) return;
+    buildStrategyCards();
+    draftRevealed = !!payload.draftRevealed;
+    const me = payload.teams.find((t) => t.teamId === myTeamId);
+    if (!me) return;
+    document.querySelectorAll('#strategy-cards .strat-card').forEach((c) => {
+      const k = c.dataset.strategy;
+      const picked = me.strategy === k;
+      c.classList.toggle('picked', picked);
+      c.classList.toggle('locked', !!me.draftLocked && picked);
+      c.classList.toggle('dim', !!me.draftLocked && !picked);
+      c.disabled = !!me.draftLocked;
+      c.setAttribute('aria-pressed', picked ? 'true' : 'false');
+      c.querySelector('.sc-by').textContent = picked && me.strategyBy ? (me.draftLocked ? 'Locked in' : 'Picked by ' + (me.strategyBy === myMemberName ? 'you' : me.strategyBy)) : '';
+    });
+    const lockBtn = $('btn-draft-lock');
+    lockBtn.disabled = !me.strategy || !!me.draftLocked;
+    $('btn-draft-lock-label').textContent = me.draftLocked ? 'Strategy locked' : me.strategy ? 'Lock in ' + draftStrategies[me.strategy].name : 'Pick a strategy first';
+    $('draft-hint').textContent = draftRevealed
+      ? 'Bonuses applied. Round 1 is about to open.'
+      : me.draftLocked
+        ? 'Locked. Waiting for the other companies.'
+        : (me.members || []).length > 1
+          ? 'Anyone on your team can pick. Talk it over in your group first.'
+          : 'No pick by the deadline means a random strategy.';
+    // your team, with position emblems
+    $('draft-lineup').innerHTML = (me.members || [])
+      .map((m) => {
+        const r = (me.roles || []).find((x) => x.holderName === m.memberName);
+        const key = r ? r.key : me.roles && me.roles.length === 1 ? me.roles[0].key : null;
+        return '<div class="dl-row' + (m.memberName === myMemberName ? ' me' : '') + '">' + (key ? Art.emblem(key, { size: 40 }) : '<span class="dl-blank"></span>') + '<div><div class="dl-name">' + escapeHtml(m.memberName) + '</div><div class="dl-role">' + escapeHtml(r ? r.name : key ? me.roles[0].name : 'No position picked') + '</div></div></div>';
+      })
+      .join('');
+    // rivals: picking or locked; strategies only after the reveal
+    $('draft-rivals').innerHTML = payload.teams
+      .filter((t) => t.teamId !== myTeamId)
+      .map((t, i) => {
+        const shown = draftRevealed && t.strategy;
+        return (
+          '<div class="dr-row' + (t.draftLocked ? ' locked' : '') + (shown ? ' shown' : '') + '" style="--i:' + i + ';--c:' + colorFor(t.teamId) + '">' +
+          '<span class="dr-sym">' + escapeHtml(symbolFor(t.teamName)) + '</span>' +
+          '<div class="dr-main"><div class="dr-name">' + escapeHtml(t.teamName) + '</div>' +
+          '<div class="dr-state">' + (shown ? escapeHtml(draftStrategies[t.strategy].name) : t.draftLocked ? 'Locked in' : 'Choosing…') + '</div></div>' +
+          (shown ? '<span class="dr-art">' + Art.card(t.strategy) + '</span>' : '<span class="dr-card-back"></span>') +
+          '</div>'
+        );
+      })
+      .join('') || '<div class="empty-state">No rival companies yet.</div>';
+  }
+  $('strategy-cards').addEventListener('click', (e) => {
+    const c = e.target.closest('.strat-card');
+    if (!c || c.disabled) return;
+    Sound.click();
+    socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, strategy: c.dataset.strategy }, (res) => {
+      if (res && !res.ok && res.error) appendBlockedNotice(res.error);
+    });
+  });
+  $('btn-draft-lock').addEventListener('click', () => {
+    $('btn-draft-lock').disabled = true;
+    socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, lock: true }, (res) => {
+      if (res && !res.ok) {
+        $('btn-draft-lock').disabled = false;
+        Sound.error();
+      } else Sound.lockIn();
+    });
+  });
+  function updateDraftTimer(t) {
+    const el = $('draft-timer');
+    el.textContent = Math.floor(Math.max(0, t) / 60) + ':' + String(Math.max(0, t) % 60).padStart(2, '0');
+    el.classList.toggle('danger', t <= 10);
+  }
+
+  // ---------- settlement + standings (results screen) ----------
+  function renderSettlement(payload) {
+    const rows = payload.results.slice().sort((a, b) => (a.buyOrder || 99) - (b.buyOrder || 99));
+    $('settle-demand').textContent = 'Apple bought up to ' + (payload.totalDemand || 0).toLocaleString() + ' chips';
+    let left = payload.totalDemand || 0;
+    $('settle-rows').innerHTML = rows
+      .map((r, i) => {
+        const pct = r.quantityOffered ? Math.round((r.quantitySold / r.quantityOffered) * 100) : 0;
+        left = Math.max(0, left - r.quantitySold);
+        return (
+          '<div class="sr' + (r.teamId === myTeamId ? ' me' : '') + '" style="--d:' + (0.35 + i * 0.5).toFixed(2) + 's;--c:' + colorFor(r.teamId) + '">' +
+          '<span class="sr-n">' + (i + 1) + '</span>' +
+          '<span class="sr-name"><b>' + escapeHtml(r.teamName) + '</b><small>Score ' + (r.competitiveScore != null ? r.competitiveScore : '—') + (r.lockBonus ? ' (incl. +' + r.lockBonus + ' early lock)' : '') + ' · $' + r.price + '</small></span>' +
+          '<span class="sr-bar"><i style="--w:' + pct + '%"></i></span>' +
+          '<span class="sr-sold"><b>' + r.quantitySold + '</b>/' + r.quantityOffered + ' sold</span>' +
+          '<span class="sr-left">' + left.toLocaleString() + ' left</span>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+  function renderStandings(payload) {
+    const candles = payload.candles || {};
+    const order = payload.results.slice().sort((a, b) => (b.companyValue || 0) - (a.companyValue || 0));
+    const slots = (payload.round || 1) + 1;
+    const labels = ['IPO'];
+    for (let r = 1; r < slots; r++) labels.push('R' + r);
+    Candles.board(
+      $('standings-board'),
+      order.map((r) => {
+        const srv = candles[r.teamId] || [];
+        return { id: r.teamId, name: r.teamName, color: colorFor(r.teamId), me: r.teamId === myTeamId, candles: srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold })) };
+      }),
+      { slots, labels, height: 84, minSpan: 500 }
+    );
+  }
+
   // ---------- analyst (in-browser assistant) ----------
   function analystState() {
     if (!lastState) return null;
@@ -1456,7 +1888,7 @@
     toggleButton: $('btn-guide'),
     getState: () => {
       if (!lastState) return null;
-      return { round: lastState.round, phase: lastState.phase, timeLeft: lastTimeLeft, roundTimerSeconds: lastState.roundTimerSeconds, amILeader, perms: myPerms, me: lastState.teams.find((t) => t.teamId === myTeamId) || null };
+      return { round: lastState.round, phase: lastState.phase, stage: lastState.stage || null, stageLength: currentStageLength, timeLeft: lastTimeLeft, roundTimerSeconds: lastState.roundTimerSeconds, amILeader, perms: myPerms, me: lastState.teams.find((t) => t.teamId === myTeamId) || null };
     }
   });
 

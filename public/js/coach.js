@@ -30,21 +30,30 @@
   // ------------------------------------------------------------------
   // Steps. `full` = round 1 copy, `short` = later rounds (null = skip).
   // `crew` = wording for teammates who aren't the captain.
+  // Each step belongs to one phase of the round (`stage`); the guide only
+  // shows the steps of the phase that is open right now.
   const ROUND_STEPS = [
-    { id: 'news', target: '#shock-banner', full: { en: ["Market briefing", "Each round opens with one market event. It changes a rule for this round only, such as production cost or how Apple weighs Tech. Review it before setting your figures."] }, short: { en: ["Market briefing", "Review this round's event."] } },
-    { id: 'board', target: '#panel-board', full: { en: ["Competitor order book", "Every company's ask price and offer quantity, updated live. Apple buys from the highest Competitive Score down, so benchmark your price against theirs."] }, short: null },
-    { id: 'invest', perm: 'invest', target: '#ticket-invest', optional: true, full: { en: ["Capital investment (optional)", "Tech: Apple treats your price as 8% lower per level, but unit cost rises by $2. Capacity: more output at normal cost, and unit cost falls by $1. Purchases can be reversed until you lock in."] }, short: { en: ["Capital investment (optional)", "Buy Tech or Capacity, or skip."] } },
-    { id: 'produce', perm: 'production', target: '#ticket-prod', optional: true, full: { en: ["Inventory & production (optional)", "Blue is inventory on hand, including this round's mandatory 50-unit run (already paid for). Use + to schedule additional output (gold). Units past the dashed line are overtime at 1.5x cost. Unsold units are carried at $10 each."] }, short: { en: ["Production (optional)", "Schedule extra output if demand supports it."] } },
-    { id: 'qty', target: '#field-qty', full: { en: ["Offer quantity", "Set how many units to offer Apple, or use Offer all. You cannot offer more than you will hold. A low score can leave part of the offer unsold."] }, short: { en: ["Offer quantity", "Usually Offer all."] }, crew: { en: ["Propose an offer quantity", "Only the Sales Lead sets this. Enter the figure you recommend; it stays a draft until you submit it."] }, crewShort: { en: ["Propose a quantity", "Enter the figure you recommend."] } },
-    { id: 'price', target: '#field-price', full: { en: ["Unit price", "A lower price raises your score but cuts your margin. The line below shows your unit margin; if it turns red, every unit sold loses money."] }, short: { en: ["Unit price", "Keep the unit margin positive."] }, crew: { en: ["Propose a price and submit", "Enter the price you recommend, then press Propose below. Your Sales Lead can accept it in one click."] }, crewShort: { en: ["Submit your proposal", "Enter a price and press Propose."] }, crewTarget: '#ticket-offer' },
-    { id: 'ask', target: '.analyst-fab', optional: true, full: { en: ["Ask the Analyst", "Ask about pricing, upgrades, production or results. It only uses information your team can see."] }, short: null },
-    { id: 'lock', perm: 'lock', target: '#btn-lockin', action: true, full: { en: ["Lock in", "Locking in finalises your order. Apple buys once every company has locked in; when time runs out, the figures on screen are submitted."] }, short: { en: ["Lock in", "Finalise your order when ready."] } },
-    { id: 'wait', target: '#panel-comms', locked: true, full: { en: ["Order submitted", "Waiting for the other companies. Use the team channel to plan the next round."] }, short: null }
+    { id: 'news', stage: 'briefing', target: '#shock-banner', full: { en: ["Market news", "Each round opens with one market event. It changes a rule for this round only, such as production cost or how Apple weighs Tech."] }, short: { en: ["Market news", "Read this round's event."] } },
+    { id: 'board', stage: 'briefing', target: '#panel-board', full: { en: ["Order board", "Every company's price and quantity. Apple buys from the highest Competitive Score down, so compare your price with theirs."] }, short: null },
+    { id: 'ready-b', stage: 'briefing', target: '#btn-stage-ready', ready: true, full: { en: ["Ready", "Press Ready when your team has read the news. The phase moves on once every company is ready, or when time runs out."] }, short: { en: ["Ready", "Press Ready to move on."] } },
+    { id: 'invest', stage: 'invest', perm: 'invest', target: '#ticket-invest', optional: true, full: { en: ["Upgrades (optional)", "Tech: Apple treats your price as 8% lower per level, but each chip costs $2 more. Capacity: more output at normal cost, and each chip costs $1 less. Undo gives a full refund during this phase."] }, short: { en: ["Upgrades (optional)", "Buy Tech or Capacity, or skip."] } },
+    { id: 'ready-i', stage: 'invest', perm: 'invest', target: '#btn-stage-ready', ready: true, full: { en: ["Done investing", "Press this when you are finished. Rivals see your upgrades only when the phase closes."] }, short: { en: ["Done investing", "Confirm your upgrades."] } },
+    { id: 'produce', stage: 'produce', perm: 'production', target: '#ticket-prod', optional: true, full: { en: ["Production (optional)", "Blue is what you already hold, including the automatic 50-chip run. Use + to make more (gold). Past the dashed line is overtime at 1.5x cost. Unsold chips are worth $10 each at the end."] }, short: { en: ["Production (optional)", "Make extra chips if you expect to sell them."] } },
+    { id: 'ready-p', stage: 'produce', perm: 'production', target: '#btn-stage-ready', ready: true, full: { en: ["Production set", "Press this when your production plan is final."] }, short: { en: ["Production set", "Confirm your production."] } },
+    { id: 'qty', stage: 'pricing', target: '#field-qty', full: { en: ["Offer quantity", "How many chips to offer Apple. Offer all is usually right. A low score can leave part of the offer unsold."] }, short: { en: ["Offer quantity", "Usually Offer all."] }, crew: { en: ["Propose an offer quantity", "Only the Sales Lead sets this. Enter the number you recommend; it stays a draft until you send it."] }, crewShort: { en: ["Propose a quantity", "Enter the number you recommend."] } },
+    { id: 'price', stage: 'pricing', target: '#field-price', full: { en: ["Unit price", "A lower price raises your score but cuts your margin. The line below shows your profit per chip; red means every chip sold loses money."] }, short: { en: ["Unit price", "Keep the profit per chip positive."] }, crew: { en: ["Propose a price", "Enter the price you recommend, then press Propose below. Your Sales Lead can accept it in one click."] }, crewShort: { en: ["Send your proposal", "Enter a price and press Propose."] }, crewTarget: '#ticket-offer' },
+    { id: 'ask', stage: 'pricing', target: '.analyst-fab', optional: true, full: { en: ["Ask the Analyst", "Ask about pricing, upgrades, production or results. It only uses information your team can see."] }, short: null },
+    { id: 'lock', stage: 'pricing', perm: 'lock', target: '#btn-lockin', action: true, full: { en: ["Lock in", "Locking in makes your order final. The first three companies to lock in earn +3, +2 and +1 score points."] }, short: { en: ["Lock in", "Lock in early for bonus points."] } },
+    { id: 'wait', stage: 'pricing', target: '#panel-comms', locked: true, full: { en: ["Order submitted", "Waiting for the other companies. Use the team channel to plan the next round."] }, short: null }
   ];
   const URGENT = { en: ['Lock in now', 'seconds remaining. Lock in, or your current figures will be submitted as they stand.'] };
 
   const PHASE_STEPS = {
-    lobby: [{ id: 'lobby', target: '#lobby-roster-card', full: { en: ["Registered", "Teammates join with the same room code. The match begins when the host opens Round 1; this guide will walk you through each step."] } }],
+    lobby: [{ id: 'lobby', target: '#pos-select', full: { en: ["Pick your position", "Teammates join with the same room code. Each member picks a position; it decides which phase of the round you run. This guide will walk you through each step."] } }],
+    draft: [
+      { id: 'cards', target: '#strategy-cards', full: { en: ["Choose a strategy", "Each card gives your company a different head start. Rivals' picks stay hidden until everyone has chosen."] } },
+      { id: 'dlock', target: '#btn-draft-lock', full: { en: ["Lock it in", "Anyone on your team can lock the pick. No pick by the deadline means a random strategy."] } }
+    ],
     results: [
       { id: 'res-table', target: '#res-table-panel', full: { en: ["Settlement", "Apple bought from the highest score down. Review your units sold and profit. Unsold units carry over to the next round."] }, short: { en: ["Settlement", "Review units sold and profit."] } },
       { id: 'res-summary', target: '#res-summary', full: { en: ["Standing", "Company Value after the final round decides the winner. The next round opens automatically."] }, short: null }
@@ -110,6 +119,7 @@
       const id = active ? active.id : '';
       if (id === 'screen-game') return 'round';
       if (id === 'screen-lobby') return 'lobby';
+      if (id === 'screen-draft') return 'draft';
       if (id === 'screen-results') return 'results';
       if (id === 'screen-gameover') return 'gameover';
       return null;
@@ -122,13 +132,14 @@
       return roles.find((r) => r.perms.indexOf(perm) >= 0) || null;
     }
     function stepsFor(phase, round, crew, st) {
-      const list = phase === 'round' ? ROUND_STEPS : PHASE_STEPS[phase] || [];
-      const full = round <= 1 || phase === 'lobby' || phase === 'gameover';
+      const list = phase === 'round' ? ROUND_STEPS.filter((s) => s.stage === (st && st.stage)) : PHASE_STEPS[phase] || [];
+      const full = round <= 1 || phase === 'lobby' || phase === 'gameover' || phase === 'draft';
       const team = st && st.me && (st.me.members || []).length > 1;
       return list
         .filter((s) => full || s.short)
         .map((s) => {
           if (team && s.perm && st.perms && !st.perms[s.perm]) {
+            if (s.ready) return null; // their teammate confirms the phase
             const r = roleOf(st, s.perm);
             const who = r ? r.name + (r.holderName && r.holderConnected ? ' (' + r.holderName + ')' : r.actingName ? ' (open, covered by ' + r.actingName + ')' : '') : 'A teammate';
             const title = (full ? s.full : s.short).en[0];
@@ -137,12 +148,13 @@
           const useCrew = crew && s.crew;
           const txt = useCrew ? (full ? s.crew : s.crewShort) : full ? s.full : s.short;
           return { ...s, txt, target: useCrew && s.crewTarget ? s.crewTarget : s.target };
-        });
+        })
+        .filter(Boolean);
     }
     // "Lock in now" kicks in at 30 s, or at a fifth of the round for short
     // rounds (a 30 s round gets 6 s), so short timers don't skip the guide.
     function urgentAt(st) {
-      const total = st && st.roundTimerSeconds ? st.roundTimerSeconds : 180;
+      const total = st && st.stageLength ? st.stageLength : st && st.roundTimerSeconds ? st.roundTimerSeconds : 180;
       return Math.min(30, Math.max(5, Math.round(total * 0.2)));
     }
 
@@ -161,6 +173,12 @@
       const steps = current.steps;
       const lockIdx = steps.findIndex((x) => x.id === 'lock');
       const waitIdx = steps.findIndex((x) => x.id === 'wait');
+      if (current.phase === 'round' && st && st.me && st.stage !== 'pricing') {
+        // a confirmed phase needs no more guiding
+        if (st.me.ready) current.idx = 'done';
+        progress[current.key] = current.idx;
+        return;
+      }
       if (current.phase === 'round' && st && st.me) {
         if (st.me.locked) {
           if (current.idx <= lockIdx) current.idx = waitIdx >= 0 ? waitIdx : 'done';
@@ -208,7 +226,7 @@
       const round = st.round || 0;
       const crew = !!(st.me && st.perms && !st.perms.price && (st.me.members || []).length > 1);
       const permSig = st.perms ? ['invest', 'production', 'lock'].map((p) => (st.perms[p] ? 1 : 0)).join('') : '';
-      const key = phase + ':' + (phase === 'lobby' ? 0 : round) + (crew ? ':crew' : '') + (permSig ? ':p' + permSig : '');
+      const key = phase + ':' + (phase === 'lobby' || phase === 'draft' ? 0 : round) + (phase === 'round' ? '.' + (st.stage || '') : '') + (crew ? ':crew' : '') + (permSig ? ':p' + permSig : '');
       if (!current || current.key !== key) {
         const prevKey = current && current.key;
         const steps = stepsFor(phase, round, crew, st);
@@ -262,7 +280,10 @@
         back.style.display = current.idx > 0 && !step.locked ? '' : 'none';
         const next = el('.coach-next');
         const last = current.idx === n - 1;
-        if (step.action) {
+        if (step.ready) {
+          next.classList.remove('ghosty');
+          next.textContent = 'Got it';
+        } else if (step.action) {
           next.textContent = 'Press Lock in';
           next.classList.add('ghosty');
         } else {

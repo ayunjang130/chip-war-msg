@@ -47,11 +47,11 @@
       ctx.arc(cx, cy, R, 0.12 * Math.PI, 2.38 * Math.PI);
       ctx.closePath();
       const g = ctx.createRadialGradient(cx - R * 0.3, cy - R * 0.35, R * 0.1, cx, cy, R);
-      g.addColorStop(0, '#1d2a3d');
-      g.addColorStop(1, '#111a26');
+      g.addColorStop(0, '#18212d');
+      g.addColorStop(1, '#0d141c');
       ctx.fillStyle = g;
       ctx.fill();
-      ctx.strokeStyle = '#2c3b52';
+      ctx.strokeStyle = 'rgba(200,164,92,.35)';
       ctx.lineWidth = 1;
       ctx.stroke();
       ctx.restore();
@@ -60,10 +60,10 @@
       dies.forEach((d) => {
         let fill;
         if (d.heat > 0.02) {
-          const a = 0.25 + d.heat * 0.75;
-          fill = d.dir > 0 ? `rgba(240,70,77,${a})` : `rgba(61,139,253,${a})`;
+          const a = 0.12 + d.heat * 0.42;
+          fill = d.dir > 0 ? `rgba(214,75,79,${a})` : `rgba(62,128,214,${a})`;
         } else {
-          fill = `rgba(150,170,200,${0.07 + d.base})`;
+          fill = `rgba(160,165,170,${0.05 + d.base * 0.8})`;
         }
         ctx.fillStyle = fill;
         ctx.fillRect(d.x + gap / 2, d.y + gap / 2, cell - gap, cell - gap);
@@ -72,15 +72,15 @@
       if (sweep >= 0) {
         const y = cy - R + sweep * 2 * R;
         const grad = ctx.createLinearGradient(0, y - 30, 0, y);
-        grad.addColorStop(0, 'rgba(227,179,65,0)');
-        grad.addColorStop(1, 'rgba(227,179,65,0.22)');
+        grad.addColorStop(0, 'rgba(200,164,92,0)');
+        grad.addColorStop(1, 'rgba(200,164,92,0.22)');
         ctx.save();
         ctx.beginPath();
         ctx.arc(cx, cy, R, 0, Math.PI * 2);
         ctx.clip();
         ctx.fillStyle = grad;
         ctx.fillRect(cx - R, y - 30, 2 * R, 30);
-        ctx.fillStyle = 'rgba(227,179,65,0.85)';
+        ctx.fillStyle = 'rgba(200,164,92,0.85)';
         ctx.fillRect(cx - R, y, 2 * R, 1.2);
         ctx.restore();
       }

@@ -11,8 +11,8 @@
 //   from round 1 close -> candlestick board
 (function () {
   const $ = (id) => document.getElementById(id);
-  const TEAM_COLORS = ['#e7ecf3', '#4fb5c2', '#e3b341', '#d58be0', '#9bd06b', '#b79cf5', '#f2a65a', '#8fa3bf'];
-  const UP = '#f0464d', DOWN = '#3d8bfd', FLAT = '#7f8ba0';
+  const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
+  const UP = '#d64b4f', DOWN = '#3e80d6', FLAT = '#7f8ba0';
   const CATEGORY_ICON = { CAPACITY: 'layers', COST: 'dollar', DEMAND: 'package', PRIORITY: 'target', MARKET: 'trending' };
   const CATEGORY_LABEL = { CAPACITY: 'Production', COST: 'Costs', DEMAND: 'Demand', PRIORITY: "Apple's priorities", MARKET: 'Market' };
   const ACTION_ICON = { lock: 'lock', tech_up: 'cpu', tech_down: 'cpu', capacity_up: 'layers', capacity_down: 'layers' };
@@ -178,7 +178,7 @@
         ctx.strokeRect(xc(i) - bodyW / 2 + 0.5, padTop + priceH * 0.3, bodyW - 1, priceH * 0.4);
         ctx.setLineDash([]);
       }
-      ctx.fillStyle = live === i ? '#e3b341' : '#6f7b90';
+      ctx.fillStyle = live === i ? '#c8a45c' : '#6f7b90';
       ctx.font = (live === i ? '700 ' : '500 ') + '11.5px Archivo, sans-serif';
       ctx.fillText(i === 0 ? 'IPO' : 'R' + i, xc(i), h - 3);
     }
@@ -189,7 +189,7 @@
       if (!c.round || !c.sold) return;
       const d = c.c - c.o;
       const bh = (c.sold / (range.maxSold || 1)) * volH;
-      ctx.fillStyle = d > 0 ? 'rgba(240,70,77,.55)' : d < 0 ? 'rgba(61,139,253,.55)' : 'rgba(127,139,160,.5)';
+      ctx.fillStyle = d > 0 ? 'rgba(214,75,79,.55)' : d < 0 ? 'rgba(62,128,214,.55)' : 'rgba(127,139,160,.5)';
       ctx.fillRect(xc(c.round) - bodyW / 2, volTop + volH - bh, bodyW, bh);
     });
     ctx.strokeStyle = '#1d2838';
@@ -228,7 +228,7 @@
       const bh = Math.max(2, bot - top);
       ctx.fillRect(x - bodyW / 2, top, bodyW, bh);
       if (live === c.round) {
-        ctx.strokeStyle = '#e3b341';
+        ctx.strokeStyle = '#c8a45c';
         ctx.lineWidth = 1.5;
         ctx.setLineDash([4, 3]);
         ctx.strokeRect(x - bodyW / 2 - 4, Math.min(y(c.h), top) - 4, bodyW + 8, Math.max(y(c.l), top + bh) - Math.min(y(c.h), top) + 8);
@@ -471,10 +471,15 @@
     if (phase === 'lobby') {
       pill.classList.add('pre');
       text.textContent = 'Pre-market';
+    } else if (phase === 'draft') {
+      pill.classList.add('pre');
+      text.textContent = 'Strategy draft';
     } else if (phase === 'round_active') {
       pill.classList.add('live');
-      text.textContent = state.paused ? 'Paused' : state.sealed ? 'Sealed bids' : 'Market open';
-      if (state.sealed) pill.classList.add('sealed');
+      const sealedBids = state.sealed && (state.sealedKind || 'pricing') === 'pricing';
+      const STAGE_TEXT = { briefing: 'Briefing', invest: 'Invest phase', produce: 'Produce phase', pricing: 'Market open' };
+      text.textContent = state.paused ? 'Paused' : sealedBids ? 'Sealed bids' : STAGE_TEXT[state.stage] || 'Market open';
+      if (sealedBids) pill.classList.add('sealed');
     } else if (phase === 'round_results') {
       pill.classList.add('closed');
       text.textContent = 'Round closed';
@@ -482,8 +487,8 @@
       pill.classList.add('closed');
       text.textContent = 'Final';
     }
-    $('bc-timer-cell').style.display = phase === 'round_active' ? '' : 'none';
-    if (phase === 'round_active' && state.timeLeft != null) setTimer(state.timeLeft);
+    $('bc-timer-cell').style.display = phase === 'round_active' || phase === 'draft' ? '' : 'none';
+    if ((phase === 'round_active' || phase === 'draft') && state.timeLeft != null) setTimer(state.timeLeft);
 
     const tape = $('bc-tape');
     if (state.shock && phase !== 'lobby') {
@@ -537,8 +542,8 @@
     if (!connected) return;
     state = payload;
     phase = payload.phase;
-    if (phase === 'round_active') sampleIntraday(payload.teams || []);
-    if (phase === 'round_active' || phase === 'lobby') $('bc-results-overlay').classList.remove('active');
+    if (phase === 'round_active' && payload.stage === 'pricing') sampleIntraday(payload.teams || []);
+    if (phase === 'lobby') $('bc-results-overlay').classList.remove('active');
     render();
   });
   socket.on('MARKET_SEALED', () => {
@@ -549,11 +554,85 @@
     if (!state) return;
     state.timeLeft = timeLeft;
     setTimer(timeLeft);
-    if (phase === 'round_active') {
+    if (phase === 'round_active' && state.stage === 'pricing') {
       sampleIntraday(state.teams || []);
       if ($('view-opening').classList.contains('active')) renderOpening();
     }
   });
+  // ---- phases: big banner when one opens, reveal tables when one closes
+  const STAGE_INFO = {
+    briefing: ['Briefing', 'Read the news. Plan with your team.', 'intel'],
+    invest: ['Invest', 'Tech or Capacity? Hidden until the phase ends.', 'investment'],
+    produce: ['Produce', 'How many chips to make? Hidden until the phase ends.', 'production'],
+    pricing: ['Pricing', 'Set price and quantity, then lock in. Early locks score a bonus.', 'sales']
+  };
+  let bannerTimer = null;
+  function bcBanner(kicker, key) {
+    const info = STAGE_INFO[key];
+    const el = $('phase-banner');
+    if (!el || !info) return;
+    $('pb-kicker').textContent = kicker;
+    $('pb-title').textContent = info[0];
+    $('pb-sub').textContent = info[1];
+    $('pb-emblem').innerHTML = Art.emblem(info[2], { size: 120 });
+    el.classList.remove('show');
+    void el.offsetWidth;
+    el.classList.add('show');
+    clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => el.classList.remove('show'), 1900);
+  }
+  let pendingStage = null;
+  socket.on('STAGE_START', (p) => {
+    if (state) {
+      state.stage = p.stage;
+      state.timeLeft = p.timeLeft;
+    }
+    if (p.stage === 'pricing') {
+      Object.keys(intraday).forEach((k) => delete intraday[k]);
+      if (priceSettler && priceSettler.reset) priceSettler.reset();
+    }
+    const kicker = 'Round ' + p.round + ' · Phase ' + (p.index + 1) + ' of 4';
+    if ($('bc-results-overlay').classList.contains('active')) pendingStage = [kicker, p.stage];
+    else bcBanner(kicker, p.stage);
+    render();
+  });
+  const hideOverlayThen = () => {
+    if (pendingStage) {
+      bcBanner(pendingStage[0], pendingStage[1]);
+      pendingStage = null;
+    }
+  };
+  socket.on('STAGE_REVEAL', (p) => {
+    const rows = (p.teams || []).map((t, i) => {
+      if (p.stage === 'invest') {
+        const cell = (a, b) => '<div class="' + (b > a ? 'up' : '') + '">' + (b !== a ? a + ' → ' + b : 'Lv ' + b) + '</div>';
+        return '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div>' + cell(t.techFrom, t.techTo) + cell(t.capFrom, t.capTo) + '<div></div><div></div></div>';
+      }
+      return '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div><div>' + (t.extra > 0 ? '+' + t.extra : '—') + '</div><div>' + t.total + '</div><div></div><div></div></div>';
+    });
+    if (p.stage === 'invest') showOverlay('Invest phase closed', 'Upgrades revealed', ['', 'Company', 'Tech', 'Capacity', '', ''], rows, 'Next: Produce.', 3600);
+    else showOverlay('Produce phase closed', 'Production revealed', ['', 'Company', 'Extra made', 'For sale', '', ''], rows, 'Next: Pricing.', 3600);
+    setTimeout(hideOverlayThen, 3650);
+  });
+  socket.on('DRAFT_START', ({ timeLeft }) => {
+    if (state) {
+      state.phase = 'draft';
+      state.timeLeft = timeLeft;
+    }
+    phase = 'draft';
+    showOverlay('Before the opening bell', 'Strategy draft', ['', 'Company', 'Pick', '', '', ''], [], 'Every company picks a strategy card. All picks are revealed together.', 0);
+    render();
+  });
+  socket.on('DRAFT_REVEAL', ({ picks }) => {
+    const rows = (picks || []).map((t, i) => '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div><div style="grid-column: span 4; text-align:left; color: var(--gold);">' + escapeHtml(t.name) + '</div></div>');
+    showOverlay('Draft closed', 'Every company’s strategy', ['', 'Company', 'Strategy', '', '', ''], rows, 'Round 1 opens in a moment.', 5200);
+  });
+  socket.on('ROUND_START', (p) => {
+    $('bc-results-overlay').classList.remove('active');
+    pendingStage = null;
+    bcBanner('Round ' + p.round + ' · Phase 1 of 4', 'briefing');
+  });
+
   socket.on('ROUND_STARTING', ({ round }) => {
     $('bc-round').textContent = round;
     $('bc-shock-title').textContent = 'Reading the news…';
