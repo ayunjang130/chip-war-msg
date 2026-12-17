@@ -180,7 +180,7 @@
       }
       ctx.fillStyle = live === i ? '#c8a45c' : '#6f7b90';
       ctx.font = (live === i ? '700 ' : '500 ') + '11.5px Archivo, sans-serif';
-      ctx.fillText(i === 0 ? 'IPO' : 'R' + i, xc(i), h - 3);
+      ctx.fillText(i === 0 ? 'Start' : 'R' + i, xc(i), h - 3);
     }
 
     // volume bars (units sold)
@@ -293,7 +293,7 @@
   function currentValue(t) {
     const cs = candlesFor(t.teamId);
     if (cs.length) return cs[cs.length - 1].c;
-    return t.companyValue != null ? t.companyValue : state && state.startingCapital;
+    return t.worth != null ? t.worth : t.companyValue != null ? t.companyValue : state && state.startingCapital;
   }
   function ipoValue(t) {
     const cs = candlesFor(t.teamId);
@@ -564,7 +564,7 @@
     briefing: ['Briefing', 'Read the news. Plan with your team.', 'intel'],
     invest: ['Invest', 'Tech or Capacity? Hidden until the phase ends.', 'investment'],
     produce: ['Produce', 'How many chips to make? Hidden until the phase ends.', 'production'],
-    pricing: ['Pricing', 'Set price and quantity, then lock in. Early locks score a bonus.', 'sales']
+    pricing: ['Pricing', 'Prices go up on the board live. Early lock-ins get a better deal.', 'sales']
   };
   let bannerTimer = null;
   function bcBanner(kicker, key) {
@@ -650,19 +650,19 @@
 
   socket.on('ROUND_RESULT', (payload) => {
     if (!connected) return;
-    const rows = (payload.results || []).map((r, idx) => {
+    const rows = (payload.results || []).slice().sort((a, b) => b.worth - a.worth).map((r, idx) => {
       const c = candlesFor(r.teamId).find((x) => x.round === payload.round);
       const d = c ? c.c - c.o : 0;
       return (
         '<div class="bc-results-row' + (idx === 0 ? ' first' : '') + '"><div class="rank">' + (idx + 1) + '</div><div class="name">' + escapeHtml(r.teamName) + '</div>' +
-        '<div>$' + r.price + '</div><div>' + r.quantitySold + '</div><div class="' + (r.profit != null ? dirClass(r.profit) : '') + '">' + (r.profit != null ? money(r.profit) : money(r.revenue)) + '</div>' +
-        '<div class="' + dirClass(d) + '">' + (r.companyValue != null ? money(r.companyValue) : '—') + ' ' + arrow(d) + '</div></div>'
+        '<div>$' + r.price + '</div><div>' + r.quantitySold + ' <small style="font-size:14px; color:var(--ink-dim)">' + r.share + '%</small></div><div class="' + (r.profit != null ? dirClass(r.profit) : '') + '">' + (r.profit != null ? money(r.profit) : money(r.revenue)) + '</div>' +
+        '<div class="' + dirClass(d) + '">' + money(r.worth) + ' ' + arrow(d) + '</div></div>'
       );
     });
     showOverlay(
       'Market closed',
       'Round ' + payload.round + ' results',
-      ['', 'Company', 'Price', 'Sold', 'Profit', 'Value'],
+      ['', 'Company', 'Price', 'Sold · share', 'Profit', 'Worth'],
       rows,
       payload.isFinalRound ? 'Final standings next.' : 'Candles update when this closes. Round ' + (payload.round + 1) + ' opens shortly.',
       payload.isFinalRound ? 0 : 11000
@@ -675,15 +675,15 @@
     const rows = (payload.leaderboard || []).map((t, idx) => {
       const cs = (payload.candles && payload.candles[t.teamId]) || [];
       const base = cs.length ? cs[0].o : 0;
-      const d = t.companyValue - base;
+      const d = t.worth - base;
       const mvp = (t.contributions || []).slice().sort((a, b) => b.total - a.total)[0];
       return (
         '<div class="bc-results-row' + (idx === 0 ? ' first' : '') + '"><div class="rank">' + (idx + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div>' +
         '<div>T' + t.techLevel + ' C' + t.capacityLevel + '</div><div>' + t.inventory + '</div><div style="font-size:16px; color:var(--ink-2)">' + (mvp && mvp.total > 0 ? escapeHtml(mvp.memberName) : '—') + '</div>' +
-        '<div class="' + dirClass(d) + '">' + money(t.companyValue) + ' <small>' + pctText(d, base) + '</small></div></div>'
+        '<div class="' + dirClass(d) + '">' + money(t.worth) + ' <small>' + pctText(d, base) + '</small></div></div>'
       );
     });
-    showOverlay(payload.winner ? 'Winner' : 'Final', payload.winner ? payload.winner.teamName + ' wins' : 'Game over', ['', 'Company', 'Levels', 'Chips left', 'MVP', 'Company value'], rows, 'Final candles stay on screen after this.', 20000);
+    showOverlay(payload.winner ? 'Winner' : 'Final', payload.winner ? payload.winner.teamName + ' wins' : 'Game over', ['', 'Company', 'Levels', 'Chips left', 'MVP', 'Team worth'], rows, 'Final candles stay on screen after this.', 20000);
     render();
   });
 

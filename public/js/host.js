@@ -1,6 +1,6 @@
 (function () {
   const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
-  const CONTRIB_COLORS = { pricing: '#c8a45c', investment: '#9a8fd6', execution: '#4e9f80', communication: '#5fa8b3' };
+  const CONTRIB_COLORS = { ideas: '#c8a45c', decisions: '#4e9f80', investing: '#9a8fd6', communication: '#5fa8b3' };
   const HOST_SESSION_KEY = 'chipwar_host_room';
 
   const socket = io();
@@ -24,10 +24,20 @@
   }
   const CATEGORY_ICON = { CAPACITY: 'layers', COST: 'dollar', DEMAND: 'package', PRIORITY: 'target', MARKET: 'trending' };
   const CATEGORY_LABEL = { CAPACITY: 'Production', COST: 'Costs', DEMAND: 'Demand', PRIORITY: "Apple's priorities", MARKET: 'Market' };
-  const ACTION_ICON = { lock: 'lock', tech_up: 'cpu', tech_down: 'cpu', capacity_up: 'layers', capacity_down: 'layers' };
+  const ACTION_ICON = { lock: 'lock', tech_up: 'cpu', capacity_up: 'layers', stake: 'dollar', interest: 'alertTriangle', sealed: 'lock', investing: 'dollar' };
   function money(n) {
-    n = Math.round(n || 0);
-    return n < 0 ? '-$' + Math.abs(n).toLocaleString() : '$' + n.toLocaleString();
+    n = Math.round(Number(n) || 0);
+    return n < 0 ? '-$' + Math.abs(n).toLocaleString('en-US') : '$' + n.toLocaleString('en-US');
+  }
+  function money2(n) {
+    const v = Number(n) || 0;
+    return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 });
+  }
+  function kmoney(n) {
+    const v = Number(n) || 0, a = Math.abs(v), sign = v < 0 ? '-' : '';
+    if (a >= 1e6) return sign + '$' + (a / 1e6).toFixed(1) + 'M';
+    if (a >= 1e4) return sign + '$' + (a / 1e3).toFixed(1) + 'k';
+    return sign + '$' + Math.round(a).toLocaleString('en-US');
   }
   function colorFor(key) {
     let h = 0;
@@ -88,27 +98,14 @@
 
   function renderAiStatus(aiEnabled) {
     $('ai-shock-status').textContent = aiEnabled
-      ? 'Market shocks are written live by an AI model each round.'
-      : 'Market shocks come from the built-in library of 16 events (no ANTHROPIC_API_KEY on the server).';
+      ? 'Market news is written live by an AI model each round.'
+      : 'Market news comes from the built-in library of 16 events (no ANTHROPIC_API_KEY on the server).';
   }
 
   // ---------- shock ----------
   function showShockLoading() {
     $('shock-loading').style.display = 'flex';
     $('shock-banner').classList.remove('active');
-  }
-  function summarizeEffects(effects) {
-    if (!effects) return '';
-    const parts = [];
-    if (effects.capacityProductionMultiplier !== 1) parts.push('Capacity output ×' + effects.capacityProductionMultiplier);
-    if (effects.techUpgradeCostMultiplier !== 1) parts.push('Tech cost ×' + effects.techUpgradeCostMultiplier);
-    if (effects.capacityUpgradeCostMultiplier !== 1) parts.push('Capacity cost ×' + effects.capacityUpgradeCostMultiplier);
-    if (effects.demandMultiplier !== 1) parts.push('Demand ×' + effects.demandMultiplier);
-    const b = effects.weightBias || {};
-    if (b.price !== 1) parts.push('Price weight ×' + b.price);
-    if (b.tech !== 1) parts.push('Tech weight ×' + b.tech);
-    if (b.capacity !== 1) parts.push('Capacity weight ×' + b.capacity);
-    return parts.length ? parts.join(', ') : 'No change';
   }
   function renderShock(shock) {
     $('shock-loading').style.display = 'none';
@@ -119,7 +116,7 @@
     $('shock-tag').innerHTML = Icons[CATEGORY_ICON[tag] || 'trending'] + (CATEGORY_LABEL[tag] || tag);
     $('shock-title').textContent = shock.title;
     $('shock-desc').textContent = shock.description;
-    $('shock-effects').textContent = summarizeEffects(shock.effects);
+    $('shock-effects').textContent = shock.impact || 'No change to the numbers';
   }
 
   // ---------- setup ----------
@@ -152,90 +149,22 @@
 
   function applyConfigToInputs(config) {
     if (!config) return;
-    const set = (id, v) => {
-      if (document.activeElement !== $(id)) $(id).value = v;
-    };
-    set('cfg-wp', +config.weights.price.toFixed(2));
-    set('cfg-wt', +config.weights.tech.toFixed(2));
-    set('cfg-wc', +config.weights.capacity.toFixed(2));
-    set('cfg-demand', config.demandPerTeam);
-    set('cfg-timer', config.roundTimerSeconds);
-    set('cfg-maxteams', config.maxTeams);
-    set('cfg-capital', config.startingCapital);
-    set('cfg-inflation', config.inflationRatePerRound);
-    set('cfg-volatility', config.marketVolatility);
-    set('cfg-applemax', config.appleMaxPrice);
-    set('live-cfg-applemax', config.appleMaxPrice);
+    if (document.activeElement !== $('cfg-maxteams')) $('cfg-maxteams').value = config.maxTeams;
+    $('cfg-lockbonus').checked = config.lockBonus !== false;
+    $('cfg-draft').checked = config.strategyDraft !== false;
     $('team-max').textContent = config.maxTeams;
-    set('live-cfg-demand', config.demandPerTeam);
-    set('live-cfg-timer', config.roundTimerSeconds);
-    set('live-cfg-volatility', config.marketVolatility);
-    set('cfg-sealed', config.sealedSeconds != null ? config.sealedSeconds : 20);
-    set('live-cfg-sealed', config.sealedSeconds != null ? config.sealedSeconds : 20);
-    if ($('cfg-lockbonus')) $('cfg-lockbonus').checked = config.lockBonus !== false;
-    if ($('cfg-draft')) $('cfg-draft').checked = config.strategyDraft !== false;
-    if ($('live-cfg-lockbonus')) $('live-cfg-lockbonus').checked = config.lockBonus !== false;
-    updateWeightHint();
-    updateTotalDemandHints();
   }
-  function updateTotalDemandHints() {
-    const perTeam = Number($('cfg-demand').value) || 0;
-    $('total-demand-hint').textContent = 'Total demand: ' + (perTeam * currentTeamCount).toLocaleString() + ' chips (' + perTeam + ' × ' + currentTeamCount + ' team' + (currentTeamCount === 1 ? '' : 's') + ')';
-    const live = Number($('live-cfg-demand').value) || perTeam;
-    $('live-total-demand-hint').textContent = 'Total demand: ' + (live * currentTeamCount).toLocaleString() + ' chips';
-  }
-  $('cfg-demand').addEventListener('input', updateTotalDemandHints);
-  $('live-cfg-demand').addEventListener('input', updateTotalDemandHints);
-  function updateWeightHint() {
-    const p = Number($('cfg-wp').value) || 0, t = Number($('cfg-wt').value) || 0, c = Number($('cfg-wc').value) || 0;
-    const sum = p + t + c || 1;
-    const pct = (x) => Math.round((x / sum) * 100);
-    $('weight-bar').innerHTML = '<span style="width:' + pct(p) + '%; background:var(--gold)"></span><span style="width:' + pct(t) + '%; background:var(--violet)"></span><span style="width:' + pct(c) + '%; background:var(--teal)"></span>';
-    $('weight-sum-hint').textContent = 'Price ' + pct(p) + '%, Tech ' + pct(t) + '%, Capacity ' + pct(c) + '%';
-  }
-  ['cfg-wp', 'cfg-wt', 'cfg-wc'].forEach((id) => $(id).addEventListener('input', updateWeightHint));
-  $('btn-toggle-advanced').addEventListener('click', () => {
-    const panel = $('advanced-settings');
-    const open = panel.style.display === 'none';
-    panel.style.display = open ? 'block' : 'none';
-    $('btn-toggle-advanced').classList.toggle('open', open);
-  });
+  $('cfg-maxteams').addEventListener('input', (e) => (e.target.value = e.target.value.replace(/[^\d]/g, '').slice(0, 1)));
   function flash(id, text) {
     $(id).textContent = text;
     setTimeout(() => ($(id).textContent = ''), 2200);
   }
   $('btn-save-config').addEventListener('click', () => {
-    socket.emit('HOST_UPDATE_CONFIG', {
-      roomCode: myRoomCode,
-      config: {
-        weights: { price: Number($('cfg-wp').value) || 0, tech: Number($('cfg-wt').value) || 0, capacity: Number($('cfg-wc').value) || 0 },
-        demandPerTeam: Number($('cfg-demand').value) || 70,
-        roundTimerSeconds: Number($('cfg-timer').value) || 180,
-        maxTeams: Number($('cfg-maxteams').value) || 8,
-        startingCapital: Number($('cfg-capital').value) || 5000,
-        inflationRatePerRound: Number($('cfg-inflation').value) || 0,
-        marketVolatility: Number($('cfg-volatility').value) || 1,
-        appleMaxPrice: Number($('cfg-applemax').value) || 90,
-        sealedSeconds: Math.max(0, Number($('cfg-sealed').value) || 0),
-        lockBonus: $('cfg-lockbonus').checked,
-        strategyDraft: $('cfg-draft').checked
-      }
-    });
-    flash('config-saved-hint', 'Saved');
-  });
-  $('btn-live-apply').addEventListener('click', () => {
-    socket.emit('HOST_UPDATE_CONFIG', {
-      roomCode: myRoomCode,
-      config: {
-        demandPerTeam: Number($('live-cfg-demand').value) || 70,
-        roundTimerSeconds: Number($('live-cfg-timer').value) || 180,
-        marketVolatility: Number($('live-cfg-volatility').value) || 1,
-        appleMaxPrice: Number($('live-cfg-applemax').value) || 90,
-        sealedSeconds: Math.max(0, Number($('live-cfg-sealed').value) || 0),
-        lockBonus: $('live-cfg-lockbonus').checked
-      }
-    });
-    flash('live-config-saved-hint', 'Applied. Timer changes start next round.');
+    const n = Number($('cfg-maxteams').value);
+    const maxTeams = Number.isFinite(n) && n > 0 ? Math.max(3, Math.min(8, Math.round(n))) : 8;
+    $('cfg-maxteams').value = maxTeams;
+    socket.emit('HOST_UPDATE_CONFIG', { roomCode: myRoomCode, config: { maxTeams, lockBonus: $('cfg-lockbonus').checked, strategyDraft: $('cfg-draft').checked } });
+    flash('config-saved-hint', n !== maxTeams ? 'Saved (max teams is 3 to 8)' : 'Saved');
   });
 
   function confirmDestroyRoom() {
@@ -276,7 +205,10 @@
     $('team-count').textContent = payload.teams.length;
     $('team-max').textContent = payload.config.maxTeams;
     currentTeamCount = payload.teams.length;
-    updateTotalDemandHints();
+    const solo = payload.teams.filter((t) => !t.isBot && t.memberCount < 2).map((t) => t.teamName);
+    $('investing-hint').innerHTML = payload.investingWouldBeOn
+      ? '<b>Investing between companies: on.</b> Every human company has two or more players.'
+      : '<b>Investing between companies: off</b>' + (solo.length ? ' (single-player: ' + escapeHtml(solo.join(', ')) + ')' : '') + '. It turns on when every human company has two or more players at the start.';
     const list = $('team-list');
     if (!payload.teams.length) {
       list.innerHTML = '<div class="empty-state">No teams yet. Put the room code on screen and players will appear here as they join.</div>';
@@ -285,7 +217,7 @@
         .map(
           (t) =>
             '<div class="host-team-row"><span class="dot" style="background:' + colorFor(t.teamId) + '"></span><div style="min-width:0;"><div class="nm">' + escapeHtml(t.teamName) + '</div>' +
-            '<div class="who">' + (t.isBot ? 'Computer player' : t.members.map((m) => escapeHtml(m.memberName) + (m.connected ? '' : ' (offline)')).join(', ') || 'No one connected') + '</div></div>' +
+            '<div class="who">' + (t.isBot ? 'Computer player' : t.members.map((m) => escapeHtml(m.memberName) + (m.position === 'captain' ? ' (captain)' : m.position === 'investor' ? ' (investor)' : '') + (m.connected ? '' : ' (offline)')).join(', ') || 'No one connected') + '</div></div>' +
             '<div class="right">' + (t.isBot ? '<span class="badge badge-bot">' + Icons.bot + 'Bot</span>' : '<span class="pill">' + t.memberCount + '/' + t.maxMembers + '</span>') +
             '<button class="btn btn-ghost btn-sm" data-kick="' + t.teamId + '" data-name="' + escapeHtml(t.teamName) + '" type="button">Remove</button></div></div>'
         )
@@ -303,14 +235,11 @@
     for (let i = 1; i <= 6; i++) html += '<span class="' + (i < round || (i === round && phase !== 'round_active') ? 'done' : i === round ? 'now' : '') + '"></span>';
     $('round-track').innerHTML = html;
   }
-  function teamValue(t) {
-    return t.companyValue != null ? t.companyValue : t.capital + t.inventory * 10 + (t.upgradeBook || 0) * 0.5;
-  }
   function renderLiveTable(payload) {
     $('live-round').textContent = payload.round;
     renderRoundTrack(payload.round, payload.phase);
-    $('live-mp').textContent = payload.marketPrice ? payload.marketPrice.toFixed(0) : '—';
-    if (payload.totalDemand != null) $('live-demand').textContent = payload.totalDemand.toLocaleString();
+    $('live-mp').textContent = payload.marketPrice ? Math.round(payload.marketPrice) : '—';
+    if (payload.totalDemand != null) $('live-demand').textContent = Number(payload.totalDemand).toLocaleString('en-US');
     currentTeamCount = payload.teams.length;
     if (payload.phase === 'round_active') renderShock(payload.shock);
     const sp = $('host-sealed-pill');
@@ -322,25 +251,38 @@
       const justLocked = lastLockByTeam[t.teamId] === false && t.locked === true;
       lastLockByTeam[t.teamId] = t.locked;
       if (justLocked) tr.classList.add('lock-flash');
+      const online = (t.members || []).filter((m) => m.connected).length;
+      const positions = !t.isBot && t.members && t.members.length > 1 ? '<div class="host-roles"><span>Captain: ' + escapeHtml(t.captainName || '—') + '</span>' + (payload.investingEnabled && t.investorName ? '<span>Investor: ' + escapeHtml(t.investorName) + '</span>' : '') + '</div>' : '';
+      const props = t.proposals && t.proposals.list && t.proposals.list.length ? ' <span class="muted" style="font-size:11.5px;">' + t.proposals.list.length + ' proposal' + (t.proposals.list.length > 1 ? 's' : '') + '</span>' : '';
+      const stakes = (t.stakes || []).map((x) => escapeHtml(x.teamName) + ' ' + x.pct + '%').join(', ');
       tr.innerHTML =
         '<td><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(t.teamName) + '</b>' +
-        (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + t.members.filter((m) => m.connected).length + '/' + t.memberCount + ' online</span>') +
-        (!t.isBot && t.roles && t.roles.length > 1
-          ? '<div class="host-roles">' + t.roles.map((r) => '<span class="' + (r.holderName ? '' : 'open') + '">' + escapeHtml(r.name.replace(' Lead', '')) + ': ' + escapeHtml(r.holderName || 'open') + '</span>').join('') + '</div>'
-          : '') + '</td>' +
+        (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + online + '/' + t.memberCount + ' online</span>') + positions + '</td>' +
         '<td>' + (payload.phase === 'round_active' && payload.stage && payload.stage !== 'pricing'
-          ? '<span class="ready-tag' + (t.ready ? ' on' : '') + '">' + (t.ready ? 'Ready' : 'Deciding') + '</span>'
-          : (t.lockBonus ? '<span class="lock-bonus">+' + t.lockBonus + '</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span>') + '</td>' +
-        '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? '$' + t.unitCost : '—') + '</td>' +
+          ? '<span class="ready-tag' + (t.ready ? ' on' : '') + '">' + (t.ready ? 'Ready' : 'Deciding') + '</span>' + props
+          : (t.lockBonus ? '<span class="lock-bonus">' + t.lockBonus + '%</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span>' + props) + '</td>' +
+        '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? money2(t.unitCost) : '—') + '</td>' +
         '<td>' + (t.producedThisRound || 0) + (t.extraProduction ? ' + ' + t.extraProduction : '') + '</td>' +
         '<td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
-        '<td class="' + (t.capital < 0 ? 'chg-up' : '') + '">' + (t.capital != null ? money(t.capital) : '—') + '</td>' +
-        '<td>' + money(teamValue(t)) + '</td>' +
+        '<td class="' + (t.capital < 0 ? 'profit-neg' : '') + '">' + (t.capital != null ? money(t.capital) : '—') + '</td>' +
+        '<td title="Company ' + money(t.companyValue) + (t.outsidePct ? ', ' + t.outsidePct + '% owned by investors' : '') + '">' + money(t.worth) + '</td>' +
+        '<td style="font-size:12px;">' + (stakes || '—') + (t.outsidePct ? '<div class="muted">' + t.outsidePct + '% held by others</div>' : '') + '</td>' +
         '<td><button class="btn btn-ghost btn-sm" data-kick-live="' + t.teamId + '" data-name="' + escapeHtml(t.teamName) + '" type="button">Remove</button></td>';
       body.appendChild(tr);
     });
     body.querySelectorAll('[data-kick-live]').forEach((b) => b.addEventListener('click', () => kickHandler(b.dataset.kickLive, b.dataset.name)));
     renderHostContrib(payload.teams, $('host-contrib'));
+    renderHostStakes(payload);
+  }
+  function renderHostStakes(payload) {
+    const pill = $('host-investing-pill');
+    pill.textContent = payload.investingEnabled ? 'On' : 'Off';
+    const el = $('host-stakes');
+    if (!payload.investingEnabled) return (el.innerHTML = '<div class="empty-state">Off this match: a company had a single player at the start.</div>');
+    const rows = payload.teams
+      .filter((t) => (t.holders || []).length)
+      .map((t) => '<div class="kv"><span class="k"><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:6px;"></span>' + escapeHtml(t.teamName) + '</span><span class="v" style="font-size:12.5px;">' + t.holders.map((h) => escapeHtml(h.teamName) + ' ' + h.pct + '%').join(', ') + '</span></div>');
+    el.innerHTML = rows.length ? '<div class="hint-text" style="margin:0 0 6px;">Who owns a slice of whom</div>' + rows.join('') : '<div class="empty-state">No stakes yet. Investors can buy from round 2, in the Briefing and Invest phases.</div>';
   }
 
   function contribCard(teamName, teamId, members) {
@@ -352,14 +294,11 @@
         .map((m, i) => {
           const pct = (x) => (total > 0 ? (x / total) * 100 : 0).toFixed(1) + '%';
           const s = m.stats || {};
-          const ups = (s.techBuys || 0) + (s.capBuys || 0);
           const bits = [];
-          if (s.finalPrice) bits.push('price ×' + s.finalPrice);
-          if (s.finalProduction) bits.push('production ×' + s.finalProduction);
-          if (ups) bits.push(ups + ' upgrade' + (ups > 1 ? 's' : ''));
-          if (s.lockIns) bits.push('lock ×' + s.lockIns);
-          const edits = (s.priceEdits || 0) + (s.qtyEdits || 0);
-          if (edits) bits.push(edits + ' edit' + (edits > 1 ? 's' : ''));
+          if (s.adopted) bits.push('ideas used ×' + s.adopted);
+          if (s.proposals) bits.push(s.proposals + ' proposal' + (s.proposals > 1 ? 's' : ''));
+          if (s.confirms) bits.push('confirmed ×' + s.confirms);
+          if (s.stakes) bits.push('invested ' + money(s.stakeSpent));
           const msgs = (s.teamMsgs || 0) + (s.globalMsgs || 0);
           if (msgs) bits.push(msgs + ' msg');
           return (
@@ -367,7 +306,7 @@
             (i === 0 && total > 0 && sorted.length > 1 ? '<span class="mvp-tag">' + Icons.award + 'MVP</span>' : '') +
             (m.connected === false ? '<span class="badge badge-offline">Offline</span>' : '') +
             '<span class="share" style="font-size:15px;">' + (m.share || 0) + '%</span></div>' +
-            '<div class="contrib-bar">' + ['pricing', 'investment', 'execution', 'communication'].map((k) => '<span style="width:' + pct(m[k] || 0) + '; background:' + CONTRIB_COLORS[k] + '"></span>').join('') + '</div>' +
+            '<div class="contrib-bar">' + ['ideas', 'decisions', 'investing', 'communication'].map((k) => '<span style="width:' + pct(m[k] || 0) + '; background:' + CONTRIB_COLORS[k] + '"></span>').join('') + '</div>' +
             '<div class="hint-text" style="margin-top:4px;">' + (bits.length ? bits.join(', ') : 'No decisions yet') + '</div></div>'
           );
         })
@@ -387,8 +326,8 @@
     const el = $('live-timer');
     el.textContent = m + ':' + String(s).padStart(2, '0');
     el.classList.remove('warn', 'danger');
-    if (timeLeft <= 20) el.classList.add('danger');
-    else if (timeLeft <= 60) el.classList.add('warn');
+    if (timeLeft <= 10) el.classList.add('danger');
+    else if (timeLeft <= 20) el.classList.add('warn');
   }
 
   function renderRoundResults(payload) {
@@ -403,10 +342,9 @@
       if (i === 0) tr.classList.add('winner');
       tr.innerHTML =
         '<td><span class="dot" style="background:' + colorFor(r.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(r.teamName) + '</b></td>' +
-        '<td>$' + r.price + '</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
-        '<td>' + (r.productionCost != null ? money(r.productionCost) : '—') + '</td>' +
-        '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + (r.profit != null ? money(r.profit) : '—') + '</td>' +
-        '<td>' + r.unsoldInventory + '</td><td>' + (r.companyValue != null ? money(r.companyValue) : '—') + '</td>';
+        '<td>$' + r.price + '</td><td>' + money2(r.dealPrice) + '</td><td>' + r.share + '%</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
+        '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + money(r.profit) + '</td>' +
+        '<td>' + r.unsoldInventory + '</td><td>' + money(r.worth) + (r.worthChange != null ? ' <span class="' + (r.worthChange >= 0 ? 'chg-up' : 'chg-down') + '" style="font-size:11.5px;">' + (r.worthChange >= 0 ? '+' : '') + kmoney(r.worthChange) + '</span>' : '') + '</td>';
       body.appendChild(tr);
     });
   }
@@ -423,9 +361,10 @@
       row.innerHTML =
         '<div class="rank">' + (idx === 0 ? Icons.star : '') + (idx + 1) + '</div>' +
         '<div class="name"><b>' + escapeHtml(t.teamName) + '</b>' + (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : '') +
-        '<div class="breakdown">Cash ' + money(t.capital) + ' + ' + t.inventory + ' chips + upgrades ' + money((t.upgradeBook || 0) * 0.5) + ' (Tech ' + t.techLevel + ', Capacity ' + t.capacityLevel + ')' +
-        (t.totals ? ' · revenue ' + money(t.totals.revenue) + ', production ' + money(t.totals.productionCost) + ', upgrades ' + money(t.totals.upgradeSpend) : '') + '</div></div>' +
-        '<div class="value">' + money(t.companyValue) + '</div>';
+        '<div class="breakdown">Company ' + money(t.ownValue) + ' (cash ' + money(t.capital) + ', ' + t.inventory + ' chips, Tech ' + t.techLevel + ' · Capacity ' + t.capacityLevel + ')' +
+        (t.stakesValue ? ' + stakes ' + money(t.stakesValue) : '') + (t.outsidePct ? ' − ' + t.outsidePct + '% owned by investors' : '') +
+        (t.totals ? ' · revenue ' + money(t.totals.revenue) + ', production ' + money(t.totals.productionCost) + ', upgrades ' + money(t.totals.upgradeSpend) + (t.totals.interest ? ', interest ' + money(t.totals.interest) : '') : '') + '</div></div>' +
+        '<div class="value">' + money(t.worth) + '</div>';
       el.appendChild(row);
     });
     const humans = payload.leaderboard.filter((t) => !t.isBot && t.contributions && t.contributions.length);
@@ -460,17 +399,16 @@
       const r = h.results.find((x) => x.teamId === id);
       return r ? f(r) : null;
     });
-    const start = Number($('cfg-capital') && $('cfg-capital').value) || null;
     Candles.board(
       $('chart-value'),
       teamIds.map((id) => {
         const srv = lastCandles && lastCandles[id];
         const candles = srv && srv.length
           ? srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold }))
-          : Candles.fromSeries(pick(id, (r) => r.companyValue), { offset: 1, first: start });
+          : Candles.fromSeries(pick(id, (r) => r.worth), { offset: 1 });
         return { id, name: teamMeta[id], color: colorFor(id), candles };
       }),
-      { slots: rounds + 1, labels: ['IPO'].concat(history.map((h) => 'R' + h.round)), height: 130, minSpan: 500 }
+      { slots: rounds + 1, labels: ['Start'].concat(history.map((h) => 'R' + h.round)), height: 130, minSpan: 500, fmt: kmoney }
     );
     Candles.board(
       $('chart-price'),
@@ -494,19 +432,19 @@
   }
   $('btn-download-csv').addEventListener('click', () => {
     if (!lastHistory.length) return;
-    const rows = [['round', 'marketPrice', 'appleDemandPerTeam', 'shockTitle', 'teamName', 'price', 'unitCost', 'unitsMade', 'productionCost', 'quantityOffered', 'quantitySold', 'revenue', 'profit', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
-    lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.demandPerTeam, h.shock ? h.shock.title : '', r.teamName, r.price, r.unitCost, r.unitsMade, r.productionCost, r.quantityOffered, r.quantitySold, r.revenue, r.profit, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore])));
+    const rows = [['round', 'marketPrice', 'appleOrder', 'news', 'company', 'price', 'dealPrice', 'shareOfOrder', 'offered', 'sold', 'revenue', 'unitsMade', 'unitCost', 'productionCost', 'profit', 'interest', 'unsold', 'cash', 'tech', 'capacity', 'companyValue', 'worth', 'ownedByInvestorsPct']];
+    lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.totalDemand, h.shock ? h.shock.title : '', r.teamName, r.price, r.dealPrice, r.share, r.quantityOffered, r.quantitySold, r.revenue, r.unitsMade, r.unitCost, r.productionCost, r.profit, r.interest, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.worth, r.outsidePct])));
     downloadCSV(rows, 'msx-match-' + (myRoomCode || 'data') + '.csv');
   });
   // Contribution report - one row per person, ready for grading or the
   // club's point ledger.
   $('btn-download-contrib').addEventListener('click', () => {
     if (!lastFinal) return;
-    const rows = [['team', 'finalRank', 'teamCompanyValue', 'member', 'sharePct', 'totalPts', 'pricingPts', 'investmentPts', 'lockInPts', 'talkPts', 'finalPriceSet', 'finalQtySet', 'finalProductionSet', 'techBought', 'capacityBought', 'investSpent', 'lockIns', 'priceEdits', 'qtyEdits', 'undos', 'teamMsgs', 'allTeamsMsgs']];
+    const rows = [['team', 'finalRank', 'teamWorth', 'member', 'sharePct', 'totalPts', 'ideasPts', 'decisionsPts', 'investingPts', 'talkPts', 'proposals', 'ideasUsed', 'confirms', 'stakeRounds', 'stakeSpent', 'teamMsgs', 'allTeamsMsgs']];
     lastFinal.leaderboard.forEach((t, idx) => {
       (t.contributions || []).forEach((m) => {
         const s = m.stats || {};
-        rows.push([t.teamName, idx + 1, t.companyValue, m.memberName, m.share, m.total, m.pricing, m.investment, m.execution, m.communication, s.finalPrice, s.finalQty, s.finalProduction || 0, s.techBuys, s.capBuys, s.investSpent, s.lockIns, s.priceEdits, s.qtyEdits, s.undos, s.teamMsgs, s.globalMsgs]);
+        rows.push([t.teamName, idx + 1, t.worth, m.memberName, m.share, m.total, m.ideas, m.decisions, m.investing, m.communication, s.proposals, s.adopted, s.confirms, s.stakes, s.stakeSpent, s.teamMsgs, s.globalMsgs]);
       });
     });
     downloadCSV(rows, 'msx-contribution-' + (myRoomCode || 'data') + '.csv');
@@ -547,18 +485,17 @@
   $('btn-pause').addEventListener('click', () => socket.emit('HOST_PAUSE_TIMER', { roomCode: myRoomCode }));
   $('btn-resume').addEventListener('click', () => socket.emit('HOST_RESUME_TIMER', { roomCode: myRoomCode }));
   const SKIP_TEXT = {
-    draft: ['Close the draft now?', 'Companies without a pick get a random strategy.', 'Close draft'],
+    draft: ['Close the draft now?', 'A company without a locked card gets its captain\u2019s pick, else its most-proposed card, else a random one.', 'Close draft'],
     briefing: ['Skip to Invest?', 'Every company moves to the Invest phase now.', 'Skip phase'],
-    invest: ['Close the Invest phase?', 'Upgrades bought so far stand, and are revealed now.', 'Skip phase'],
-    produce: ['Close the Produce phase?', 'Production plans entered so far stand, and are revealed now.', 'Skip phase'],
-    pricing: ['End the round now?', 'Teams that haven\'t locked in are submitted with whatever is in their boxes.', 'End round']
+    invest: ['Close the Invest phase?', 'Each company gets its captain\u2019s pick, or else its most-proposed option. Revealed now. The stake market closes too.', 'Skip phase'],
+    produce: ['Close the Produce phase?', 'Each company gets its captain\u2019s pick, or else its most-proposed option. Revealed now.', 'Skip phase'],
+    pricing: ['End the round now?', 'Companies that haven\'t locked in are submitted with the captain\u2019s pick, or else the most-proposed price.', 'End round']
   };
   $('btn-skip').addEventListener('click', () => {
     const k = lastState && lastState.phase === 'draft' ? 'draft' : (lastState && lastState.stage) || 'pricing';
     const t = SKIP_TEXT[k] || SKIP_TEXT.pricing;
     showConfirm(t[0], t[1], t[2], () => socket.emit('HOST_FORCE_SKIP', { roomCode: myRoomCode }));
   });
-  $('btn-extend').addEventListener('click', () => socket.emit('HOST_EXTEND_TIMER', { roomCode: myRoomCode, seconds: 15 }));
 
   // ---------- phases + draft ----------
   const STAGE_ORDER = ['briefing', 'invest', 'produce', 'pricing'];
@@ -590,7 +527,7 @@
           '<div class="hd-card' + (t.draftLocked ? ' locked' : '') + '">' +
           (s ? Art.card(t.strategy) : '<span class="hd-blank"></span>') +
           '<div class="hd-name"><span class="dot" style="background:' + colorFor(t.teamId) + '"></span>' + escapeHtml(t.teamName) + '</div>' +
-          '<div class="hd-pick">' + (s ? escapeHtml(s.name) : 'No pick yet') + ' · ' + (t.draftLocked ? 'locked' : 'choosing') + '</div>' +
+          '<div class="hd-pick">' + (s ? escapeHtml(s.name) : 'No pick yet') + ' · ' + (t.draftLocked ? 'locked' : 'choosing') + (t.draft && t.draft.list && t.draft.list.length ? ' · ' + t.draft.list.length + ' proposal' + (t.draft.list.length > 1 ? 's' : '') : '') + '</div>' +
           '</div>'
         );
       })
@@ -637,7 +574,7 @@
     }
   });
   socket.on('STAGE_START', (p) => {
-    stageLen = p.timeLeft;
+    stageLen = p.seconds || p.timeLeft;
     updateHostStageBar(p.timeLeft);
   });
   socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
@@ -655,7 +592,7 @@
   });
   socket.on('CHAT_MESSAGE', routeChatMessage);
   socket.on('CHAT_SYNC', (payload) => {
-    $('chat-log').innerHTML = '<div class="chat-empty">Lock-ins, upgrades and leader messages appear here.</div>';
+    $('chat-log').innerHTML = '<div class="chat-empty">Lock-ins, upgrades, investments and messages appear here.</div>';
     (payload.global || []).forEach(routeChatMessage);
   });
 
@@ -684,11 +621,10 @@
     if (!lastState) return null;
     return Object.assign({}, lastState, { timeLeft: lastTimeLeft });
   }
-  const analyst = Analyst.mount({ mode: 'host', getState: analystState, socket, roomCode: () => myRoomCode });
+  const analyst = Analyst.mount({ mode: 'host', getState: analystState });
 
   injectIcons();
   updateSoundToggleIcon();
-  updateWeightHint();
   if (wafer) wafer.start();
   tryAutoRejoin();
 })();

@@ -7,6 +7,27 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v14 — fixed clocks, captain + proposals, investing between companies, smarter bots
+
+**Timing.** Phases have fixed clocks: Briefing 30s, Invest 40s, Produce 35s, Pricing 50s (the last 15s sealed), strategy draft 40s. A phase ends early only when every company has confirmed it; nobody's clock is cut short any more. The host no longer sets timings or the economy: only room size, the strategy draft and the early lock-in bonus, before the match. `MSX_TIME_SCALE` (tests only) speeds a whole match up.
+
+**Teams.** Roles are gone. The creator is the **captain** and confirms every decision (strategy card, upgrades, production, price). The second player is the **investor** (the captain can hand that job on in the lobby). Everyone else proposes: tapping an option sends it to the team chat with a **Use** button for the captain; proposals also show as initials on the options. Timeout: captain's pick, else the most-proposed option, else the safe default. If the captain is offline, the next player online stands in. Team chat now stays on screen in the lobby, the draft and every phase (a bottom sheet on phones), with one-tap quick messages; the All teams channel is open to everyone (one message per 2s).
+
+**Investing (the comeback mechanic).** From round 2, in Briefing and Invest, the investor can buy new shares in any company worth more than theirs. The cash goes into that company. Price = (value + 2 × last profit) × 1.2; $100–$2,000 a round, cash only; one holder ≤ 25%, outsiders ≤ 49%. Team worth = own company + stakes − the slice others own; summed over all teams it always equals the total company value. Investing is on only if every human company has 2+ players at the start (bots invest too when it's on).
+
+**Economy (engine.js, shared with the browser).**
+- Apple's order: ~70 chips per company. It looks at the best deals on the table (average deal price of the cheapest D chips) and orders more when they're cheap (40%–160%). A price cut anywhere can never shrink the order.
+- The split: deal = price ÷ (1 + 0.10 × Tech) × (1 − early-lock %); slice ∝ (50 ÷ deal)³; a company that runs out passes the rest of its slice on. No more winner-take-all.
+- Tech = price premium only (Apple values the chip 10% more per level; each chip costs $2 more). This is why upgrades cost more per chip and pay back through a better price (the old double benefit is gone).
+- Unsold chips count at half their making cost; debt costs 5% a round; upgrades can borrow down to −$3,000.
+- Strategy cards: Cash Reserve +$1,100, Innovator Tech 1, Mass Producer Capacity 1 + $100 (balanced by simulation).
+
+**Bots (bots.js).** Profit-maximising and shared with the simulator: Cournot-style production planning against what rivals will bring, pricing that runs the real market for every price and anticipates how unlocked rivals will answer the price they post, upgrades only when the payback beats the cost, stakes only with spare cash and a clear expected return.
+
+**Screens.** The round's news fills the screen, then glides into its strip (reduced motion: a fade). Inputs are text fields that keep only digits; out-of-range numbers are clamped with a message instead of silently failing; long names and big numbers never break the layout. The order board shows each company's live slice of Apple's order and team worth. Results show Apple's order as one bar split between companies, and each company's deal price.
+
+**Tests.** `npm test` runs `tools/engine-tests.js` (~27,000 invariant checks: accounting, caps, monotonicity, value conservation) and `tools/match-test.js` (whole matches over sockets: captain-only confirm, proposals, timeouts, investing rules, junk and huge inputs). `node tools/sim.js all` runs the balance simulations.
+
 ## v13 — MSX name, one decision per screen, team votes
 
 **Name.** The game is now **MSX — Model Semiconductor Exchange** (named like MUN). Brand, page titles, landing, host, projector, official site, CSV file names and the AI shock prompt were renamed. `render.yaml` keeps its service name so the existing Render service is untouched.
@@ -56,7 +77,7 @@ Server: `TEAM_VOTE`, `STAGE_CONFIRM`, `voteLeader()`, `parseVote()`, `autoApplyV
 - Innovator: starts at Tech 1.
 - Mass Producer: starts at Capacity 1.
 
-Balance was checked with `tools/draft-balance.js` (≈ 19–21 % win share per pick against a fair 20 %). Host toggle: `strategyDraft`.
+Balance was checked with a draft simulator (≈ 19–21 % win share per pick against a fair 20 %); v14 re-balanced the cards with `tools/sim.js draft`. Host toggle: `strategyDraft`.
 
 **Screens.**
 - Player: phase track, one phase card (what to do, who decides it, Ready button, which companies are ready), a phase banner animation when a phase opens, a flip-card reveal when hidden choices are shown, an animated settlement in Apple's buying order, and company-value standings.
@@ -137,7 +158,7 @@ Cost: a question is about 4–5k input tokens and a few hundred output tokens. A
 
 ## v3 — production cost system
 
-Before v3 chips were free (100 + 50 per Capacity level appeared every round), so prices had no floor. v3 adds a full cost side, balanced with a simulator (`tools/balance.js`; 5 strategy bots × hundreds of matches):
+Before v3 chips were free (100 + 50 per Capacity level appeared every round), so prices had no floor. v3 adds a full cost side, balanced with a simulator (then `tools/balance.js`, now `tools/sim.js`; strategy bots × hundreds of matches):
 
 | Rule | Value | Where |
 | --- | --- | --- |
@@ -520,8 +541,8 @@ via `<span class="icon-slot" data-icon="cpu"></span>` plus a one-time
 cards, chat rows, the leaderboard) just concatenates `Icons.xxx` directly
 into its template string. Kept entirely separate from `engine.js`'s data
 model — a shock's `categoryTag` still drives its icon by lookup on the
-client, so the "no emoji, ever" guarantee `_engine.test.js` checks for
-stays true at the data layer, not just visually.
+client, so the "no emoji, ever" rule stays true at the data layer, not just
+visually.
 
 ## Two negotiation channels + team leader
 

@@ -33,34 +33,36 @@
   // Each step belongs to one phase of the round (`stage`); the guide only
   // shows the steps of the phase that is open right now.
   const ROUND_STEPS = [
-    { id: 'news', stage: 'briefing', target: '#shock-banner', full: { en: ["Market news", "Each round opens with one market event. It changes a rule for this round only, such as production cost or how Apple weighs Tech."] }, short: { en: ["Market news", "Read this round's event."] } },
-    { id: 'board', stage: 'briefing', target: '#panel-board', full: { en: ["Order board", "Every company's price, quantity and levels. Apple buys from the highest Competitive Score down."] }, short: null },
-    { id: 'ready-b', stage: 'briefing', target: '#dc-confirm', ready: true, full: { en: ["Ready", "Press Ready when your team has read the news. The phase moves on once every company is ready, or when time runs out."] }, short: { en: ["Ready", "Press Ready to move on."] } },
-    { id: 'vote-i', stage: 'invest', target: '#dc-options', full: { en: ["Vote for an upgrade", "Tap an option. Everyone on your team votes; the option with the most votes leads, and a tie goes to whoever picked first. Rivals see the result only when the phase closes."] }, short: { en: ["Vote", "Tech, Capacity, both, or skip."] } },
-    { id: 'ok-i', stage: 'invest', perm: 'invest', target: '#dc-confirm', ready: true, full: { en: ["Confirm", "You make the team's vote final. You'll get one last check before anything is spent."] }, short: { en: ["Confirm", "Make the vote final."] } },
-    { id: 'vote-p', stage: 'produce', target: '#dc-options', full: { en: ["Vote on production", "50 chips are made automatically. Pick how many extra to make; each option shows its cost. Unsold chips are worth only $10 each at the end."] }, short: { en: ["Vote", "How many extra chips?"] } },
-    { id: 'ok-p', stage: 'produce', perm: 'production', target: '#dc-confirm', ready: true, full: { en: ["Confirm", "You make the production plan final for the team."] }, short: { en: ["Confirm", "Make the plan final."] } },
-    { id: 'vote-$', stage: 'pricing', target: '#dc-options', full: { en: ["Vote on a price", "Each option shows your margin per chip and where you'd finish if rivals keep their prices. The leading option is what rivals see on the board, live."] }, short: { en: ["Vote on a price", "Check the estimate under each option."] } },
-    { id: 'custom-$', stage: 'pricing', target: '#dc-custom', optional: true, full: { en: ["Your own number", "Want a different price, or to hold some chips back? Enter it here; it becomes an option your team can vote for."] }, short: null },
-    { id: 'lock', stage: 'pricing', perm: 'lock', target: '#dc-confirm', action: true, ready: true, full: { en: ["Lock in", "Locking in makes the offer final. The first three companies to lock in earn +3, +2 and +1 score points."] }, short: { en: ["Lock in", "Lock in early for bonus points."] } },
-    { id: 'ask', stage: 'pricing', target: '.analyst-fab', optional: true, full: { en: ["Ask the Analyst", "Preset questions with exact numbers, such as the best price for your team right now."] }, short: null }
+    { id: 'news', stage: 'briefing', target: '#shock-banner', full: { en: ['Market news', 'Each round opens with one news event. It changes a rule for this round only, such as chip cost, the size of Apple\u2019s order, or how much Apple values Tech.'] }, short: { en: ['Market news', 'Read this round\u2019s event.'] } },
+    { id: 'board', stage: 'briefing', target: '#panel-board', full: { en: ['Order board', 'Every company\u2019s price, chips and team worth. Highest worth after round 6 wins.'] }, short: null },
+    { id: 'chat', stage: 'briefing', target: '#panel-comms', full: { en: ['Team chat', 'Agree a plan here. The quick buttons send one-tap messages; proposals and the captain\u2019s confirmations show up here too.'] }, short: null },
+    { id: 'stakes', stage: 'briefing', investorOnly: true, target: '#stake-panel', optional: true, full: { en: ['Stake market', 'You can put cash into a company worth more than yours. Its value then counts toward your team worth.'] }, short: { en: ['Stake market', 'Open until the Invest phase ends.'] } },
+    { id: 'ready-b', stage: 'briefing', captainOnly: true, target: '#dc-confirm', ready: true, full: { en: ['Ready', 'Press Ready when your team has read the news. The phase ends early once every company is ready.'] }, short: { en: ['Ready', 'Press Ready to move on.'] } },
+    { id: 'pick-i', stage: 'invest', target: '#dc-options', full: { en: ['Upgrade?', 'Tap an option. Rivals see your choice only when this phase closes.'] }, crew: { en: ['Propose an upgrade', 'Tap an option to propose it. It shows in the team chat for your captain.'] }, short: { en: ['Upgrade?', 'Tech, Capacity, both, or none.'] } },
+    { id: 'ok-i', stage: 'invest', captainOnly: true, target: '#dc-confirm', ready: true, full: { en: ['Confirm', 'You make it final for the team. You\u2019ll get one last check before anything is spent.'] }, short: { en: ['Confirm', 'Make it final.'] } },
+    { id: 'pick-p', stage: 'produce', target: '#dc-options', full: { en: ['How many chips?', '50 chips are made automatically. Pick how many extra to make; each option shows its cost. Unsold chips keep only half their cost.'] }, crew: { en: ['Propose production', 'Tap an option, or type a number, to propose it to your captain.'] }, short: { en: ['How many chips?', 'Pick the extra run.'] } },
+    { id: 'ok-p', stage: 'produce', captainOnly: true, target: '#dc-confirm', ready: true, full: { en: ['Confirm', 'You make the production plan final.'] }, short: { en: ['Confirm', 'Make it final.'] } },
+    { id: 'pick-$', stage: 'pricing', target: '#dc-options', full: { en: ['Set a price', 'Each option shows your margin a chip and how much would sell if rivals stay put. Your pick shows on the board at once.'] }, crew: { en: ['Propose a price', 'Tap a price to propose it. The captain\u2019s pick is what rivals see.'] }, short: { en: ['Set a price', 'Check the estimate under each option.'] } },
+    { id: 'custom-$', stage: 'pricing', target: '#dc-custom', optional: true, full: { en: ['Your own number', 'Want a different price, or to hold chips back? Type it here.'] }, short: null },
+    { id: 'lock', stage: 'pricing', captainOnly: true, target: '#dc-confirm', action: true, ready: true, full: { en: ['Lock in', 'Locking in makes the offer final. The first three to lock in get a 3%, 2% or 1% better deal in Apple\u2019s eyes.'] }, short: { en: ['Lock in', 'Lock in early for a better deal.'] } },
+    { id: 'ask', stage: 'pricing', target: '.analyst-fab', optional: true, full: { en: ['Ask the Analyst', 'Preset questions with exact numbers, such as the best price for your team right now.'] }, short: null }
   ];
 
   const URGENT = { en: ['Lock in now', 'seconds remaining. Lock in, or your current figures will be submitted as they stand.'] };
 
   const PHASE_STEPS = {
-    lobby: [{ id: 'lobby', target: '#pos-select', full: { en: ["Pick your position", "Teammates join with the same room code. Each member picks a position; it decides which phase of the round you run. This guide will walk you through each step."] } }],
+    lobby: [{ id: 'lobby', target: '.team-setup', full: { en: ['How your team plays', 'Whoever created the team is the captain and confirms every decision. The second player is the investor. Everyone proposes options and talks in the team chat.'] } }],
     draft: [
-      { id: 'cards', target: '#strategy-cards', full: { en: ["Choose a strategy", "Each card gives your company a different head start. Rivals' picks stay hidden until everyone has chosen."] } },
-      { id: 'dlock', target: '#btn-draft-lock', full: { en: ["Lock it in", "Anyone on your team can lock the pick. No pick by the deadline means a random strategy."] } }
+      { id: 'cards', target: '#strategy-cards', full: { en: ['Choose a strategy', 'Each card gives your company a different head start. Rivals\u2019 picks stay hidden until everyone has chosen.'] } },
+      { id: 'dlock', target: '#btn-draft-lock', captainOnly: true, full: { en: ['Lock it in', 'Only the captain locks the card. No pick by the deadline means the most-proposed card, or a random one.'] } }
     ],
     results: [
-      { id: 'res-table', target: '#settle-panel', full: { en: ["Settlement", "Apple bought from the highest score down. Each bar shows how much of a company's offer sold. Unsold chips carry over to the next round."] }, short: { en: ["Settlement", "Who sold what, in Apple's buying order."] } },
-      { id: 'res-value', target: '#standings-panel', full: { en: ["Standings", "Company value after each round. Open the full table below for revenue, cost and profit."] }, short: null },
-      { id: 'res-summary', target: '#res-summary', full: { en: ["Standing", "Company Value after the final round decides the winner. The next round opens automatically."] }, short: null }
+      { id: 'res-split', target: '#settle-panel', full: { en: ['How Apple split its order', 'The bar is Apple\u2019s whole order. A better deal (price, Tech, early lock-in) won a bigger slice. Unsold chips carry over to next round.'] }, short: { en: ['Settlement', 'Who sold what.'] } },
+      { id: 'res-value', target: '#standings-panel', full: { en: ['Standings', 'Team worth after each round. Open the full table below for revenue, cost and profit.'] }, short: null }
     ],
-    gameover: [{ id: 'final', target: '#final-leaderboard', full: { en: ["Final standings", "The highest Company Value wins. The contribution panel shows how each member contributed."] } }]
+    gameover: [{ id: 'final', target: '#final-leaderboard', full: { en: ['Final standings', 'The highest team worth wins. The credit panel shows how each member contributed.'] } }]
   };
+
 
   function mount(opts) {
     const getState = opts.getState; // () => { phase, round, me, timeLeft }
@@ -126,29 +128,19 @@
       return null;
     }
 
-    // A step for something this member's role doesn't cover becomes a
-    // "your teammate handles this" note (and never blocks on an action).
-    function roleOf(st, perm) {
-      const roles = (st && st.me && st.me.roles) || [];
-      return roles.find((r) => r.perms.indexOf(perm) >= 0) || null;
-    }
+    // Steps that only the captain can do become a short "your captain does
+    // this" note for everyone else (never blocking); investor steps only
+    // show to the investor while the stake market is open.
     function stepsFor(phase, round, crew, st) {
       const list = phase === 'round' ? ROUND_STEPS.filter((s) => s.stage === (st && st.stage)) : PHASE_STEPS[phase] || [];
       const full = round <= 1 || phase === 'lobby' || phase === 'gameover' || phase === 'draft';
-      const team = st && st.me && (st.me.members || []).length > 1;
       return list
         .filter((s) => full || s.short)
+        .filter((s) => !s.investorOnly || (st && st.amInvestor && st.investing && st.investing.open))
         .map((s) => {
-          if (team && s.perm && st.perms && !st.perms[s.perm]) {
-            if (s.ready) return null; // their teammate confirms the phase
-            const r = roleOf(st, s.perm);
-            const who = r ? r.name + (r.holderName && r.holderConnected ? ' (' + r.holderName + ')' : r.actingName ? ' (open, covered by ' + r.actingName + ')' : '') : 'A teammate';
-            const title = (full ? s.full : s.short).en[0];
-            return { ...s, action: false, optional: true, txt: { en: [title, who + ' handles this. Share your view in the team channel.'] } };
-          }
-          const useCrew = crew && s.crew;
-          const txt = useCrew ? (full ? s.crew : s.crewShort) : full ? s.full : s.short;
-          return { ...s, txt, target: useCrew && s.crewTarget ? s.crewTarget : s.target };
+          if (crew && s.captainOnly) return null; // the captain confirms
+          const txt = crew && s.crew ? s.crew : full ? s.full : s.short;
+          return { ...s, txt };
         })
         .filter(Boolean);
     }
@@ -225,9 +217,8 @@
       const st = getState() || {};
       if (off || !phase) return hide();
       const round = st.round || 0;
-      const crew = !!(st.me && st.perms && !st.perms.price && (st.me.members || []).length > 1);
-      const permSig = st.perms ? ['invest', 'production', 'lock'].map((p) => (st.perms[p] ? 1 : 0)).join('') : '';
-      const key = phase + ':' + (phase === 'lobby' || phase === 'draft' ? 0 : round) + (phase === 'round' ? '.' + (st.stage || '') : '') + (crew ? ':crew' : '') + (permSig ? ':p' + permSig : '');
+      const crew = !!(st.me && !st.amCaptain && (st.me.members || []).length > 1);
+      const key = phase + ':' + (phase === 'lobby' || phase === 'draft' ? 0 : round) + (phase === 'round' ? '.' + (st.stage || '') : '') + (crew ? ':crew' : '') + (st.amInvestor && st.investing && st.investing.open ? ':inv' : '');
       if (!current || current.key !== key) {
         const prevKey = current && current.key;
         const steps = stepsFor(phase, round, crew, st);

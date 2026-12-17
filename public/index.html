@@ -12,7 +12,9 @@
 <script src="/js/juice.js"></script>
 <script src="/js/wafer.js"></script>
 <div class="phase-banner" id="phase-banner" aria-live="polite"><div class="pb-inner"><div class="pb-emblem" id="pb-emblem"></div><div><div class="pb-kicker" id="pb-kicker">Phase</div><div class="pb-title" id="pb-title">—</div><div class="pb-sub" id="pb-sub">—</div></div></div></div>
+<div class="news-hero" id="news-hero" hidden><div class="nh-backdrop"></div><div class="nh-card" id="nh-card" role="dialog" aria-modal="false" aria-labelledby="nh-title"><div class="nh-kicker" id="nh-kicker">Market news</div><div class="nh-tag" id="nh-tag"></div><h2 class="nh-title" id="nh-title">—</h2><p class="nh-desc" id="nh-desc">—</p><div class="nh-impact" id="nh-impact"></div><button class="btn btn-ghost btn-sm nh-ok" id="nh-ok" type="button">Got it</button></div></div>
 <div class="reveal-overlay" id="reveal-overlay" role="dialog" aria-live="polite"><div class="ro-inner"><div class="ro-kicker" id="ro-kicker">Reveal</div><div class="ro-title" id="ro-title">—</div><div class="ro-grid" id="ro-grid"></div><button class="btn btn-ghost btn-sm" id="ro-close" type="button">Continue</button></div></div>
+<script src="/js/engine.js"></script>
 <script src="/js/art.js"></script>
 <script src="/js/candles.js"></script>
 <script src="/js/analyst.js"></script>
@@ -138,10 +140,10 @@
       </div>
       <div class="code-chip">Room<b id="lobby-roomcode"></b></div>
     </div>
-    <section class="pos-select" id="pos-select" aria-labelledby="pos-title">
-      <h2 class="frame-title" id="pos-title"><span>Choose your position</span></h2>
-      <p class="pos-sub" id="pos-sub">Everyone votes in every phase. Your position makes the final call for its phase.</p>
-      <div class="pos-cards" id="lobby-roles"></div>
+    <section class="team-setup" aria-labelledby="ts-title">
+      <h2 class="frame-title" id="ts-title"><span>How your team plays</span></h2>
+      <div class="ts-grid" id="ts-grid"></div>
+      <p class="ts-invest" id="ts-invest"></p>
     </section>
     <div class="lobby-grid">
       <div class="panel">
@@ -149,11 +151,12 @@
         <div id="lobby-team-list"></div>
       </div>
       <div class="panel" id="lobby-roster-card">
-        <div class="panel-head"><h3><span class="icon-slot" data-icon="users"></span>Your team <i class="info-tip tip-left" data-tip="Each member picks a role. The roles depend on team size: 1 = Chief Executive; 2 = Sales + Operations; 3 = Sales + Investment + Production; 4 = those three + Market Intelligence. A role nobody picks is covered by the team lead (crown). You can change roles at any time.">i</i></h3><span class="pill" id="lobby-seats">—</span></div>
+        <div class="panel-head"><h3><span class="icon-slot" data-icon="users"></span>Your team</h3><span class="pill" id="lobby-seats">—</span></div>
         <div class="panel-body" style="padding-top:4px; padding-bottom:6px;"><div id="lobby-roster-list"></div></div>
       </div>
     </div>
-    <div class="waiting-line" id="lobby-waiting-msg"><span class="spin"></span><span>Waiting for the host to ring the opening bell for Round 1.</span></div>
+    <div class="chat-slot" id="lobby-chat-slot"></div>
+    <div class="waiting-line" id="lobby-waiting-msg"><span class="spin"></span><span>Waiting for the host to start the match.</span></div>
     <div class="bottom-actions"><button class="btn btn-outline-danger" id="btn-leave-room" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave game</button></div>
   </div>
 </section>
@@ -178,8 +181,9 @@
         <div class="strategy-cards" id="strategy-cards"></div>
         <div class="draft-actions">
           <button class="btn btn-primary btn-lg" id="btn-draft-lock" type="button"><span class="icon-slot" data-icon="lock"></span><span id="btn-draft-lock-label">Lock in strategy</span></button>
-          <div class="hint-text" id="draft-hint">Anyone on your team can pick. Talk it over first.</div>
+          <div class="hint-text" id="draft-hint">Tap a card to propose it. Your captain locks it in.</div>
         </div>
+        <div class="chat-slot" id="draft-chat-slot"></div>
       </div>
       <aside class="draft-side">
         <h4>Rival companies</h4>
@@ -220,31 +224,29 @@
     </div>
 
     <div class="game-layout">
-      <!-- market -->
+      <!-- market: graphs and the board -->
       <div class="col-market">
         <div class="panel" id="panel-live">
           <div class="panel-head">
-            <h3><span class="icon-slot" data-icon="trending"></span>Live price action <i class="info-tip" data-tip="Each company's ask price through the round. One candle per time slice: red if the price rose, blue if it fell, grey if unchanged. A new price is charted once it has held for 4 seconds, or immediately when the company locks in.">i</i></h3>
+            <h3><span class="icon-slot" data-icon="trending"></span>Live price action <i class="info-tip" data-tip="Each company's price through the Pricing phase. Red if it rose, blue if it fell. A new price shows once it has held for 4 seconds, or at once when the company locks in.">i</i></h3>
             <span class="live-badge"><span class="dot"></span>Live</span>
           </div>
           <div class="live-board" id="live-board"></div>
         </div>
         <div class="panel" id="panel-board">
-          <div class="panel-head"><h3><span class="icon-slot" data-icon="grid"></span>Order board <i class="info-tip" data-tip="Every company's price and quantity, live as they type. Chg compares with that company's price last round. T·C shows Tech and Capacity levels. The padlock turns green when a company locks in; +3 / +2 / +1 marks the early-lock bonus. In the sealed window at the end of the round, rival figures freeze and their changes are hidden.">i</i></h3><span class="pill sealed-pill" id="sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed</span></div>
+          <div class="panel-head"><h3><span class="icon-slot" data-icon="grid"></span>Order board <i class="info-tip" data-tip="Every company's price and chips for sale. Share = the slice of Apple's order each would win if the round ended now. T·C = Tech and Capacity levels. Worth = what decides the winner. The padlock turns green on lock-in; 3% / 2% / 1% marks the early-lock bonus. In the sealed window at the end, rival figures freeze.">i</i></h3><span class="pill sealed-pill" id="sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed</span></div>
           <div class="watchlist-scroll">
             <div class="watchlist-cols">
-              <div class="watchlist-head"><div>Team</div><div>Price</div><div>Chg</div><div>Qty</div><div>T · C</div><div>Trend</div><div></div></div>
+              <div class="watchlist-head"><div>Company</div><div>Price</div><div>Chips</div><div>Share</div><div>T · C</div><div>Worth</div><div></div></div>
               <div id="ticker" class="contents-slot"></div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- order ticket -->
+      <!-- the decision, then the team chat -->
       <div class="col-ticket">
-        <div class="panel">
-          <div class="panel-head"><h3><span class="icon-slot" data-icon="target"></span>Order ticket</h3><span class="pill" id="ticket-state">Open</span></div>
-          <div class="role-bar" id="role-bar" hidden></div>
+        <div class="panel decide-panel" id="decide-panel">
           <div class="stage-hero" id="stage-hero">
             <div class="sh-emblem" id="sh-emblem"></div>
             <div class="sh-body">
@@ -252,15 +254,16 @@
               <div class="sh-title" id="sh-title">—</div>
               <div class="sh-text" id="sh-text">—</div>
             </div>
-            <button class="btn btn-primary btn-block btn-lg" id="btn-stage-ready" type="button"><span class="icon-slot" data-icon="check"></span><span id="btn-stage-ready-label">Ready</span></button>
-            <div class="sh-wait" id="sh-wait"></div>
           </div>
+          <div class="pos-strip" id="pos-strip"></div>
+          <div class="stake-panel" id="stake-panel" hidden></div>
           <div class="decide" id="decide">
             <div class="dc-options" id="dc-options" role="group" aria-label="Options"></div>
-            <form class="dc-custom" id="dc-custom" hidden>
+            <form class="dc-custom" id="dc-custom" novalidate hidden>
               <span class="dc-custom-label" id="dc-custom-label">Or enter your own</span>
               <div class="dc-custom-fields" id="dc-custom-fields"></div>
-              <button class="btn btn-sm" type="submit">Vote</button>
+              <button class="btn btn-sm" type="submit" id="dc-custom-btn">Propose</button>
+              <div class="dc-msg" id="dc-msg" role="status" aria-live="polite"></div>
             </form>
             <div class="dc-status" id="dc-status" aria-live="polite"></div>
             <button class="btn btn-primary btn-block btn-lg" id="dc-confirm" type="button"><span id="dc-confirm-label">Confirm</span></button>
@@ -268,116 +271,34 @@
             <div class="dc-wait" id="dc-wait"></div>
             <div class="dc-mini" id="dc-mini"></div>
           </div>
-          <div class="ticket-summary" id="ticket-summary"></div>
-          <div class="ticket-section" id="ticket-invest">
-            <div class="ticket-label">Investment <i class="info-tip" data-tip="Optional. Each upgrade costs 1.5× the last one. You can undo this round's purchases for a full refund until you lock in.">i</i><span class="owner-tag" id="owner-invest"></span></div>
-            <div class="upgrade-row">
-              <div>
-                <div class="name"><span class="icon-slot" data-icon="cpu"></span>Technology <i class="info-tip" data-tip="Better chips. Each level: +20 Tech score, and Apple treats your price as 8% cheaper (price per performance). But each chip costs $2 more to make.">i</i></div>
-                <div class="meta"><span class="levels" id="tech-dots"></span><span>Lv <span id="tech-level">0</span>/5</span></div>
-              </div>
-              <div class="upgrade-actions">
-                <button class="btn btn-sm" id="btn-buy-tech" type="button"><span class="icon-slot" data-icon="plus"></span><span id="btn-buy-tech-label">Buy</span></button>
-                <button class="btn-undo" id="btn-undo-tech" type="button" title="Undo this round's last Tech purchase"><span class="icon-slot" data-icon="undo"></span>Undo</button>
-              </div>
-            </div>
-            <div class="upgrade-row">
-              <div>
-                <div class="name"><span class="icon-slot" data-icon="layers"></span>Capacity <i class="info-tip" data-tip="A bigger fab. Each level: +20 Capacity score, +50 chips of normal-cost output (and a higher production limit), and every chip costs $1 less to make.">i</i></div>
-                <div class="meta"><span class="levels" id="cap-dots"></span><span>Lv <span id="cap-level">0</span>/5</span></div>
-              </div>
-              <div class="upgrade-actions">
-                <button class="btn btn-sm" id="btn-buy-cap" type="button"><span class="icon-slot" data-icon="plus"></span><span id="btn-buy-cap-label">Buy</span></button>
-                <button class="btn-undo" id="btn-undo-cap" type="button" title="Undo this round's last Capacity purchase"><span class="icon-slot" data-icon="undo"></span>Undo</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="ticket-section" id="ticket-prod">
-            <div class="ticket-label">Inventory &amp; production <span class="owner-tag" id="owner-prod"></span><i class="info-tip" data-tip="Blue: inventory on hand, including this round's mandatory 50-unit run (already paid for). Gold: additional output you schedule, produced and charged at settlement, just before Apple buys. Orange: overtime units past the dashed line, at 1.5× unit cost.">i</i></div>
-            <div class="chip-bar" id="chip-bar" aria-hidden="true">
-              <span class="seg stock" id="bar-stock"></span><span class="seg new" id="bar-new"></span><span class="seg ot" id="bar-ot"></span>
-              <span class="ot-line" id="bar-otline" title="Past this line: overtime, 1.5× cost"></span>
-            </div>
-            <div class="chip-legend" id="chip-legend"></div>
-            <div class="step-row">
-              <label class="step-label" for="in-prod">Production</label>
-              <div class="stepper">
-                <button class="step" type="button" data-for="in-prod" data-step="-10" aria-label="Schedule 10 fewer units">−</button>
-                <input id="in-prod" class="input" type="number" min="0" step="1" inputmode="numeric" value="0">
-                <button class="step" type="button" data-for="in-prod" data-step="10" aria-label="Schedule 10 more units">+</button>
-              </div>
-              <span class="step-note" id="prod-cost"></span>
-            </div>
-          </div>
-
-          <div class="ticket-section" id="ticket-offer">
-            <div class="ticket-label">Offer to Apple <span class="owner-tag" id="owner-offer"></span><i class="info-tip" data-tip="Offer quantity and unit price. A lower price scores higher, but Tech and Capacity also count. Every company sees your figures as you enter them. Only the captain sets these; teammates submit proposals.">i</i></div>
-            <div class="step-row" id="field-qty">
-              <label class="step-label" for="in-qty">Offer qty</label>
-              <div class="stepper">
-                <button class="step" type="button" data-for="in-qty" data-step="-10" aria-label="Offer 10 fewer units">−</button>
-                <input id="in-qty" class="input" type="number" min="0" step="1" inputmode="numeric">
-                <button class="step" type="button" data-for="in-qty" data-step="10" aria-label="Offer 10 more units">+</button>
-              </div>
-              <button class="btn btn-sm btn-ghost sell-all" id="btn-sell-all" type="button">Offer all</button>
-            </div>
-            <div class="step-row" id="field-price">
-              <label class="step-label" for="in-price">Unit price <i class="info-tip" id="price-tip" data-tip="Ask price per unit. Apple pays at most $90.">i</i></label>
-              <div class="stepper">
-                <button class="step" type="button" data-for="in-price" data-step="-1" aria-label="Lower price by $1">−</button>
-                <div class="input-affix"><span class="pre">$</span><input id="in-price" class="input" type="number" min="1" step="1" inputmode="numeric"></div>
-                <button class="step" type="button" data-for="in-price" data-step="1" aria-label="Raise price by $1">+</button>
-              </div>
-              <span class="step-note"></span>
-            </div>
-            <p class="profit-line" id="profit-line"></p>
-            <div class="suggest-area" id="suggest-area" hidden>
-              <div class="suggest-note" id="suggest-note"></div>
-              <button class="btn btn-block btn-icon" id="btn-suggest" type="button"><span class="icon-slot" data-icon="send"></span><span id="btn-suggest-label">Propose to captain</span></button>
-              <div class="suggest-list" id="suggest-list"></div>
-            </div>
-            <div class="rank-preview" id="rank-preview" style="display:none;">
-              <span class="rank-num" id="rank-preview-num">—</span>
-              <span class="rank-txt" id="rank-preview-text">—</span>
-              <i class="info-tip tip-left" data-tip="Where you'd finish if the round ended on the numbers showing right now. Same formula the server uses.">i</i>
-            </div>
-            <button class="btn btn-go btn-block btn-lg lock-btn" id="btn-lockin" type="button"><span class="icon-slot" data-icon="lock"></span><span id="btn-lockin-label">Lock in</span></button>
-            <div class="lockin-status" id="lockin-status">Final for this round once locked.</div>
-          </div>
-
-          <div class="ticket-section">
-            <div class="kv"><span class="k">Cash <i class="info-tip" data-tip="Only your team and the host can see this. You can go negative - debt just counts against your final Company Value.">i</i></span><span class="v" id="my-capital">$0</span></div>
-            <div class="kv"><span class="k">Chips in stock</span><span class="v" id="my-inventory">0</span></div>
-            <div class="kv"><span class="k">Production cost this round <i class="info-tip" data-tip="The automatic 50-chip run (already paid) plus your extra order (paid when the round ends).">i</i></span><span class="v" id="my-prodcost">$0</span></div>
-            <div class="kv"><span class="k">Company value <i class="info-tip" data-tip="Cash + unsold chips × $10 + half of everything you've paid for upgrades. Highest after round 6 wins.">i</i></span><span class="v" id="my-value">$0</span></div>
-          </div>
         </div>
-      </div>
 
-      <!-- comms + team (a drawer during the phases) -->
-      <button class="chat-toggle" id="btn-chat" type="button" aria-expanded="false"><span class="icon-slot" data-icon="message"></span>Team chat<i class="chat-dot" id="chat-dot"></i></button>
-      <div class="col-comms">
-        <div class="panel" id="panel-comms">
-          <div class="panel-head" style="padding:8px;">
-            <div class="tabs" style="flex:1;">
-              <button class="channel-tab active" id="tab-team" data-channel="team" type="button"><span class="icon-slot" data-icon="users"></span>Team</button>
-              <button class="channel-tab" id="tab-global" data-channel="global" type="button"><span class="icon-slot" data-icon="message"></span>All teams</button>
-              <button class="channel-tab" id="tab-contrib" data-channel="contrib" type="button"><span class="icon-slot" data-icon="award"></span>Contribution</button>
+        <div class="panel chat-panel" id="panel-comms">
+          <button class="chat-sheet-bar" id="chat-sheet-bar" type="button" aria-expanded="false" aria-controls="chat-body">
+            <span class="icon-slot" data-icon="message"></span><span class="csb-title">Team chat</span><span class="csb-last" id="csb-last">Talk it through with your team</span><i class="ct-badge" id="csb-badge"></i>
+          </button>
+          <div class="chat-body" id="chat-body">
+            <div class="chat-head">
+              <div class="tabs" role="tablist">
+                <button class="channel-tab active" id="tab-team" data-channel="team" type="button" role="tab"><span class="icon-slot" data-icon="users"></span>Team<i class="ct-badge" id="badge-team"></i></button>
+                <button class="channel-tab" id="tab-global" data-channel="global" type="button" role="tab"><span class="icon-slot" data-icon="message"></span>All teams<i class="ct-badge" id="badge-global"></i></button>
+                <button class="channel-tab" id="tab-contrib" data-channel="contrib" type="button" role="tab"><span class="icon-slot" data-icon="award"></span>Credit</button>
+              </div>
+              <span class="chat-online" id="chat-online"></span>
             </div>
-          </div>
-          <div id="comms-chat">
-            <div class="chat-log" id="chat-log-team"><div class="chat-empty">Plan privately here. Only your teammates can read this channel.</div></div>
-            <div class="chat-log" id="chat-log-global" style="display:none;"></div>
-            <div class="chat-row">
-              <input id="chat-input" maxlength="240" placeholder="Message your team" aria-label="Chat message">
-              <button class="btn btn-sm btn-icon" id="btn-chat-send" type="button"><span class="icon-slot" data-icon="send"></span>Send</button>
+            <div id="comms-chat">
+              <div class="chat-log" id="chat-log-team" aria-live="polite"></div>
+              <div class="chat-log" id="chat-log-global" style="display:none;"></div>
+              <div class="quick-chips" id="quick-chips" aria-label="Quick messages"></div>
+              <div class="chat-row">
+                <input id="chat-input" maxlength="240" placeholder="Message your team" aria-label="Chat message" autocomplete="off">
+                <button class="btn btn-sm btn-icon" id="btn-chat-send" type="button"><span class="icon-slot" data-icon="send"></span>Send</button>
+              </div>
             </div>
-            <div class="channel-hint" id="channel-hint"></div>
-          </div>
-          <div id="comms-contrib" style="display:none;">
-            <div class="contrib-legend"><span><i class="c-pricing"></i>Pricing</span><span><i class="c-investment"></i>Investment</span><span><i class="c-execution"></i>Lock-ins</span><span><i class="c-communication"></i>Talk</span><i class="info-tip tip-left" data-tip="Points go to whoever actually made each decision: your price was the one locked in (3) or your quantity (2), an upgrade you bought and kept (4), pressing Lock In (3). Editing and chatting earn a little, capped per round.">i</i></div>
-            <div class="contrib-list" id="contrib-list"></div>
+            <div id="comms-contrib" style="display:none;">
+              <div class="contrib-legend"><span><i class="c-pricing"></i>Ideas used</span><span><i class="c-execution"></i>Decisions</span><span><i class="c-investment"></i>Investing</span><span><i class="c-communication"></i>Talk</span><i class="info-tip tip-left" data-tip="Ideas used: the team went with your proposal (3). Decisions: the captain confirmed a phase (1). Investing: bought a stake that round (3). Talk: chat, capped per round.">i</i></div>
+              <div class="contrib-list" id="contrib-list"></div>
+            </div>
           </div>
         </div>
       </div>
@@ -394,10 +315,10 @@
         <h1>Round <span id="res-round">1</span> results</h1>
       </div>
       <div class="summary-strip" id="res-summary">
-        <div><div class="k">New market price</div><div class="v">$<span id="res-mp">—</span></div></div>
-        <div><div class="k">Your rank</div><div class="v" id="res-my-rank">—</div></div>
-        <div><div class="k">Your revenue</div><div class="v" id="res-my-rev">—</div></div>
-        <div><div class="k">Company value</div><div class="v" id="res-my-value">—</div></div>
+        <div><div class="k">Market price</div><div class="v">$<span id="res-mp">—</span></div></div>
+        <div><div class="k">You sold</div><div class="v" id="res-my-sold">—</div></div>
+        <div><div class="k">Profit</div><div class="v" id="res-my-profit">—</div></div>
+        <div><div class="k">Team worth</div><div class="v" id="res-my-worth">—</div></div>
       </div>
     </div>
     <div class="news-strip" id="res-shock-banner">
@@ -407,21 +328,22 @@
       <div class="impact" id="res-shock-impact">—</div>
     </div>
     <div class="panel settle-panel" id="settle-panel">
-      <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>Settlement: Apple buys from the top score down</h3><span class="pill" id="settle-demand">—</span></div>
+      <div class="panel-head"><h3><span class="icon-slot" data-icon="package"></span>How Apple split its order <i class="info-tip" data-tip="Apple splits its order by deal: your price, made cheaper by Tech (10% of value per level) and by an early lock-in. The better the deal, the bigger the slice - but nobody gets everything. A company that runs out of chips passes the rest of its slice to the others.">i</i></h3><span class="pill" id="settle-demand">—</span></div>
+      <div class="order-split" id="order-split" aria-hidden="true"></div>
       <div class="settle-rows" id="settle-rows"></div>
     </div>
     <div class="panel standings-panel" id="standings-panel">
-      <div class="panel-head"><h3><span class="icon-slot" data-icon="award"></span>Standings: company value</h3></div>
+      <div class="panel-head"><h3><span class="icon-slot" data-icon="award"></span>Standings: team worth <i class="info-tip" data-tip="Team worth = your company (cash + unsold chips at half their cost + half of what upgrades cost) plus the value of your stakes in other companies, minus the slice outside investors own of yours. Highest after round 6 wins.">i</i></h3></div>
       <div class="live-board" id="standings-board"></div>
     </div>
     <details class="res-details">
     <summary>Full results table and team activity</summary>
     <div class="results-grid">
       <div class="panel" id="res-table-panel">
-        <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>Apple's purchases <i class="info-tip" data-tip="Apple bought from the highest Competitive Score down until its demand ran out. Unsold chips stay in stock for next round.">i</i></h3></div>
+        <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>All companies</h3></div>
         <div style="overflow-x:auto;">
           <table>
-            <thead><tr><th>Team</th><th>Price</th><th>Sold</th><th>Revenue</th><th>Made</th><th>Cost</th><th>Profit</th><th>Unsold</th><th>Value</th></tr></thead>
+            <thead><tr><th>Company</th><th>Price</th><th>Deal</th><th>Share</th><th>Sold</th><th>Revenue</th><th>Cost</th><th>Profit</th><th>Unsold</th><th>Worth</th></tr></thead>
             <tbody id="res-table-body"></tbody>
           </table>
         </div>
@@ -451,7 +373,7 @@
     </div>
     <div class="results-grid">
       <div class="panel">
-        <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Final standings <i class="info-tip" data-tip="Company Value = cash + unsold chips × $10 + half of everything paid for upgrades.">i</i></h3></div>
+        <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Final standings <i class="info-tip" data-tip="Team worth = own company (cash + unsold chips at half their cost + half of upgrade spending) + stakes in other companies - the slice outside investors own.">i</i></h3></div>
         <div id="final-leaderboard"></div>
       </div>
       <div class="panel">
@@ -460,10 +382,10 @@
       </div>
     </div>
     <div class="results-grid" style="margin-top:14px;">
-      <div class="panel"><div class="panel-head"><h3>Company value by round</h3></div><div class="chart-box"><div id="chart-value"></div></div></div>
+      <div class="panel"><div class="panel-head"><h3>Team worth by round</h3></div><div class="chart-box"><div id="chart-value"></div></div></div>
       <div class="panel"><div class="panel-head"><h3>Market price by round</h3></div><div class="chart-box"><canvas id="chart-mp" class="cb-single"></canvas></div></div>
     </div>
-    <div class="panel" style="margin-top:14px;"><div class="panel-head"><h3>Ask price by round</h3></div><div class="chart-box"><div id="chart-price"></div></div></div>
+    <div class="panel" style="margin-top:14px;"><div class="panel-head"><h3>Price by round</h3></div><div class="chart-box"><div id="chart-price"></div></div></div>
     <div class="waiting-line">The host can reset the room to play again.</div>
   </div>
 </section>

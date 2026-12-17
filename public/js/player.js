@@ -1,10 +1,14 @@
 (function () {
+  // MSX player screen (v14).
+  // A team has one captain (the creator: confirms every decision), one
+  // investor (from round 2: buys stakes in companies ahead), and everyone
+  // proposes. Each phase shows only its own decision, next to the graphs
+  // and the team chat.
   // Team colors deliberately avoid red/blue (reserved for price direction).
   const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
-  const COLOR_UP = '#d64b4f';
-  const COLOR_DOWN = '#3e80d6';
   const SESSION_KEY = 'chipwar_session';
-  const CONTRIB_COLORS = { pricing: '#c8a45c', investment: '#9a8fd6', execution: '#4e9f80', communication: '#5fa8b3' };
+  const CONTRIB_COLORS = { ideas: '#c8a45c', decisions: '#4e9f80', investing: '#9a8fd6', communication: '#5fa8b3' };
+  const E = window.MSXEngine; // the server's own engine, shared with the browser
 
   const socket = io();
 
@@ -14,6 +18,7 @@
   let myMemberName = null;
   let selectedJoinTeamId = null;
   let lastState = null;
+  let lastLobby = null;
   let lastTimeLeft = null;
   let lastTicker = {};
   let lastPriceByTeam = {};
@@ -21,30 +26,17 @@
   let lastTechByTeam = {};
   let lastCapByTeam = {};
   let lastLockByTeam = {};
-  let priceTimer = null;
   let lastHistory = [];
-  let charts = {};
   let chartSeries = {};
   let chartStartTime = null;
   let lastTeamsSnapshot = null;
-  let lastValidPriceByTeam = {};
   let confirmCallback = null;
   let activeChannel = 'team';
-  let amILeader = false;
-  // What this member may do, per their role (server-computed, per socket).
-  let myPerms = { price: true, lock: true, invest: true, production: true, global: true };
-  let myRoleName = null;
-  const can = (perm) => !!myPerms[perm];
+  // Position, from the server (per socket).
+  let amCaptain = false;
+  let amInvestor = false;
+  let myPosition = null;
   let sealedNow = false;
-  // Teammates who aren't the captain type a draft into price/quantity and
-  // send it as a suggestion; the draft must not be overwritten by syncs.
-  let draftDirty = false;
-  // A box you just changed (typing or − / +) isn't overwritten by a sync
-  // until the server has had time to echo the new value back.
-  const localEditAt = { 'in-prod': 0, 'in-qty': 0, 'in-price': 0 };
-  const recentlyEdited = (id) => Date.now() - localEditAt[id] < 900;
-  let draftRound = null;
-  let myLeaderName = null;
   let openContribRows = new Set();
 
   // ---------- helpers ----------
@@ -56,10 +48,23 @@
   }
   const CATEGORY_ICON = { CAPACITY: 'layers', COST: 'dollar', DEMAND: 'package', PRIORITY: 'target', MARKET: 'trending' };
   const CATEGORY_LABEL = { CAPACITY: 'Production', COST: 'Costs', DEMAND: 'Demand', PRIORITY: "Apple's priorities", MARKET: 'Market' };
-  const ACTION_ICON = { lock: 'lock', tech_up: 'cpu', tech_down: 'cpu', capacity_up: 'layers', capacity_down: 'layers' };
+  const ACTION_ICON = { lock: 'lock', tech_up: 'cpu', capacity_up: 'layers', stake: 'dollar', interest: 'alertTriangle', sealed: 'lock', investing: 'dollar' };
   function money(n) {
-    n = Math.round(n || 0);
-    return n < 0 ? '-$' + Math.abs(n).toLocaleString() : '$' + n.toLocaleString();
+    n = Math.round(Number(n) || 0);
+    return n < 0 ? '-$' + Math.abs(n).toLocaleString('en-US') : '$' + n.toLocaleString('en-US');
+  }
+  // Compact money for tight cells: $950, $12.4k, $1.2M.
+  function kmoney(n) {
+    const v = Number(n) || 0;
+    const a = Math.abs(v);
+    const sign = v < 0 ? '-' : '';
+    if (a >= 1e6) return sign + '$' + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'M';
+    if (a >= 1e4) return sign + '$' + (a / 1e3).toFixed(a >= 1e5 ? 0 : 1) + 'k';
+    return sign + '$' + Math.round(a).toLocaleString('en-US');
+  }
+  function money2(n) {
+    const v = Number(n) || 0;
+    return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US', { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 });
   }
   function colorFor(key) {
     let h = 0;
@@ -68,20 +73,31 @@
     return TEAM_COLORS[Math.abs(h) % TEAM_COLORS.length];
   }
   function escapeHtml(s) {
-    return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
   function symbolFor(name) {
     const clean = String(name || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
     return (clean.slice(0, 4) || 'TEAM').padEnd(3, 'X');
   }
-  function companyValue(t) {
-    if (t.capital == null) return null;
-    return t.capital + t.inventory * 10 + (t.upgradeBook || 0) * 0.5;
+  function initials(name) {
+    const parts = String(name || '?').trim().split(/\s+/);
+    return (parts[0][0] + (parts[1] ? parts[1][0] : parts[0][1] || '')).toUpperCase();
   }
-  function money2(n) {
-    const v = Number(n) || 0;
-    return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: v % 1 ? 2 : 0, maximumFractionDigits: 2 });
+  // A whole number typed by a player: digits only (commas, spaces and $ are
+  // ignored). Returns null for anything else, so junk never gets sent.
+  function readWhole(str) {
+    const s = String(str == null ? '' : str).replace(/[$,\s]/g, '');
+    if (!/^\d{1,12}$/.test(s)) return null;
+    return Number(s);
   }
+  // Keep a text box to digits as the player types (and cap its length).
+  function digitsOnly(input, maxLen) {
+    input.addEventListener('input', () => {
+      const clean = input.value.replace(/[^\d]/g, '').slice(0, maxLen || 6);
+      if (clean !== input.value) input.value = clean;
+    });
+  }
+  const meOf = (st) => (st && st.teams ? st.teams.find((t) => t.teamId === myTeamId) : null);
 
   const wafer = window.WaferMap ? WaferMap($('wafer')) : null;
   function activateScreen(id) {
@@ -103,7 +119,17 @@
     const target = map[phase];
     if (!target) return;
     setPhaseClasses(phase);
+    placeChat(target);
     if (!$(target).classList.contains('active')) activateScreen(target);
+  }
+  // One team chat that follows you: lobby, strategy draft, every phase.
+  function placeChat(screenId) {
+    const panel = $('panel-comms');
+    const home = { 'screen-lobby': $('lobby-chat-slot'), 'screen-draft': $('draft-chat-slot'), 'screen-game': document.querySelector('#screen-game .col-ticket') }[screenId];
+    if (!panel || !home || panel.parentElement === home) return;
+    home.appendChild(panel);
+    const log = panel.querySelector('.chat-log:not([style*="none"])');
+    if (log) log.scrollTop = log.scrollHeight;
   }
   function forgetSession() {
     localStorage.removeItem(SESSION_KEY);
@@ -341,15 +367,20 @@
   }
   ['btn-leave-room', 'btn-leave-room-bar', 'btn-leave-room-final'].forEach((id) => $(id).addEventListener('click', leaveRoom));
 
+
   // ---------- lobby ----------
-  let lobbyMyRole = null;
+  const POS = {
+    captain: { name: 'Captain', emblem: 'ceo', desc: 'Created the team. Confirms every decision: the strategy card, upgrades, production and the price.' },
+    investor: { name: 'Investor', emblem: 'investment', desc: 'From round 2, can put spare cash into companies worth more than yours, and share in how they do.' },
+    advisor: { name: 'Everyone', emblem: 'intel', desc: 'Tap options to propose them and talk it through in the team chat. The captain can use any proposal with one tap.' }
+  };
   function renderLobby(payload) {
+    lastLobby = payload;
     $('lobby-roomcode').textContent = payload.roomCode;
     $('bar-room').textContent = payload.roomCode;
     $('lobby-count').textContent = payload.teams.length;
     const me = payload.teams.find((t) => t.teamId === myTeamId);
     $('lobby-company').textContent = me ? me.teamName : '—';
-    $('lobby-you-are').textContent = myMemberName ? 'You are ' + myMemberName + '.' : '';
     $('hdr-me').textContent = me ? me.teamName : '—';
     $('bar-me-name').textContent = myMemberName || 'My team';
     const list = $('lobby-team-list');
@@ -368,38 +399,59 @@
         '</span>';
       list.appendChild(row);
     });
-
-    if (me) {
-      const roster = $('lobby-roster-list');
-      roster.innerHTML = '';
-      me.members.forEach((m) => {
-        const row = document.createElement('div');
-        row.className = 'roster-row';
-        row.innerHTML =
-          '<span class="dot ' + (m.connected ? 'on' : 'off') + '"></span><span>' + escapeHtml(m.memberName) + '</span>' +
+    if (!me) return;
+    const members = me.members || [];
+    const mine = members.find((m) => m.memberName === myMemberName);
+    const myPos = mine ? mine.position : null;
+    $('lobby-you-are').textContent = myMemberName ? 'You are ' + myMemberName + (myPos ? ', ' + (myPos === 'advisor' ? 'an advisor' : 'the ' + POS[myPos].name.toLowerCase()) : '') + '.' : '';
+    const captain = members.find((m) => m.position === 'captain');
+    const investor = members.find((m) => m.position === 'investor');
+    const advisors = members.filter((m) => m.position === 'advisor');
+    const nameOf = (m) => (m.memberName === myMemberName ? 'You' : m.memberName) + (m.connected ? '' : ' (offline)');
+    const card = (key, who, note) =>
+      '<div class="ts-card' + (myPos === key || (key === 'advisor' && myPos && myPos !== 'captain' && myPos !== 'investor') ? ' mine' : '') + '" data-pos="' + key + '">' +
+      '<div class="ts-emblem">' + Art.emblem(POS[key].emblem, { size: 54 }) + '</div>' +
+      '<div class="ts-body"><div class="ts-name">' + POS[key].name + '</div><div class="ts-desc">' + escapeHtml(POS[key].desc) + '</div>' +
+      '<div class="ts-who">' + escapeHtml(who) + '</div>' + (note ? '<div class="ts-note">' + escapeHtml(note) + '</div>' : '') + '</div></div>';
+    $('ts-grid').innerHTML =
+      card('captain', captain ? nameOf(captain) : '—') +
+      card('investor', investor ? nameOf(investor) : 'Needs a second player', !payload.investingWouldBeOn ? 'Off unless every company has 2+ players' : null) +
+      card('advisor', members.length > 2 ? advisors.map(nameOf).join(', ') + ' and everyone else' : 'Everyone on the team proposes');
+    const soloTeams = payload.teams.filter((t) => !t.isBot && t.memberCount < 2).map((t) => t.teamName);
+    $('ts-invest').innerHTML = payload.investingWouldBeOn
+      ? Icons.dollar + '<span><b>Investing is on.</b> Every company has two or more players, so from round 2 each investor can buy stakes in companies ahead of them.</span>'
+      : Icons.dollar + '<span><b>Investing is off</b> while a company has a single player' + (soloTeams.length ? ' (' + escapeHtml(soloTeams.slice(0, 3).join(', ')) + (soloTeams.length > 3 ? ' …' : '') + ')' : '') + '. One player would have too much to do in a round.</span>';
+    const roster = $('lobby-roster-list');
+    const iAmCaptain = myPos === 'captain';
+    roster.innerHTML = members
+      .map((m) => {
+        const pos = m.position || 'advisor';
+        const canMake = iAmCaptain && pos === 'advisor';
+        return (
+          '<div class="roster-row">' +
+          '<span class="dot ' + (m.connected ? 'on' : 'off') + '"></span><span class="rr-name">' + escapeHtml(m.memberName) + '</span>' +
           (m.memberName === myMemberName ? '<span class="badge badge-you">You</span>' : '') +
-          (m.role ? '<span class="role-name">' + escapeHtml(m.role) + '</span>' : '') +
-          (m.isLeader ? '<span class="role" title="Team lead: covers any role nobody holds">' + Icons.crown + 'Lead</span>' : !m.connected ? '<span class="role">Offline</span>' : '');
-        roster.appendChild(row);
-      });
-      const open = me.maxMembers - me.memberCount;
-      $('lobby-seats').textContent = open > 0 ? open + ' open seat' + (open === 1 ? '' : 's') : 'Full';
-      const many = (me.roles || []).length > 1;
-      const before = lobbyMyRole;
-      const myR = (me.roles || []).find((r) => r.holderName === myMemberName);
-      lobbyMyRole = myR ? myR.key : null;
-      $('lobby-roles').innerHTML = roleListHtml(me, false);
-      $('pos-sub').textContent = many
-        ? 'Everyone votes in every phase. Your position makes the final call for its phase. A position nobody takes is covered by the team lead.'
-        : 'You run every phase yourself. Teammates who join will split the positions.';
-      if (lobbyMyRole && lobbyMyRole !== before) {
-        const row = document.querySelector('#lobby-roles .pos-card[data-role-key="' + lobbyMyRole + '"]');
-        if (row) row.classList.add('just-picked');
-      }
-    }
+          '<span class="pos-tag pos-' + pos + '">' + (pos === 'captain' ? Icons.crown : '') + (pos === 'advisor' ? 'Advisor' : POS[pos].name) + '</span>' +
+          (canMake ? '<button class="btn btn-sm btn-ghost" type="button" data-make-investor="' + escapeHtml(m.pid) + '">Make investor</button>' : '') +
+          '</div>'
+        );
+      })
+      .join('');
+    const open = me.maxMembers - me.memberCount;
+    $('lobby-seats').textContent = open > 0 ? open + ' open seat' + (open === 1 ? '' : 's') : 'Full';
   }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-make-investor]');
+    if (!b || !myRoomCode) return;
+    b.disabled = true;
+    socket.emit('SET_INVESTOR', { roomCode: myRoomCode, teamId: myTeamId, pid: b.dataset.makeInvestor }, (res) => {
+      b.disabled = false;
+      if (!res || !res.ok) appendNotice((res && res.error) || 'Could not change the investor.', 'bad');
+      else Sound.click();
+    });
+  });
 
-  // ---------- market shock + live rank preview ----------
+  // ---------- market news ----------
   function showShockLoading() {
     $('shock-loading').style.display = 'flex';
     $('shock-banner').classList.remove('active');
@@ -418,32 +470,87 @@
     el.classList.add('active');
     fillShock('', shock);
   }
-  function renderRankPreview(preview) {
-    const el = $('rank-preview');
-    if (!preview) return (el.style.display = 'none');
-    el.style.display = 'flex';
-    el.classList.remove('safe', 'caution', 'risk');
-    el.classList.add(preview.status);
-    $('rank-preview-num').textContent = '#' + preview.rank;
-    const label =
-      preview.status === 'safe'
-        ? 'On track to sell all ' + preview.offered
-        : preview.status === 'caution'
-        ? 'Only ' + preview.predictedSold + ' of ' + preview.offered + ' would sell'
-        : preview.offered === 0
-        ? "You're offering 0 chips"
-        : 'Scored too low to sell anything';
-    $('rank-preview-text').innerHTML = escapeHtml(label) + '<small>Predicted finish of ' + preview.totalTeams + ' teams</small>';
+  // Round start: the news fills the screen, then glides up into its strip
+  // at the top of the page, where it stays for the rest of the round.
+  let newsHeroTimer = null;
+  let newsHeroOn = false;
+  function showNewsHero(shock, round, total) {
+    if (!shock) return;
+    renderShock(shock);
+    const hero = $('news-hero');
+    const card = $('nh-card');
+    const tag = shock.categoryTag || 'MARKET';
+    $('nh-kicker').textContent = 'Round ' + round + ' of ' + (total || 6) + ' · Market news';
+    $('nh-tag').innerHTML = Icons[CATEGORY_ICON[tag] || 'trending'] + (CATEGORY_LABEL[tag] || tag);
+    $('nh-title').textContent = shock.title;
+    $('nh-desc').textContent = shock.description;
+    $('nh-impact').innerHTML = String(shock.impact || 'No change to the numbers')
+      .split(' · ')
+      .map((x) => '<span>' + escapeHtml(x) + '</span>')
+      .join('');
+    card.style.transition = '';
+    card.style.transform = '';
+    card.style.transformOrigin = '';
+    hero.classList.remove('show', 'docking', 'leaving');
+    hero.hidden = false;
+    $('shock-banner').classList.add('nh-pending');
+    void hero.offsetWidth;
+    hero.classList.add('show');
+    newsHeroOn = true;
+    clearTimeout(newsHeroTimer);
+    newsHeroTimer = setTimeout(dockNewsHero, 4200);
   }
+  function dockNewsHero() {
+    if (!newsHeroOn) return;
+    clearTimeout(newsHeroTimer);
+    newsHeroOn = false;
+    const hero = $('news-hero');
+    const card = $('nh-card');
+    const banner = $('shock-banner');
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      hero.hidden = true;
+      hero.classList.remove('show', 'docking', 'leaving');
+      card.style.transition = '';
+      card.style.transform = '';
+      banner.classList.remove('nh-pending');
+      banner.classList.add('nh-landed');
+      setTimeout(() => banner.classList.remove('nh-landed'), 1300);
+    };
+    const reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const to = banner.getBoundingClientRect();
+    const visible = to.width > 2 && to.bottom > 0 && to.top < window.innerHeight;
+    if (reduce || !visible || !$('screen-game').classList.contains('active')) {
+      hero.classList.add('leaving');
+      return setTimeout(finish, 240);
+    }
+    const from = card.getBoundingClientRect();
+    hero.classList.add('docking');
+    card.style.transformOrigin = '0 0';
+    card.style.transition = 'transform .7s cubic-bezier(.65,0,.35,1)';
+    card.style.transform = 'translate(' + (to.left - from.left) + 'px,' + (to.top - from.top) + 'px) scale(' + to.width / from.width + ',' + to.height / from.height + ')';
+    const onEnd = (e) => {
+      if (e.target !== card || e.propertyName !== 'transform') return; // children fade first; wait for the glide
+      card.removeEventListener('transitionend', onEnd);
+      finish();
+    };
+    card.addEventListener('transitionend', onEnd);
+    setTimeout(finish, 1000);
+  }
+  $('nh-ok').addEventListener('click', dockNewsHero);
+  $('news-hero').addEventListener('click', (e) => {
+    if (!e.target.closest('.nh-card') || e.target.closest('#nh-ok')) dockNewsHero();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (newsHeroOn && (e.key === 'Escape' || e.key === 'Enter')) dockNewsHero();
+  });
 
   // ---------- live price chart ----------
-  // Live price board: one small candle chart per team, each candle a slice
-  // of the round (about 12 per round), red when the price rose in that
-  // slice, blue when it fell. Same look as the projector.
   function liveSlices() {
-    // the price chart covers the Pricing phase only
-    const T = Math.max(10, currentStage === 'pricing' && currentStageLength ? currentStageLength : (lastState && lastState.roundTimerSeconds) || 180);
-    const size = Math.max(5, Math.ceil(T / 12));
+    const T = Math.max(10, currentStage === 'pricing' && currentStageLength ? currentStageLength : 50);
+    const size = Math.max(4, Math.ceil(T / 12));
     return { size, slots: Math.ceil(T / size) };
   }
   function priceCandles(series, size, slots, nowSlot) {
@@ -484,8 +591,8 @@
       { slots, labels, labelEvery: Math.ceil(slots / 3), fmt: (v) => '$' + Math.round(v), minSpan: 10, height: 92, change: 'abs' }
     );
   }
-  // A price only goes on the chart once it has held for 4 seconds (or the
-  // team locks in), so typing and quick -/+ clicks don't show as spikes.
+  // A price goes on the chart once it has held for 4 seconds (or the team
+  // locks in), so quick changes don't show as spikes.
   const priceSettler = Candles.settler(Candles.SETTLE_MS);
   function sampleChartPoint(teams) {
     if (!teams || !teams.length) return;
@@ -501,108 +608,17 @@
     lastTeamsSnapshot = teams;
     drawLiveChart(teams);
   }
-
   function resetLiveChart() {
     chartSeries = {};
     chartStartTime = null;
     lastTeamsSnapshot = null;
-    lastValidPriceByTeam = {};
     priceSettler.reset();
     const lb = $('live-board');
     if (lb) lb.innerHTML = '';
   }
 
-  // ---------- roles ----------
-  function roleFor(team, perm) {
-    return ((team && team.roles) || []).find((r) => r.perms.indexOf(perm) >= 0) || null;
-  }
-  function actingFor(team, perm) {
-    const r = roleFor(team, perm);
-    return r ? r.actingName : null;
-  }
-  // Role cards: who holds each role, and Take / Release buttons.
-  const ROLE_RUNS = { ceo: 'Every phase', sales: 'Pricing', operations: 'Invest · Produce', investment: 'Invest', production: 'Produce', intel: 'Briefing · All Teams' };
-  function roleListHtml(team, compact) {
-    const roles = (team && team.roles) || [];
-    return roles
-      .map((r) => {
-        const mine = r.holderName && r.holderName === myMemberName;
-        const heldOnline = r.holderName && r.holderConnected && !mine;
-        const who = mine ? 'You' : r.holderName ? r.holderName + (r.holderConnected ? '' : ' (offline)') : 'Open';
-        const covered = (!r.holderName || !r.holderConnected) && r.actingName ? '<span class="rl-cover">Covered by ' + escapeHtml(r.actingName === myMemberName ? 'you' : r.actingName) + '</span>' : '';
-        const btn = mine
-          ? '<button type="button" class="btn btn-sm btn-ghost" data-pick-role="">Release</button>'
-          : heldOnline
-            ? ''
-            : '<button type="button" class="btn btn-sm" data-pick-role="' + r.key + '">Take</button>';
-        if (compact) {
-          return '<span class="rb-chip' + (mine ? ' mine' : '') + (!r.holderName ? ' open' : '') + '" title="' + escapeHtml(r.desc) + '">' + Art.emblem(r.key, { size: 22 }) + '<b>' + escapeHtml(r.name) + '</b> ' + escapeHtml(who) + (btn && !mine ? btn : '') + '</span>';
-        }
-        const single = roles.length === 1;
-        const cardBtn = single
-          ? ''
-          : mine
-            ? '<button type="button" class="btn btn-sm btn-ghost" data-pick-role="">Release</button>'
-            : heldOnline
-              ? ''
-              : '<button type="button" class="btn btn-sm btn-primary" data-pick-role="' + r.key + '">Take position</button>';
-        return (
-          '<div class="pos-card' + (mine || single ? ' mine' : '') + (r.holderName && !mine ? ' taken' : '') + (!r.holderName && !single ? ' open' : '') + '" data-role-key="' + r.key + '">' +
-          '<div class="pc-runs">' + escapeHtml(ROLE_RUNS[r.key] || '') + '</div>' +
-          '<div class="pc-emblem">' + Art.emblem(r.key, { size: 92 }) + '</div>' +
-          '<div class="pc-name">' + escapeHtml(r.name) + '</div>' +
-          '<div class="pc-desc">' + escapeHtml(r.desc) + '</div>' +
-          '<div class="pc-foot"><div class="pc-who' + (r.holderName || single ? '' : ' open') + '">' + escapeHtml(single ? 'You' : who) + '</div>' + (single ? '' : covered) + cardBtn + '</div>' +
-          '</div>'
-        );
-      })
-      .join('');
-  }
-  function renderRoleBar(me) {
-    const bar = $('role-bar');
-    const roles = (me && me.roles) || [];
-    if (roles.length <= 1) {
-      bar.hidden = true;
-      return;
-    }
-    bar.hidden = false;
-    bar.innerHTML = '<span class="rb-label">Roles</span>' + roleListHtml(me, true);
-    const tag = (id, perm) => {
-      const el = $(id);
-      const r = roleFor(me, perm);
-      if (!el || !r) return;
-      const mine = r.actingName === myMemberName;
-      el.textContent = r.name + ': ' + (mine ? 'You' : r.actingName || 'Open');
-      el.classList.toggle('mine', mine);
-    };
-    tag('owner-invest', 'invest');
-    tag('owner-prod', 'production');
-    tag('owner-offer', 'price');
-  }
-  function clearOwnerTags() {
-    ['owner-invest', 'owner-prod', 'owner-offer'].forEach((id) => {
-      const el = $(id);
-      if (el) el.textContent = '';
-    });
-  }
-  document.addEventListener('click', (e) => {
-    let b = e.target.closest('[data-pick-role]');
-    // clicking anywhere on a free position card takes it
-    if (!b) {
-      const card = e.target.closest('.pos-card');
-      if (card && !card.classList.contains('mine') && !card.classList.contains('taken')) b = card.querySelector('[data-pick-role]');
-    }
-    if (!b || !myRoomCode || !myTeamId) return;
-    b.disabled = true;
-    socket.emit('PICK_ROLE', { roomCode: myRoomCode, teamId: myTeamId, role: b.dataset.pickRole || null }, (res) => {
-      b.disabled = false;
-      if (!res || !res.ok) appendBlockedNotice((res && res.error) || 'Could not change role.');
-      else Sound.click();
-    });
-  });
-
   // ---------- order board ----------
-  function valueHtml(id, value, lastMap) {
+  function valueHtml(id, value, lastMap, shown) {
     const prev = lastMap[id];
     let cls = '', arrow = '';
     if (prev != null && prev !== value) {
@@ -611,7 +627,7 @@
       arrow = '<span class="value-arrow ' + (up ? 'up">▲' : 'down">▼') + '</span>';
     }
     lastMap[id] = value;
-    return '<span class="flash-value' + cls + '">' + value + '</span>' + arrow;
+    return '<span class="flash-value' + cls + '">' + (shown != null ? shown : value) + '</span>' + arrow;
   }
   function changePctFor(teamId, currentPrice) {
     if (!lastHistory.length) return null;
@@ -619,45 +635,55 @@
     if (!prev || !prev.price) return null;
     return ((currentPrice - prev.price) / prev.price) * 100;
   }
-
-  function renderTicker(teams) {
+  // Each company's slice of Apple's order if the round ended now - the
+  // server's own formula, run in the browser on what this screen shows.
+  function liveShares(payload) {
+    if (!E || payload.phase !== 'round_active' || payload.stage !== 'pricing') return null;
+    try {
+      return E.computeLivePreview({ teams: payload.teams.map((t) => ({ ...t, extraProduction: 0, inventory: t.sellable != null ? t.sellable : t.inventory })), params: payload.params, demandPerTeam: payload.baseDemandPerTeam });
+    } catch (e) {
+      return null;
+    }
+  }
+  function renderTicker(payload) {
+    const teams = payload.teams;
+    const shares = liveShares(payload);
+    const pricing = payload.phase === 'round_active' && payload.stage === 'pricing';
     const el = $('ticker');
     el.innerHTML = '';
     teams.forEach((t) => {
-      const key = t.price + ':' + t.quantity;
+      const qty = pricing ? t.quantity : t.sellable != null ? t.sellable : t.inventory;
+      const key = t.price + ':' + qty;
       const changed = lastTicker[t.teamId] != null && lastTicker[t.teamId] !== key;
       lastTicker[t.teamId] = key;
       const sealedRow = !!t.sealed;
       const sealIco = '<span class="seal-ico" title="Frozen when the sealed window opened">' + Icons.lock + '</span>';
       const priceHtml = sealedRow ? '<span class="sealed-val">' + t.price + '</span>' + sealIco : valueHtml(t.teamId, t.price, lastPriceByTeam);
-      const qtyHtml = sealedRow ? '<span class="sealed-val">' + t.quantity + '</span>' : valueHtml(t.teamId, t.quantity, lastQtyByTeam);
+      const qtyHtml = sealedRow ? '<span class="sealed-val">' + qty + '</span>' : valueHtml(t.teamId, qty, lastQtyByTeam);
       const techHtml = valueHtml(t.teamId, t.techLevel, lastTechByTeam);
       const capHtml = valueHtml(t.teamId, t.capacityLevel, lastCapByTeam);
       const justLocked = lastLockByTeam[t.teamId] === false && t.locked === true;
       lastLockByTeam[t.teamId] = t.locked;
-
       const chgPct = changePctFor(t.teamId, t.price);
       let chgCls = 'chg-flat', chgText = '—';
       if (chgPct != null) {
-        if (chgPct > 0.05) (chgCls = 'chg-up'), (chgText = '▲ ' + chgPct.toFixed(1) + '%');
-        else if (chgPct < -0.05) (chgCls = 'chg-down'), (chgText = '▼ ' + Math.abs(chgPct).toFixed(1) + '%');
-        else chgText = '0.0%';
+        if (chgPct > 0.05) (chgCls = 'chg-up'), (chgText = '▲' + Math.min(999, chgPct).toFixed(0) + '%');
+        else if (chgPct < -0.05) (chgCls = 'chg-down'), (chgText = '▼' + Math.min(999, Math.abs(chgPct)).toFixed(0) + '%');
+        else chgText = '0%';
       }
-      const pts = lastHistory.map((h) => h.results.find((r) => r.teamId === t.teamId)).filter(Boolean).map((r) => r.price);
-      const settled = priceSettler.get(t.teamId);
-      pts.push(settled != null ? settled : t.price);
-
+      const sh = shares && shares[t.teamId];
+      const shareHtml = sh ? '<span class="share-cell ' + sh.status + '" title="Would sell ' + sh.predictedSold + ' of ' + sh.offered + '"><i style="width:' + Math.round(sh.share * 100) + '%"></i><b>' + Math.round(sh.share * 100) + '%</b></span>' : '<span class="muted">—</span>';
       const row = document.createElement('div');
       row.className = 'watchlist-row' + (sealedRow ? ' sealed' : '') + (t.teamId === myTeamId ? ' mine' : '') + (changed ? ' flash' : '') + (justLocked ? ' lock-flash' : '') + (!t.connected && !t.isBot ? ' offline' : '');
       row.innerHTML =
-        '<div class="sym"><span class="sym-dot" style="background:' + colorFor(t.teamId) + '"></span><span class="nm">' + escapeHtml(t.teamName) + '</span>' +
+        '<div class="sym"><span class="sym-dot" style="background:' + colorFor(t.teamId) + '"></span><span class="nm" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(t.teamName) + '</span>' +
         (t.teamId === myTeamId ? '<span class="badge badge-you">You</span>' : '') + (t.isBot ? '<span class="badge badge-bot">Bot</span>' : '') + '</div>' +
-        '<div>$' + priceHtml + '</div>' +
-        '<div><span class="chg ' + chgCls + '">' + chgText + '</span></div>' +
-        '<div>' + qtyHtml + '</div>' +
-        '<div>' + techHtml + ' · ' + capHtml + '</div>' +
-        '<div>' + Candles.deltaBars(pts.slice(-8)) + '</div>' +
-        '<div class="lock-cell">' + (t.lockBonus ? '<span class="lock-bonus" title="Early-lock bonus: +' + t.lockBonus + ' Competitive Score">+' + t.lockBonus + '</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '" title="' + (t.locked ? 'Locked in' : 'Not locked yet') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></div>';
+        '<div class="num" title="' + (chgPct != null ? 'vs last round: ' + chgText : '') + '">$' + priceHtml + (chgPct != null && Math.abs(chgPct) > 0.05 ? ' <span class="chg ' + chgCls + '">' + (chgPct > 0 ? '▲' : '▼') + '</span>' : '') + '</div>' +
+        '<div class="num">' + qtyHtml + '</div>' +
+        '<div>' + shareHtml + '</div>' +
+        '<div class="num">' + techHtml + ' · ' + capHtml + '</div>' +
+        '<div class="num" title="' + money(t.worth) + '">' + kmoney(t.worth) + '</div>' +
+        '<div class="lock-cell">' + (t.lockBonus ? '<span class="lock-bonus" title="Early lock-in: Apple counts this deal ' + t.lockBonus + '% better">' + t.lockBonus + '%</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '" title="' + (t.locked ? 'Locked in' : 'Not locked yet') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></div>';
       el.appendChild(row);
     });
   }
@@ -666,38 +692,33 @@
   function contribTags(c) {
     const s = c.stats || {};
     const tags = [];
-    if (s.finalPrice) tags.push('Final price ×' + s.finalPrice);
-    if (s.finalQty) tags.push('Final quantity ×' + s.finalQty);
-    if (s.finalProduction) tags.push('Production order ×' + s.finalProduction);
-    const ups = (s.techBuys || 0) + (s.capBuys || 0);
-    if (ups) tags.push(ups + ' upgrade' + (ups > 1 ? 's' : '') + ' (' + money(s.investSpent) + ')');
-    if (s.lockIns) tags.push('Locked in ×' + s.lockIns);
-    const edits = (s.priceEdits || 0) + (s.qtyEdits || 0);
-    if (edits) tags.push(edits + ' edit' + (edits > 1 ? 's' : ''));
+    if (s.adopted) tags.push('Ideas used ×' + s.adopted);
+    if (s.proposals) tags.push(s.proposals + ' proposal' + (s.proposals > 1 ? 's' : ''));
+    if (s.confirms) tags.push('Confirmed ×' + s.confirms);
+    if (s.stakes) tags.push('Invested ' + money(s.stakeSpent));
     const msgs = (s.teamMsgs || 0) + (s.globalMsgs || 0);
     if (msgs) tags.push(msgs + ' message' + (msgs > 1 ? 's' : ''));
     return tags;
   }
   function contribRowHtml(m, teamTotal, opts) {
     opts = opts || {};
-    const c = m.contribution || { total: 0, share: 0, pricing: 0, investment: 0, execution: 0, communication: 0, recent: [], stats: {} };
-    const pct = (x) => (teamTotal > 0 ? (x / teamTotal) * 100 : 0).toFixed(1) + '%';
+    const c = m.contribution || { total: 0, share: 0, ideas: 0, decisions: 0, investing: 0, communication: 0, recent: [], stats: {} };
+    const pct = (x) => (teamTotal > 0 ? ((x || 0) / teamTotal) * 100 : 0).toFixed(1) + '%';
     const tags = contribTags(c);
-    const log = (opts.logFilter ? c.recent.filter(opts.logFilter) : c.recent).slice().reverse();
+    const log = (c.recent || []).slice().reverse();
     return (
       '<div class="contrib-row' + (opts.open ? ' open' : '') + '" data-name="' + escapeHtml(m.memberName) + '">' +
       '<div class="contrib-top"><span class="nm">' + escapeHtml(m.memberName) + '</span>' +
       (m.memberName === myMemberName && opts.markMe !== false ? '<span class="badge badge-you">You</span>' : '') +
       (opts.mvp ? '<span class="mvp-tag">' + Icons.award + 'MVP</span>' : '') +
-      (m.isLeader ? '<span class="icon-slot" style="color:var(--gold)" title="Team leader">' + Icons.crown + '</span>' : '') +
-      '<span class="share">' + c.share + '%</span></div>' +
+      (m.position === 'captain' || m.isCaptain ? '<span class="icon-slot" style="color:var(--gold)" title="Captain">' + Icons.crown + '</span>' : '') +
+      '<span class="share">' + (c.share || 0) + '%</span></div>' +
       '<div class="contrib-bar">' +
-      ['pricing', 'investment', 'execution', 'communication'].map((k) => '<span style="width:' + pct(c[k]) + '; background:' + CONTRIB_COLORS[k] + '" title="' + k + ' ' + c[k] + ' pts"></span>').join('') +
+      ['ideas', 'decisions', 'investing', 'communication'].map((k) => '<span style="width:' + pct(c[k]) + '; background:' + CONTRIB_COLORS[k] + '" title="' + k + ' ' + (c[k] || 0) + ' pts"></span>').join('') +
       '</div>' +
-      '<div class="contrib-tags">' + (tags.length ? tags.map((t) => '<span class="t">' + escapeHtml(t) + '</span>').join('') : '<span class="t">No actions yet</span>') + '<span class="t" style="border-color:transparent; background:none; color:var(--ink-dim)">' + c.total + ' pts</span></div>' +
+      '<div class="contrib-tags">' + (tags.length ? tags.map((t) => '<span class="t">' + escapeHtml(t) + '</span>').join('') : '<span class="t">No actions yet</span>') + '<span class="t" style="border-color:transparent; background:none; color:var(--ink-dim)">' + (c.total || 0) + ' pts</span></div>' +
       (log.length && !opts.hideLog
-        ? (opts.alwaysLog ? '' : '<button class="contrib-toggle" type="button">' + (opts.open ? 'Hide' : 'Show') + ' activity</button>') +
-          '<div class="contrib-log"' + (opts.alwaysLog ? ' style="display:block"' : '') + '>' + log.map((e) => '<div><b>R' + e.round + '</b>' + escapeHtml(e.text) + '</div>').join('') + '</div>'
+        ? '<button class="contrib-toggle" type="button">' + (opts.open ? 'Hide' : 'Show') + ' activity</button>' + '<div class="contrib-log">' + log.map((e) => '<div><b>R' + e.round + '</b>' + escapeHtml(e.text) + '</div>').join('') + '</div>'
         : '') +
       '</div>'
     );
@@ -723,12 +744,7 @@
     }
   });
 
-  // ---------- game screen ----------
-  function renderDots(containerId, level) {
-    let html = '';
-    for (let i = 0; i < 5; i++) html += '<span class="lvl-dot' + (i < level ? ' filled' : '') + '"></span>';
-    $(containerId).innerHTML = html;
-  }
+  // ---------- header ----------
   function renderRoundTrack(round, total, phase) {
     let html = '';
     for (let i = 1; i <= total; i++) {
@@ -737,869 +753,66 @@
     }
     $('round-track').innerHTML = html;
   }
+  function updateTimer(timeLeft) {
+    lastTimeLeft = timeLeft;
+    const t = Math.max(0, timeLeft || 0);
+    const el = $('hdr-timer');
+    el.textContent = Math.floor(t / 60) + ':' + String(t % 60).padStart(2, '0');
+    el.classList.remove('warn', 'danger');
+    if (t <= 10) el.classList.add('danger');
+    else if (t <= 20) el.classList.add('warn');
+  }
 
+  // ---------- game state ----------
   function renderGameState(payload) {
     $('hdr-round').textContent = payload.round;
     $('hdr-total-rounds').textContent = payload.totalRounds;
     renderRoundTrack(payload.round, payload.totalRounds, payload.phase);
-    $('hdr-mp').textContent = payload.marketPrice ? payload.marketPrice.toFixed(0) : '—';
+    $('hdr-mp').textContent = payload.marketPrice ? Math.round(payload.marketPrice) : '—';
     if (payload.totalDemand != null) {
-      $('hdr-demand').textContent = payload.totalDemand.toLocaleString();
-      $('tip-demand').setAttribute(
-        'data-tip',
-        'Apple buys ' + payload.totalDemand.toLocaleString() + ' chips in total right now (' + payload.demandPerTeam + ' × ' + payload.teams.length + ' teams), best-scoring sellers first. This moves live: Apple buys more when the average price on the board is low, less when it is high' + (payload.baseDemandPerTeam ? ' (' + payload.baseDemandPerTeam + ' per team at a $50 average)' : '') + '.'
-      );
+      $('hdr-demand').textContent = Number(payload.totalDemand).toLocaleString('en-US');
+      $('tip-demand').setAttribute('data-tip', "Apple's order this round if prices stayed where they are on the board: " + Number(payload.totalDemand).toLocaleString('en-US') + ' chips across ' + payload.teams.length + ' companies. Cheaper deals on the board mean a bigger order.');
     }
     if (payload.timeLeft != null && lastTimeLeft == null) updateTimer(payload.timeLeft);
-    if (payload.phase === 'round_active') renderShock(payload.shock);
-
-    renderTicker(payload.teams);
+    if (payload.phase === 'round_active' && !newsHeroOn) renderShock(payload.shock);
+    renderTicker(payload);
     if (payload.phase === 'round_active' && payload.stage === 'pricing') sampleChartPoint(payload.teams);
 
-    const me = payload.teams.find((t) => t.teamId === myTeamId);
+    const me = meOf(payload);
     if (!me) return;
-
     $('hdr-me').textContent = me.teamName;
     $('bar-me-name').textContent = myMemberName || 'My team';
-    $('my-capital').textContent = money(me.capital);
-    $('my-capital').className = 'v' + (me.capital < 0 ? ' neg' : '');
-    $('my-inventory').textContent = me.inventory.toLocaleString();
-    $('my-value').textContent = money(companyValue(me));
-
-    renderDots('tech-dots', me.techLevel);
-    renderDots('cap-dots', me.capacityLevel);
-    $('tech-level').textContent = me.techLevel;
-    $('cap-level').textContent = me.capacityLevel;
-    myPerms = payload.myPerms || { price: true, lock: true, invest: true, production: true, global: true };
-    myRoleName = payload.myRole || null;
-    sealedNow = !!payload.sealed && (payload.sealedKind || 'pricing') === 'pricing'; // invest/produce hiding is not the sealed window
+    amCaptain = !!payload.amCaptain;
+    amInvestor = !!payload.amInvestor;
+    myPosition = payload.myPosition || null;
+    sealedNow = !!payload.sealed && (payload.sealedKind || 'pricing') === 'pricing';
     $('sealed-pill').hidden = !sealedNow;
     document.body.classList.toggle('is-sealed', sealedNow);
-    renderRoleBar(me);
     renderStage(payload, me);
-    const investTitle = can('invest') ? '' : (roleFor(me, 'invest') ? roleFor(me, 'invest').name + ' (' + (actingFor(me, 'invest') || 'open') + ') buys upgrades' : '');
-    $('btn-buy-tech').disabled = me.locked || me.techLevel >= 5 || !can('invest');
-    $('btn-buy-cap').disabled = me.locked || me.capacityLevel >= 5 || !can('invest');
-    $('btn-buy-tech').title = investTitle;
-    $('btn-buy-cap').title = investTitle;
-    $('btn-buy-tech-label').textContent = me.techLevel >= 5 ? 'Maxed' : 'Buy ' + money(me.nextTechCost);
-    $('btn-buy-cap-label').textContent = me.capacityLevel >= 5 ? 'Maxed' : 'Buy ' + money(me.nextCapacityCost);
-    $('btn-undo-tech').disabled = me.locked || !me.canUndoTech || !can('invest');
-    $('btn-undo-cap').disabled = me.locked || !me.canUndoCapacity || !can('invest');
-
-    const wasPricer = amILeader;
-    amILeader = can('price'); // (kept name) true = this member sets price/quantity
-    if (amILeader && !wasPricer) draftDirty = false; // just took over pricing
-    if (draftRound !== payload.round) {
-      draftRound = payload.round;
-      draftDirty = false;
-    }
-    myLeaderName = actingFor(me, 'global');
-    updateChatComposer();
+    renderStakePanel(payload, me);
     renderContribution(me);
-
-    const priceInput = $('in-price');
-    const qtyInput = $('in-qty');
-    qtyInput.max = me.sellable != null ? me.sellable : me.inventory;
-    if (payload.maxPrice) {
-      priceInput.max = payload.maxPrice;
-      $('price-tip').dataset.tip = 'Ask price per unit. Apple pays at most $' + payload.maxPrice.toLocaleString() + '.';
-    }
-    const keepDraft = !amILeader && draftDirty;
-    if (document.activeElement !== priceInput && !keepDraft && !recentlyEdited('in-price')) priceInput.value = me.price;
-    if (document.activeElement !== qtyInput && !keepDraft && !recentlyEdited('in-qty')) qtyInput.value = me.quantity;
-    priceInput.disabled = me.locked;
-    qtyInput.disabled = me.locked;
-    const solo = (me.members || []).length <= 1;
-    priceInput.classList.toggle('draft', !amILeader && !solo);
-    qtyInput.classList.toggle('draft', !amILeader && !solo);
-    renderSuggestions(me);
-    renderProduction(me);
-
-    const lockedCount = payload.teams.filter((t) => t.locked).length;
-    const nextBonus = payload.lockBonusOn && payload.lockBonusTable ? payload.lockBonusTable[lockedCount] || 0 : 0;
-    $('btn-lockin').disabled = me.locked || !can('lock');
-    $('btn-lockin-label').textContent = me.locked
-      ? 'Locked in' + (me.lockBonus ? ' · +' + me.lockBonus + ' bonus' : '')
-      : !can('lock')
-        ? (roleFor(me, 'lock') ? roleFor(me, 'lock').name : 'Sales Lead') + ' locks in'
-        : 'Lock in' + (nextBonus ? ' · +' + nextBonus + ' bonus' : '');
-    $('ticket-state').textContent = me.locked ? 'Locked' : 'Open';
-    $('ticket-state').style.color = me.locked ? 'var(--ok)' : '';
-    $('ticket-state').style.borderColor = me.locked ? 'rgba(78,159,128,.5)' : '';
-    const waiting = payload.teams.filter((t) => !t.locked).length;
-    $('lockin-status').textContent = me.locked
-      ? (waiting ? 'Waiting for ' + waiting + ' more compan' + (waiting > 1 ? 'ies' : 'y') + ' to lock in.' : 'Everyone is in. Apple is buying…')
-      : !can('lock')
-        ? (actingFor(me, 'lock') || 'Your Sales Lead') + ' locks in the order. Final once locked.'
-        : nextBonus
-          ? 'Final once locked. The next company to lock in gets +' + nextBonus + ' Competitive Score.'
-          : 'Final for this round once locked.';
-    renderRankPreview(payload.phase === 'round_active' ? payload.preview : null);
-  }
-
-  function sendInputUpdate() {
-    clearTimeout(priceTimer);
-    priceTimer = setTimeout(() => {
-      // a "make more" change still waiting? send it first so the server
-      // knows about the new chips before it clamps the quantity
-      if (prodTimer) {
-        clearTimeout(prodTimer);
-        prodTimer = null;
-        socket.emit('UPDATE_INPUT', { roomCode: myRoomCode, teamId: myTeamId, production: Math.max(0, Number($('in-prod').value) || 0) });
-      }
-      socket.emit('UPDATE_INPUT', { roomCode: myRoomCode, teamId: myTeamId, price: Number($('in-price').value) || 0, quantity: Number($('in-qty').value) || 0 });
-    }, 120);
-  }
-  // Production order is sent on its own so the server can keep "offer
-  // everything" in sync when the order changes.
-  let prodTimer = null;
-  function sendProductionUpdate() {
-    clearTimeout(prodTimer);
-    prodTimer = setTimeout(() => {
-      prodTimer = null;
-      socket.emit('UPDATE_INPUT', { roomCode: myRoomCode, teamId: myTeamId, production: Math.max(0, Number($('in-prod').value) || 0) });
-    }, 150);
-  }
-
-  // ---------- captain / suggestions ----------
-  function captainName(me) {
-    return actingFor(me, 'price') || 'your Sales Lead';
-  }
-  function renderSuggestions(me) {
-    const area = $('suggest-area');
-    const solo = (me.members || []).length <= 1;
-    if (solo) {
-      area.hidden = true;
-      return;
-    }
-    area.hidden = false;
-    area.classList.toggle('captain', amILeader);
-    const list = me.suggestions || [];
-    const open = list.filter((x) => x.status === 'open');
-    const cap = captainName(me);
-    const note = $('suggest-note');
-    const btn = $('btn-suggest');
-    if (amILeader) {
-      note.innerHTML = Icons.crown + '<span>You hold pricing authority' + (myRoleName ? ' as ' + escapeHtml(myRoleName) : '') + '.' + (open.length ? '' : ' Teammates\' proposals will appear here.') + '</span>';
-      btn.style.display = 'none';
-    } else {
-      note.innerHTML = Icons.crown + '<span>Pricing authority: <b>' + escapeHtml(cap) + '</b> (' + escapeHtml((roleFor(me, 'price') || {}).name || 'Sales Lead') + '). Enter your figures above and submit them as a proposal.</span>';
-      btn.style.display = '';
-      const p = Math.round(Number($('in-price').value) || 0), q = Math.round(Number($('in-qty').value) || 0);
-      btn.disabled = me.locked || !draftDirty;
-      $('btn-suggest-label').textContent = me.locked ? 'Order locked' : draftDirty ? 'Propose $' + p + ' × ' + q + ' to ' + cap : 'Edit the figures to propose';
-    }
-    const rows = [];
-    open.forEach((x) => {
-      const mine = x.memberName === myMemberName;
-      rows.push(
-        '<div class="sug-row">' +
-          '<span class="sug-who">' + escapeHtml(x.memberName) + (mine ? ' <span class="badge badge-you">You</span>' : '') + '</span>' +
-          '<span class="sug-val">$' + x.price + ' × ' + x.quantity + '</span>' +
-          (amILeader && !me.locked
-            ? '<span class="sug-act"><button class="btn btn-sm btn-primary" type="button" data-sug="' + x.id + '" data-act="apply">Accept</button><button class="btn btn-sm btn-ghost" type="button" data-sug="' + x.id + '" data-act="dismiss">Decline</button></span>'
-            : '<span class="sug-status">' + (mine ? 'Pending review' : 'Pending') + '</span>') +
-          '</div>'
-      );
-    });
-    if (!amILeader) {
-      const last = list.filter((x) => x.memberName === myMemberName && x.status !== 'open').slice(-1)[0];
-      if (last && !open.some((x) => x.memberName === myMemberName)) {
-        rows.push('<div class="sug-row done"><span class="sug-who">Your last proposal</span><span class="sug-val">$' + last.price + ' × ' + last.quantity + '</span><span class="sug-status ' + last.status + '">' + (last.status === 'applied' ? 'Accepted' : 'Declined') + '</span></div>');
-      }
-    }
-    $('suggest-list').innerHTML = rows.join('');
-  }
-  function appendSuggestNotice(msg) {
-    const row = document.createElement('div');
-    row.className = 'chat-msg suggest-notice';
-    row.innerHTML = '<span class="act-icon">' + Icons.send + '</span><span>' + escapeHtml(msg.text) + '</span>';
-    appendRow(chatLogEl('team'), row);
-  }
-
-  // ---------- production panel ----------
-  // "Your chips this round": a bar instead of a wall of numbers.
-  //   [ in stock | new (normal cost) | new (overtime) | room left ]
-  // plus one plain sentence about profit per chip. Reads the boxes, so a
-  // teammate's draft shows its own numbers.
-  function renderProduction(me) {
-    if (me.unitCost == null) return;
-    const prodIn = $('in-prod');
-    const maxExtra = me.maxExtraProduction || 0;
-    prodIn.max = maxExtra;
-    if ((document.activeElement !== prodIn || !can('production')) && !recentlyEdited('in-prod')) prodIn.value = me.extraProduction || 0;
-    prodIn.disabled = me.locked || !can('production');
-    document.querySelectorAll('.stepper .step').forEach((b) => (b.disabled = me.locked || (b.dataset.for === 'in-prod' && !can('production'))));
-    $('btn-sell-all').disabled = me.locked;
-    const extraRaw = Number(prodIn.value);
-    const extra = Math.max(0, Math.min(Number.isFinite(extraRaw) ? Math.round(extraRaw) : 0, maxExtra));
-    const normalLeft = Math.max(0, (me.standardCapacity || 0) - (me.producedThisRound || 0));
-    const normal = Math.min(extra, normalLeft), ot = extra - normal;
-    const total = Math.max(1, me.inventory + maxExtra);
-    const pct = (n) => (100 * n) / total + '%';
-    $('bar-stock').style.width = pct(me.inventory);
-    $('bar-new').style.width = pct(normal);
-    $('bar-ot').style.width = pct(ot);
-    const otLine = $('bar-otline');
-    otLine.style.display = normalLeft < maxExtra ? '' : 'none';
-    otLine.style.left = pct(me.inventory + normalLeft);
-    const have = me.inventory + extra;
-    $('chip-legend').innerHTML =
-      '<span><i class="k stock"></i>Inventory <b>' + me.inventory + '</b></span>' +
-      (extra ? '<span><i class="k new"></i>Scheduled <b>' + extra + '</b>' + (ot ? ' <span class="otx">(' + ot + ' overtime)</span>' : '') + '</span>' : '') +
-      '<span class="room">' + (maxExtra - extra > 0 ? 'Capacity left <b>' + (maxExtra - extra) + '</b>' : 'At full capacity') + '</span>';
-    const cost = Math.round(normal * me.unitCost + ot * me.unitCost * 1.5);
-    $('prod-cost').textContent = extra ? money(cost) : '';
-    $('my-prodcost').textContent = money((me.forcedCostThisRound || 0) + (me.extraProductionCost || 0));
-    // quantity can't go past what you'll have
-    $('in-qty').max = have;
-    // profit per chip, in words
-    const pv = Number($('in-price').value);
-    const price = $('in-price').value !== '' && Number.isFinite(pv) ? pv : me.price;
-    const keep = price - me.unitCost;
-    const line = $('profit-line');
-    line.classList.toggle('neg', keep < 0);
-    line.innerHTML =
-      'Unit cost <b>' + money2(me.unitCost) + '</b> · Unit margin at $' + price + ': ' +
-      (keep > 0
-        ? '<b class="pos">+' + money2(keep) + '</b>'
-        : keep === 0
-          ? '<b>$0.00</b> (break-even)'
-          : '<b class="neg">−' + money2(-keep) + '</b>. Every unit sold loses money.');
-  }
-
-
-  function updateTimer(timeLeft) {
-    lastTimeLeft = timeLeft;
-    const m = Math.max(0, Math.floor(timeLeft / 60));
-    const s = Math.max(0, timeLeft % 60);
-    const el = $('hdr-timer');
-    el.textContent = m + ':' + String(s).padStart(2, '0');
-    el.classList.remove('warn', 'danger');
-    if (timeLeft <= 20) el.classList.add('danger');
-    else if (timeLeft <= 60) el.classList.add('warn');
-  }
-
-  // ---------- celebration ----------
-  function triggerCelebration(revenue) {
-    Sound.victory();
-    const overlay = $('celebration-overlay');
-    const rain = $('money-rain');
-    rain.innerHTML = '';
-    for (let i = 0; i < 28; i++) {
-      const span = document.createElement('span');
-      span.className = 'money-particle' + (i % 3 === 0 ? ' alt' : '');
-      span.style.left = Math.random() * 100 + '%';
-      span.style.animationDuration = 1.6 + Math.random() * 1.4 + 's';
-      span.style.animationDelay = Math.random() * 0.6 + 's';
-      rain.appendChild(span);
-    }
-    $('celebration-sub').textContent = money(revenue) + ' revenue, the most of any team';
-    overlay.classList.add('active');
-    setTimeout(() => {
-      overlay.classList.remove('active');
-      rain.innerHTML = '';
-    }, 3200);
-  }
-
-  // ---------- results ----------
-  function renderResults(payload) {
-    Sound.results();
-    $('res-round').textContent = payload.round;
-    $('res-mp').textContent = payload.marketPrice.toFixed(0);
-    const shockEl = $('res-shock-banner');
-    if (payload.shock) {
-      shockEl.classList.add('active');
-      fillShock('res-', payload.shock);
-    } else shockEl.classList.remove('active');
-
-    const body = $('res-table-body');
-    body.innerHTML = '';
-    payload.results.forEach((r, idx) => {
-      const tr = document.createElement('tr');
-      if (r.teamId === myTeamId) tr.classList.add('me');
-      if (idx === 0) tr.classList.add('winner');
-      const prev = lastHistory.length > 1 ? lastHistory[lastHistory.length - 2].results.find((x) => x.teamId === r.teamId) : null;
-      let valCls = '';
-      if (prev && prev.companyValue != null && r.companyValue != null) valCls = r.companyValue > prev.companyValue ? 'chg-up' : r.companyValue < prev.companyValue ? 'chg-down' : '';
-      tr.innerHTML =
-        '<td><b>' + (idx === 0 ? '<span class="star-icon">' + Icons.star + '</span> ' : '') + escapeHtml(r.teamName) + '</b></td>' +
-        '<td>$' + r.price + '</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
-        '<td>' + (r.unitsMade != null ? r.unitsMade : '—') + '</td><td>' + (r.productionCost != null ? money(r.productionCost) : '—') + '</td>' +
-        '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + (r.profit != null ? money(r.profit) : '—') + '</td>' +
-        '<td>' + r.unsoldInventory + '</td>' +
-        '<td class="' + valCls + '">' + (r.companyValue != null ? money(r.companyValue) : '—') + '</td>';
-      body.appendChild(tr);
-    });
-    const myIdx = payload.results.findIndex((r) => r.teamId === myTeamId);
-    const mine = payload.results[myIdx];
-    $('res-my-rank').textContent = mine ? '#' + (myIdx + 1) : '—';
-    $('res-my-rev').textContent = mine ? money(mine.revenue) : '—';
-    $('res-my-value').textContent = mine && mine.companyValue != null ? money(mine.companyValue) : '—';
-    $('res-waiting-text').textContent = payload.isFinalRound ? 'Tallying final Company Values…' : 'Round ' + (payload.round + 1) + ' opens automatically in a few seconds.';
-    renderRoundContribution(payload.round);
-    renderSettlement(payload);
-    renderStandings(payload);
-
-    if (mine && myIdx === 0 && mine.revenue > 0) setTimeout(() => triggerCelebration(mine.revenue), 600 + payload.results.length * 500);
-  }
-  function renderRoundContribution(round) {
-    const el = $('res-contrib');
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    if (!me) return (el.innerHTML = '');
-    const members = me.members || [];
-    const rows = members.map((m) => {
-      const acts = ((m.contribution && m.contribution.recent) || []).filter((e) => e.round === round);
-      return (
-        '<div class="contrib-row open"><div class="contrib-top"><span class="nm">' + escapeHtml(m.memberName) + '</span>' +
-        (m.memberName === myMemberName ? '<span class="badge badge-you">You</span>' : '') +
-        '<span class="pts" style="margin-left:auto">' + acts.length + ' action' + (acts.length === 1 ? '' : 's') + '</span></div>' +
-        '<div class="contrib-log">' + (acts.length ? acts.map((e) => '<div>' + escapeHtml(e.text) + '</div>').join('') : '<div>No decisions this round</div>') + '</div></div>'
-      );
-    });
-    el.innerHTML = rows.join('');
-  }
-
-  // ---------- game over ----------
-  function renderGameOver(payload) {
-    if (payload.winner && payload.winner.teamId === myTeamId) Sound.victory();
-    else Sound.results();
-    $('final-winner-banner').textContent = payload.winner ? payload.winner.teamName + ' wins' : 'Game over';
-    const el = $('final-leaderboard');
-    el.innerHTML = '';
-    payload.leaderboard.forEach((t, idx) => {
-      const mvp = (t.contributions || []).slice().sort((a, b) => b.total - a.total)[0];
-      const row = document.createElement('div');
-      row.className = 'leaderboard-row' + (idx === 0 ? ' first' : '');
-      row.innerHTML =
-        '<div class="rank">' + (idx === 0 ? Icons.star : '') + (idx + 1) + '</div>' +
-        '<div class="name"><b>' + escapeHtml(t.teamName) + '</b>' + (t.teamId === myTeamId ? ' <span class="badge badge-you">You</span>' : '') +
-        '<div class="breakdown">Cash ' + money(t.capital) + ' + ' + t.inventory + ' chips (' + money(t.inventory * 10) + ') + upgrades ' + money((t.upgradeBook || 0) * 0.5) + ' (Tech ' + t.techLevel + ', Capacity ' + t.capacityLevel + ')' +
-        (t.totals ? ' · revenue ' + money(t.totals.revenue) + ', production ' + money(t.totals.productionCost) : '') +
-        (mvp && mvp.total > 0 ? ' · MVP ' + escapeHtml(mvp.memberName) : '') + '</div></div>' +
-        '<div class="value">' + money(t.companyValue) + '</div>';
-      el.appendChild(row);
-    });
-    const mine = payload.leaderboard.find((t) => t.teamId === myTeamId);
-    const fc = $('final-contrib');
-    if (mine && mine.contributions && mine.contributions.length) {
-      const sorted = mine.contributions.slice().sort((a, b) => b.total - a.total);
-      const total = sorted.reduce((s, m) => s + m.total, 0);
-      fc.innerHTML = sorted.map((m, i) => contribRowHtml({ memberName: m.memberName, contribution: m }, total, { mvp: i === 0 && m.total > 0 && sorted.length > 1 })).join('');
-    } else fc.innerHTML = '<div class="empty-state">No contribution data.</div>';
-    lastHistory = payload.history || [];
-    lastCandles = payload.candles || null;
-    renderCharts(lastHistory);
-  }
-
-  // ---------- post-match charts + CSV ----------
-  // All three are candle charts: red = closed higher than the round before,
-  // blue = lower. Company value uses the server's intra-round high/low.
-  let lastCandles = null;
-  function destroyCharts() {
-    ['chart-value', 'chart-price'].forEach((id) => {
-      const el = $(id);
-      if (el) el.innerHTML = '';
-    });
-  }
-  function renderCharts(history) {
-    destroyCharts();
-    if (!history || !history.length || typeof Candles === 'undefined') return;
-    const rounds = history.length;
-    const teamIds = [], teamMeta = {};
-    history.forEach((h) =>
-      h.results.forEach((r) => {
-        if (!(r.teamId in teamMeta)) teamIds.push(r.teamId);
-        teamMeta[r.teamId] = r.teamName;
-      })
-    );
-    const pick = (id, f) => history.map((h) => {
-      const r = h.results.find((x) => x.teamId === id);
-      return r ? f(r) : null;
-    });
-    // company value: IPO + one candle per round
-    const valueLabels = ['IPO'].concat(history.map((h) => 'R' + h.round));
-    Candles.board(
-      $('chart-value'),
-      teamIds.map((id) => {
-        const srv = lastCandles && lastCandles[id];
-        const candles = srv && srv.length
-          ? srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold }))
-          : Candles.fromSeries(pick(id, (r) => r.companyValue), { offset: 1, first: lastState ? lastState.startingCapital : null });
-        return { id, name: teamMeta[id], color: colorFor(id), me: id === myTeamId, candles };
-      }),
-      { slots: rounds + 1, labels: valueLabels, height: 120, minSpan: 500 }
-    );
-    // price each team charged
-    Candles.board(
-      $('chart-price'),
-      teamIds.map((id) => ({ id, name: teamMeta[id], color: colorFor(id), me: id === myTeamId, candles: Candles.fromSeries(pick(id, (r) => r.price)) })),
-      { slots: rounds, labels: history.map((h) => 'R' + h.round), height: 96, minSpan: 10, fmt: (v) => '$' + Math.round(v), change: 'abs' }
-    );
-    // market price: a single chart
-    const mp = $('chart-mp');
-    if (mp) Candles.chart(mp, Candles.fromSeries(history.map((h) => h.marketPrice)), { slots: rounds, labels: history.map((h) => 'R' + h.round), minSpan: 10, fmt: (v) => '$' + Math.round(v) });
-  }
-
-  function downloadMatchCSV() {
-    if (!lastHistory || !lastHistory.length) return;
-    const rows = [['round', 'marketPrice', 'appleDemandPerTeam', 'shockTitle', 'teamName', 'price', 'unitCost', 'unitsMade', 'productionCost', 'quantityOffered', 'quantitySold', 'revenue', 'profit', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
-    lastHistory.forEach((h) =>
-      h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.demandPerTeam, h.shock ? h.shock.title : '', r.teamName, r.price, r.unitCost, r.unitsMade, r.productionCost, r.quantityOffered, r.quantitySold, r.revenue, r.profit, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore]))
-    );
-    const csv = rows.map((row) => row.map((cell) => { const s = String(cell == null ? '' : cell); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'msx-match-' + (myRoomCode || 'data') + '.csv';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }
-  $('btn-download-csv').addEventListener('click', downloadMatchCSV);
-
-  // ---------- chat ----------
-  function chatLogEl(channel) {
-    return $(channel === 'global' ? 'chat-log-global' : 'chat-log-team');
-  }
-  function appendRow(log, row) {
-    const empty = log.querySelector('.chat-empty');
-    if (empty) empty.remove();
-    log.appendChild(row);
-    log.scrollTop = log.scrollHeight;
-  }
-  function appendChatBubble(msg) {
-    const log = chatLogEl(msg.channel);
-    const row = document.createElement('div');
-    const isHost = msg.name === 'HOST' && !msg.teamId;
-    row.className = 'chat-msg' + (isHost ? ' host' : '');
-    const color = msg.channel === 'team' ? colorFor(msg.name) : colorFor(msg.teamId || msg.name);
-    const who = isHost ? 'Host' : escapeHtml(msg.name) + (msg.actor ? ' <small>' + escapeHtml(msg.actor) + '</small>' : '');
-    row.innerHTML = '<span class="who" style="color:' + color + '">' + who + '</span>' + escapeHtml(msg.text);
-    appendRow(log, row);
-  }
-  function appendKillfeed(msg) {
-    const log = chatLogEl(msg.channel);
-    const row = document.createElement('div');
-    row.className = 'chat-msg system act-' + (msg.actionType || '');
-    const icon = Icons[ACTION_ICON[msg.actionType]] || Icons.trending;
-    row.innerHTML = '<span class="act-icon">' + icon + '</span><span><b>' + escapeHtml(msg.name) + '</b>' + (msg.actor ? ' (' + escapeHtml(msg.actor) + ')' : '') + ' ' + escapeHtml(msg.text) + '</span>';
-    appendRow(log, row);
-  }
-  function appendBlockedNotice(reason) {
-    Sound.error();
-    const row = document.createElement('div');
-    row.className = 'chat-msg notice';
-    row.textContent = reason;
-    appendRow(chatLogEl(activeChannel === 'global' ? 'global' : 'team'), row);
-  }
-  function routeChatMessage(msg, replay) {
-    if (msg.kind === 'system') appendKillfeed(msg);
-    else if (msg.kind === 'suggest') {
-      appendSuggestNotice(msg);
-      if (replay !== true && msg.suggestionId && amILeader) {
-        Sound.tick();
-        const area = $('suggest-area');
-        if (area && !area.hidden) Juice.squish(area);
-      }
-    } else appendChatBubble(msg);
-  }
-  function updateChatComposer() {
-    document.querySelectorAll('.channel-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.channel === activeChannel));
-    const isChat = activeChannel !== 'contrib';
-    $('comms-chat').style.display = isChat ? '' : 'none';
-    $('comms-contrib').style.display = isChat ? 'none' : '';
-    if (!isChat) return;
-    chatLogEl('team').style.display = activeChannel === 'team' ? '' : 'none';
-    chatLogEl('global').style.display = activeChannel === 'global' ? '' : 'none';
-    const input = $('chat-input');
-    const canPost = activeChannel === 'team' || can('global');
-    input.disabled = !canPost;
-    $('btn-chat-send').disabled = !canPost;
-    input.placeholder = activeChannel === 'team' ? 'Message your team' : canPost ? 'Negotiate with every company' : 'Only your company\'s spokesperson can post here';
-    const hint = $('channel-hint');
-    if (activeChannel !== 'global') hint.innerHTML = '';
-    else if (can('global')) hint.innerHTML = Icons.crown + '<span>You speak for your company here' + (myRoleName ? ' (' + escapeHtml(myRoleName) + ')' : '') + '.</span>';
-    else if (myLeaderName) hint.innerHTML = Icons.crown + '<span><b>' + escapeHtml(myLeaderName) + '</b> speaks for your company here. You can read along.</span>';
-    else hint.innerHTML = '<span>Only your company\'s spokesperson can post here.</span>';
-  }
-  function switchChannel(channel) {
-    activeChannel = ['team', 'global', 'contrib'].includes(channel) ? channel : 'team';
+    renderQuickChips(payload, me);
+    const online = (me.members || []).filter((m) => m.connected).length;
+    $('chat-online').textContent = (me.members || []).length > 1 ? online + ' of ' + me.members.length + ' online' : 'Just you';
     updateChatComposer();
   }
-  function sendChat() {
-    const input = $('chat-input');
-    if (input.disabled) return;
-    const text = input.value.trim();
-    if (!text) return;
-    Sound.tick();
-    socket.emit('CHAT_MESSAGE', { roomCode: myRoomCode, teamId: myTeamId, channel: activeChannel, text });
-    input.value = '';
-  }
 
-  // ---------- wire up ----------
-  function invest(kind, btnId) {
-    Sound.buy();
-    Juice.squish($(btnId));
-    Juice.burst($(btnId), { color: 'var(--gold)' });
-    socket.emit('TEAM_INVEST', { roomCode: myRoomCode, teamId: myTeamId, kind });
-  }
-  function undo(kind, btnId) {
-    Sound.undo();
-    Juice.squish($(btnId));
-    socket.emit('TEAM_UNDO_INVEST', { roomCode: myRoomCode, teamId: myTeamId, kind });
-  }
-  $('btn-buy-tech').addEventListener('click', () => invest('tech', 'btn-buy-tech'));
-  $('btn-buy-cap').addEventListener('click', () => invest('capacity', 'btn-buy-cap'));
-  $('btn-undo-tech').addEventListener('click', () => undo('tech', 'btn-undo-tech'));
-  $('btn-undo-cap').addEventListener('click', () => undo('capacity', 'btn-undo-cap'));
-  function onOfferInput() {
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    if (me) renderProduction(me);
-    if (amILeader) return sendInputUpdate();
-    draftDirty = true;
-    if (me) renderSuggestions(me);
-  }
-
-  $('in-price').addEventListener('input', () => {
-    localEditAt['in-price'] = Date.now();
-    onOfferInput();
-  });
-  $('in-qty').addEventListener('input', () => {
-    localEditAt['in-qty'] = Date.now();
-    onOfferInput();
-  });
-  $('btn-suggest').addEventListener('click', () => {
-    const price = Math.round(Number($('in-price').value));
-    const quantity = Math.round(Number($('in-qty').value));
-    if (!Number.isFinite(price) || !Number.isFinite(quantity)) return;
-    const btn = $('btn-suggest');
-    btn.disabled = true;
-    socket.emit('TEAM_SUGGEST', { roomCode: myRoomCode, teamId: myTeamId, price, quantity }, (res) => {
-      if (!res || !res.ok) {
-        appendBlockedNotice((res && res.error) || 'Could not submit the proposal.');
-        btn.disabled = false;
-        return;
-      }
-      Sound.click();
-      Juice.squish(btn);
-      draftDirty = false;
-      if (lastState) renderGameState(lastState);
-    });
-  });
-  $('suggest-list').addEventListener('click', (e) => {
-    const b = e.target.closest('[data-sug]');
-    if (!b) return;
-    b.disabled = true;
-    socket.emit('TEAM_SUGGEST_RESOLVE', { roomCode: myRoomCode, teamId: myTeamId, suggestionId: b.dataset.sug, action: b.dataset.act }, (res) => {
-      if (!res || !res.ok) appendBlockedNotice((res && res.error) || 'That proposal is no longer open.');
-      else if (b.dataset.act === 'apply') Sound.click();
-    });
-  });
-  $('in-prod').addEventListener('input', () => {
-    localEditAt['in-prod'] = Date.now();
-    sendProductionUpdate();
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    if (me) renderProduction(me);
-  });
-  // − / + buttons next to every box
-  document.querySelectorAll('.stepper .step').forEach((b) =>
-    b.addEventListener('click', () => {
-      const input = $(b.dataset.for);
-      if (!input || input.disabled) return;
-      const max = input.max !== '' ? Number(input.max) : Infinity;
-      const min = input.min !== '' ? Number(input.min) : 0;
-      input.value = Math.max(min, Math.min(max, (Number(input.value) || 0) + Number(b.dataset.step)));
-      localEditAt[input.id] = Date.now();
-      Sound.tick();
-      if (input.id === 'in-prod') {
-        sendProductionUpdate();
-        const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-        if (me) renderProduction(me);
-      } else onOfferInput();
-    })
-  );
-  $('btn-sell-all').addEventListener('click', () => {
-    const q = $('in-qty');
-    if (q.disabled) return;
-    q.value = Number(q.max) || 0;
-    localEditAt['in-qty'] = Date.now();
-    Sound.tick();
-    onOfferInput();
-  });
-  // leaving a box snaps it into range, so it shows what will be used
-  ['in-price', 'in-qty', 'in-prod'].forEach((id) =>
-    $(id).addEventListener('change', () => {
-      const el = $(id);
-      const v = Number(el.value);
-      if (el.value === '' || !Number.isFinite(v)) return;
-      const max = el.max !== '' ? Number(el.max) : v;
-      const c = Math.max(Number(el.min) || 0, Math.min(Math.round(v), max));
-      if (c !== v) {
-        el.value = c;
-        if (id === 'in-prod') sendProductionUpdate();
-        else onOfferInput();
-      }
-    })
-  );
-  $('btn-lockin').addEventListener('click', () => {
-    const meNow = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    const useTeam = !amILeader && meNow;
-    const price = useTeam ? meNow.price : Number($('in-price').value) || 0;
-    const qty = useTeam ? meNow.quantity : Number($('in-qty').value) || 0;
-    let warning = null;
-    if (qty === 0 && price === 0) warning = "Your price is $0 and you're offering 0 chips. Apple can't buy anything from you this round.";
-    else if (qty === 0) warning = "You're offering 0 chips. Apple can't buy anything from you this round.";
-    else if (price === 0) warning = 'Your price is $0. Apple would get your chips for free.';
-    else {
-      const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-      if (me && me.unitCost && price < me.unitCost) warning = 'Your price ($' + price + ') is below what each chip costs you to make (' + money2(me.unitCost) + '). Every chip you sell loses money.';
-    }
-    const doLock = () => {
-      Sound.lockIn();
-      Juice.squish($('btn-lockin'));
-      Juice.burst($('btn-lockin'), { color: 'var(--ok)', count: 10 });
-      socket.emit('LOCK_IN', { roomCode: myRoomCode, teamId: myTeamId });
-    };
-    if (warning) return showConfirm('Lock in anyway?', warning, 'Lock in anyway', doLock);
-    doLock();
-  });
-  $('btn-chat-send').addEventListener('click', sendChat);
-  $('chat-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') sendChat();
-  });
-  document.querySelectorAll('.channel-tab').forEach((btn) =>
-    btn.addEventListener('click', () => {
-      Sound.click();
-      switchChannel(btn.dataset.channel);
-    })
-  );
-
-  // ---------- socket events ----------
-  socket.on('HISTORY_SYNC', ({ history }) => {
-    lastHistory = history || [];
-  });
-  socket.on('LOBBY_UPDATE', (payload) => {
-    if (!myTeamId || !payload.teams.some((t) => t.teamId === myTeamId)) return;
-    if (payload.phase === 'lobby') {
-      lastHistory = [];
-      resetLiveChart();
-    }
-    renderLobby(payload);
-    routeScreen(payload.phase);
-  });
-  socket.on('STATE_SYNC', (payload) => {
-    if (!myTeamId) return;
-    if (!payload.teams.some((t) => t.teamId === myTeamId)) return;
-    lastState = payload;
-    if (payload.timeLeft != null) lastTimeLeft = payload.timeLeft;
-    if (payload.phase === 'draft') {
-      renderDraft(payload);
-      routeScreen('draft');
-      if (payload.timeLeft != null) updateDraftTimer(payload.timeLeft);
-    } else renderGameState(payload);
-    setPhaseClasses(payload.phase);
-    if (payload.phase === 'round_active') routeScreen('round_active');
-    if (payload.phase === 'round_results') renderRoundContribution(payload.round);
-    analyst.update(analystState());
-  });
-  socket.on('ROUND_STARTING', () => {
-    routeScreen('round_active');
-    showShockLoading();
-  });
-  socket.on('ROUND_START', (payload) => {
-    lastTicker = {};
-    closeReveal();
-    routeScreen('round_active');
-    if (payload && payload.timeLeft != null) updateTimer(payload.timeLeft);
-    if (payload && payload.shock) {
-      renderShock(payload.shock);
-      Sound.shock();
-      Juice.shake($('shock-banner'));
-    }
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    phaseBanner('Round ' + payload.round + ' of ' + (payload.totalRounds || (lastState && lastState.totalRounds) || 6), 'Briefing', STAGE_COPY.briefing.banner, myRoleKey(me));
-  });
-  socket.on('STAGE_START', (p) => {
-    currentStageLength = p.timeLeft || currentStageLength;
-    updateTimer(p.timeLeft);
-    updateStageBar(p.timeLeft);
-    hideLastCall();
-    if (p.stage === 'pricing') {
-      currentStage = 'pricing';
-      resetLiveChart(); // the price chart starts when pricing opens
-    }
-    if (p.stage === 'briefing') return; // ROUND_START already announced it
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    const copy = STAGE_COPY[p.stage];
-    if (!copy) return;
-    // phones: bring the phase card into view (it sits at the top on narrow screens)
-    if (window.innerWidth <= 860 && document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
-      const bar = $('session-bar');
-      const pos = getComputedStyle(bar).position;
-      const offset = pos === 'fixed' || pos === 'sticky' ? bar.offsetHeight : 0;
-      const y = $('stage-track').getBoundingClientRect().top + window.scrollY - offset - 8;
-      window.scrollTo({ top: Math.max(0, y), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    }
-    const show = () => phaseBanner('Phase ' + (p.index + 1) + ' of 4', copy.name, copy.banner, stageOwnerKey(me, p.stage));
-    // after a reveal, wait for it to close so the two don't overlap
-    if (revealOpen) {
-      const wait = setInterval(() => {
-        if (!revealOpen) {
-          clearInterval(wait);
-          show();
-        }
-      }, 150);
-    } else show();
-  });
-  socket.on('STAGE_REVEAL', showStageReveal);
-  socket.on('STAGE_LAST_CALL', showLastCall);
-  socket.on('DRAFT_START', (p) => {
-    draftStrategies = {};
-    (p.strategies || []).forEach((s) => (draftStrategies[s.key] = s));
-    $('strategy-cards').dataset.built = '';
-    draftRevealed = false;
-    document.body.classList.remove('draft-revealed');
-    routeScreen('draft');
-    updateDraftTimer(p.timeLeft);
-    Sound.shock();
-  });
-  socket.on('DRAFT_REVEAL', (p) => {
-    draftRevealed = true;
-    document.body.classList.add('draft-revealed');
-    const picks = (p.picks || []).slice().sort((a, b) => (a.teamId === myTeamId ? -1 : b.teamId === myTeamId ? 1 : 0));
-    const html = picks
-      .map((t, i) => revealCard(t, '<div class="rc-art">' + Art.card(t.strategy) + '</div><div class="rc-big rc-strat">' + escapeHtml(t.name) + '</div>', i))
-      .join('');
-    openReveal('Strategy draft closed', 'Every company’s strategy', html, 5000);
-    Sound.shock();
-  });
-  socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
-    if (stage === 'draft') return updateDraftTimer(timeLeft);
-    updateStageBar(timeLeft);
-    updateTimer(timeLeft);
-    if (lastState) lastState.timeLeft = timeLeft;
-    if (lastTeamsSnapshot && currentStage === 'pricing') sampleChartPoint(lastTeamsSnapshot);
-    analyst.update(analystState());
-  });
-  socket.on('ROUND_RESULT', (payload) => {
-    if (!lastHistory.length || lastHistory[lastHistory.length - 1].round !== payload.round) lastHistory.push(payload);
-    renderResults(payload);
-    routeScreen('round_results');
-  });
-  socket.on('GAME_OVER', (payload) => {
-    renderGameOver(payload);
-    routeScreen('game_over');
-  });
-  socket.on('CHAT_MESSAGE', (m) => {
-    routeChatMessage(m);
-    if (!document.body.classList.contains('chat-open') && document.body.dataset.stage && m && m.channel === 'team') $('chat-dot').classList.add('on');
-  });
-  socket.on('CHAT_BLOCKED', ({ reason }) => appendBlockedNotice(reason || 'Message blocked.'));
-  socket.on('MARKET_SEALED', () => {
-    Sound.tick();
-    const pill = $('sealed-pill');
-    pill.hidden = false;
-    Juice.squish(pill);
-  });
-  socket.on('CHAT_SYNC', (payload) => {
-    chatLogEl('team').innerHTML = '<div class="chat-empty">Plan privately here. Only your teammates can read this channel.</div>';
-    chatLogEl('global').innerHTML = '<div class="chat-empty">Every team reads this. Each team\'s leader can post, and every lock-in and upgrade shows up here.</div>';
-    (payload.team || []).forEach((m) => routeChatMessage(m, true));
-    (payload.global || []).forEach((m) => routeChatMessage(m, true));
-  });
-  socket.on('ROOM_CLOSED', ({ reason }) => {
-    showConfirm('Room closed', reason || 'The host has closed this room.', 'OK', backToJoin, { noCancel: true, neutral: true });
-  });
-  socket.on('KICKED', ({ reason }) => {
-    showConfirm('Removed from the room', reason || 'The host removed your team from this room.', 'OK', backToJoin, { noCancel: true, neutral: true });
-  });
-
-  // Tooltips: hover on desktop; tap to toggle on touch.
-  document.addEventListener('click', (e) => {
-    const tip = e.target.closest('.info-tip');
-    if (tip) {
-      e.stopPropagation();
-      document.querySelectorAll('.info-tip.show').forEach((o) => o !== tip && o.classList.remove('show'));
-      tip.classList.toggle('show');
-    } else {
-      document.querySelectorAll('.info-tip.show').forEach((o) => o.classList.remove('show'));
-    }
-  });
-
-  function updateSoundToggleIcon() {
-    const btn = $('btn-sound-toggle');
-    const on = Sound.isEnabled();
-    btn.classList.toggle('muted', !on);
-    btn.querySelector('.icon-slot').innerHTML = on ? Icons.volume : Icons.volumeOff;
-  }
-  $('btn-sound-toggle').addEventListener('click', () => {
-    Sound.setEnabled(!Sound.isEnabled());
-    if (Sound.isEnabled()) Sound.click();
-    updateSoundToggleIcon();
-  });
-
-
-  // ---------- staged round flow ----------
-  // A round runs in four phases that every company plays at the same time:
-  // Briefing -> Invest -> Produce -> Pricing, then Settlement. Each phase
-  // shows only its own controls, with one card that says what to do.
+  // ---------- phases ----------
   const STAGE_ORDER = ['briefing', 'invest', 'produce', 'pricing'];
-  const STAGE_PERM = { briefing: null, invest: 'invest', produce: 'production', pricing: 'lock' };
   const STAGE_COPY = {
-    briefing: {
-      name: 'Briefing',
-      title: 'Read the market',
-      you: "Read this round's news and check the order board. Press Ready when your team is set.",
-      banner: 'Read the news and agree a plan',
-      ready: 'Ready'
-    },
-    invest: {
-      name: 'Invest',
-      title: 'Upgrade the fab?',
-      you: 'Vote below. Rivals see your choice only when this phase ends.',
-      crew: 'confirms the team vote. Rivals see the result only when this phase ends.',
-      banner: 'Tech or Capacity? Choices stay hidden until the phase ends',
-      ready: 'Done investing'
-    },
-    produce: {
-      name: 'Produce',
-      title: 'How many chips?',
-      you: '50 chips are made automatically. Vote on how many extra to make.',
-      crew: 'confirms the team vote. 50 chips are made automatically.',
-      banner: 'How many chips will you make? Hidden until the phase ends',
-      ready: 'Production set'
-    },
-    pricing: {
-      name: 'Pricing',
-      title: 'Set your price',
-      you: 'Vote on a price. The leading option shows on the board live. In the last seconds the board is sealed.',
-      crew: 'locks in the team vote. The leading option shows on the board live.',
-      banner: 'Price, quantity, lock in. Early locks score a bonus',
-      ready: null
-    }
+    briefing: { name: 'Briefing', title: 'Read the market', text: 'Read the news and the board, then agree a plan in the team chat.', banner: 'Read the news and agree a plan' },
+    invest: { name: 'Invest', title: 'Upgrade the fab?', text: 'Tech: Apple values your chips more. Capacity: cheaper chips, and more of them. Rivals see your choice when this phase ends.', banner: 'Tech or Capacity? Hidden until the phase ends' },
+    produce: { name: 'Produce', title: 'How many chips?', text: '50 chips are made automatically. Choose how many extra to make. Unsold chips keep only half of what they cost.', banner: 'How many chips? Hidden until the phase ends' },
+    pricing: { name: 'Pricing', title: 'Set your price', text: "The captain's price shows on the board live. A better deal wins a bigger slice of Apple's order. The last 15 seconds are sealed.", banner: 'Set your price. Early lock-ins get a better deal' }
   };
+  const POS_EMBLEM = { captain: 'ceo', investor: 'investment', advisor: 'intel' };
   let currentStage = null;
   let currentStageLength = 0;
   let heroEmblemKey = null;
-  function myRoleKey(me) {
-    const r = ((me && me.roles) || []).find((x) => x.holderName === myMemberName);
-    return r ? r.key : ((me && me.roles && me.roles.length === 1 && me.roles[0].key) || 'ceo');
-  }
-  function stageOwnerKey(me, stage) {
-    const perm = STAGE_PERM[stage];
-    if (!perm) return myRoleKey(me);
-    const r = roleFor(me, perm);
-    return r ? r.key : 'ceo';
-  }
   function renderStage(payload, me) {
     const stage = payload.phase === 'round_active' ? payload.stage || null : null;
     document.body.dataset.stage = stage || '';
     if (!stage) return;
-    if (stage !== currentStage) hideLastCall();
     currentStage = stage;
     if (payload.stageLength) currentStageLength = payload.stageLength;
     const idx = STAGE_ORDER.indexOf(stage);
@@ -1610,61 +823,35 @@
       el.classList.toggle('now', j === idx);
     });
     const copy = STAGE_COPY[stage];
-    const perm = STAGE_PERM[stage];
-    const mine = !perm || can(perm);
-    const owner = perm ? roleFor(me, perm) : null;
-    $('sh-kicker').textContent = 'Phase ' + (idx + 1) + ' of 4 · Round ' + payload.round;
+    $('sh-kicker').textContent = 'Round ' + payload.round + ' · Phase ' + (idx + 1) + ' of 4 · ' + (payload.stageLength || '') + 's';
     $('sh-title').textContent = copy.title;
-    $('sh-text').textContent = mine || !owner ? copy.you : owner.name + ' (' + (owner.actingName || 'open') + ') ' + copy.crew;
-    const key = stageOwnerKey(me, stage);
+    $('sh-text').textContent = copy.text;
+    const key = POS_EMBLEM[myPosition] || 'ceo';
     if (key !== heroEmblemKey) {
       heroEmblemKey = key;
-      $('sh-emblem').innerHTML = Art.emblem(key, { size: 64 });
+      $('sh-emblem').innerHTML = Art.emblem(key, { size: 56 });
     }
-    const btn = $('btn-stage-ready');
-    btn.hidden = !copy.ready;
-    if (copy.ready) {
-      btn.disabled = !!me.ready || !mine;
-      btn.classList.toggle('is-done', !!me.ready);
-      btn.classList.toggle('not-mine', !mine && !me.ready);
-      $('btn-stage-ready-label').textContent = me.ready ? 'Ready. Waiting for other companies' : mine ? copy.ready : owner ? owner.name + ' confirms this phase' : copy.ready;
-    }
-    const teams = payload.teams || [];
-    const readyN = teams.filter((t) => t.ready).length;
-    $('sh-wait').innerHTML =
-      '<div class="sw-count"><b>' + readyN + '</b> of ' + teams.length + ' companies ' + (stage === 'pricing' ? 'locked in' : 'ready') + '</div>' +
-      '<div class="sw-chips">' +
-      teams.map((t) => '<span class="sw-chip' + (t.ready ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + (t.ready ? ': ready' : ': deciding') + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('') +
-      '</div>';
-    renderTicketSummary(stage, me);
+    renderPosStrip(payload, me);
     renderDecide(payload, me);
     updateStageBar(lastTimeLeft);
   }
-  function renderTicketSummary(stage, me) {
-    const el = $('ticket-summary');
-    const bits = [];
-    if (stage === 'produce' || stage === 'pricing') bits.push('<span><i>Upgrades</i><b>Tech ' + me.techLevel + ' · Capacity ' + me.capacityLevel + '</b></span>');
-    if (stage === 'pricing') bits.push('<span><i>Chips to sell</i><b>' + (me.inventory + (me.extraProduction || 0)).toLocaleString() + '</b></span>');
-    el.innerHTML = bits.join('');
-    el.hidden = !bits.length;
+  function renderPosStrip(payload, me) {
+    const solo = (me.members || []).length <= 1;
+    const cap = payload.captainName;
+    let html;
+    if (solo) html = Icons.crown + '<span>You run every decision.</span>';
+    else if (amCaptain) html = Icons.crown + '<span><b>You are the captain.</b> Tap an option, then confirm. Teammates\u2019 proposals show on the options and in the chat.</span>';
+    else if (amInvestor) html = '<span class="pos-ico">' + Icons.dollar + '</span><span><b>You are the investor.</b> ' + (payload.investing && payload.investing.open ? 'Your stake market is open now.' : 'Propose options here. Your stake market opens in the Briefing and Invest phases from round ' + ((payload.investing && payload.investing.firstRound) || 2) + '.') + ' Captain ' + escapeHtml(cap || '') + ' confirms.</span>';
+    else html = '<span class="pos-ico">' + Icons.users + '</span><span>Tap an option to propose it. <b>Captain ' + escapeHtml(cap || '') + '</b> confirms.</span>';
+    $('pos-strip').innerHTML = html;
+    $('pos-strip').className = 'pos-strip pos-' + (solo ? 'solo' : myPosition || 'advisor');
   }
   function updateStageBar(timeLeft) {
     const fill = $('st-bar-fill');
     if (!fill || !currentStageLength || timeLeft == null) return;
     fill.style.width = Math.max(0, Math.min(100, (1 - timeLeft / currentStageLength) * 100)) + '%';
-    document.body.classList.toggle('stage-hurry', timeLeft <= Math.min(10, Math.ceil(currentStageLength / 4)) && timeLeft > 0);
+    document.body.classList.toggle('stage-hurry', timeLeft <= 10 && timeLeft > 0);
   }
-  $('btn-stage-ready').addEventListener('click', () => {
-    const b = $('btn-stage-ready');
-    b.disabled = true;
-    socket.emit('STAGE_READY', { roomCode: myRoomCode, teamId: myTeamId }, (res) => {
-      if (!res || !res.ok) {
-        b.disabled = false;
-        if (res && res.error) appendBlockedNotice(res.error);
-        Sound.error();
-      } else Sound.lockIn();
-    });
-  });
 
   // Big phase card that sweeps across the screen when a phase opens.
   let bannerTimer = null;
@@ -1682,7 +869,7 @@
   }
   $('phase-banner').addEventListener('click', () => $('phase-banner').classList.remove('show'));
 
-  // Reveal: what every company chose in the hidden phase, all at once.
+  // Reveal: what every company chose in a hidden phase, all at once.
   let revealTimer = null;
   let revealOpen = false;
   function openReveal(kicker, title, cardsHtml, ms) {
@@ -1715,56 +902,51 @@
     if (p.stage === 'invest') {
       const html = teams.map((t, i) => {
         const none = t.techTo === t.techFrom && t.capTo === t.capFrom;
-        return revealCard(t, lvlHtml('Tech', t.techFrom, t.techTo) + lvlHtml('Capacity', t.capFrom, t.capTo) + (none ? '<div class="rc-note">Saved the cash</div>' : ''), i);
+        return revealCard(t, lvlHtml('Tech', t.techFrom, t.techTo) + lvlHtml('Capacity', t.capFrom, t.capTo) + (none ? '<div class="rc-note">Kept the cash</div>' : ''), i);
       }).join('');
       openReveal('Invest phase closed', 'Upgrades revealed', html, 3400);
     } else if (p.stage === 'produce') {
-      const html = teams.map((t, i) => revealCard(t, '<div class="rc-big">' + t.total.toLocaleString() + '<small>chips ready</small></div><div class="rc-note">' + (t.extra > 0 ? '+' + t.extra + ' extra made' : 'Standard run only') + '</div>', i)).join('');
+      const html = teams.map((t, i) => revealCard(t, '<div class="rc-big">' + Number(t.total).toLocaleString('en-US') + '<small>chips for sale</small></div><div class="rc-note">' + (t.extra > 0 ? '+' + t.extra + ' extra made' : 'Automatic 50 only') + '</div>', i)).join('');
       openReveal('Produce phase closed', 'Production revealed', html, 3400);
     }
     Sound.shock();
   }
 
-  // Last call: every other company is ready, so the clock is cut.
-  function showLastCall(p) {
-    let el = $('last-call');
-    if (!el) {
-      el = document.createElement('div');
-      el.id = 'last-call';
-      el.className = 'last-call';
-      el.setAttribute('role', 'status');
-      $('stage-track').after(el);
-    }
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    const meWaiting = me && !me.ready;
-    el.innerHTML = '<span class="icon-slot">' + Icons.clock + '</span>' + (meWaiting ? '<b>Last call.</b> Every other company is ready. Finish this phase in ' + p.timeLeft + ' seconds.' : '<b>Last call</b> for ' + escapeHtml(p.teamName) + ': ' + p.timeLeft + ' seconds left in this phase.');
-    el.classList.toggle('mine', !!meWaiting);
-    el.hidden = false;
-    Sound.tick();
-  }
-  function hideLastCall() {
-    const el = $('last-call');
-    if (el) el.hidden = true;
-  }
-
-
-  // ---------- one decision screen per phase (v13) ----------
-  // Each phase shows only the choice to make. Every teammate votes; the
-  // option with the most votes leads (a tie goes to the first pick); the
-  // position that runs the phase confirms. Graphs stay on screen.
-  const STAGE_PERM_V = { briefing: null, invest: 'invest', produce: 'production', pricing: 'lock' };
+  // ---------- the decision (one screen per phase) ----------
   function optionCost(me, n) {
     const normalLeft = Math.max(0, (me.standardCapacity || 0) - (me.producedThisRound || 0));
     const normal = Math.min(n, normalLeft);
     return Math.round(normal * me.unitCost + (n - normal) * me.unitCost * 1.5);
   }
+  const CREDIT = (E && E.CONFIG && E.CONFIG.CREDIT_LIMIT) || 3000;
+  const affordable = (me, cost) => me.capital == null || me.capital - cost >= -CREDIT - 1e-9;
+  // What my offer would sell at a given price, if rivals stay as shown.
+  function estimateAt(st, me, price, qtyAll) {
+    if (!E) return null;
+    try {
+      const teams = st.teams.map((t) => {
+        const base = { ...t, extraProduction: 0, inventory: t.sellable != null ? t.sellable : t.inventory };
+        return t.teamId === myTeamId ? { ...base, price, quantity: qtyAll ? base.inventory : Math.min(t.quantity, base.inventory) } : base;
+      });
+      return E.computeLivePreview({ teams, params: st.params, demandPerTeam: st.baseDemandPerTeam })[myTeamId] || null;
+    } catch (e) {
+      return null;
+    }
+  }
   function decideOptions(stage, me, st) {
     if (stage === 'invest') {
       const tc = me.nextTechCost, cc = me.nextCapacityCost;
-      const opts = [{ key: 'none', choice: 'none', title: 'Skip', sub: 'Keep the cash for later rounds' }];
-      if (tc != null) opts.push({ key: 'tech', choice: 'tech', title: 'Buy Tech → Lv' + (me.techLevel + 1), sub: money(tc) + ' · Apple sees your price 8% cheaper · +$2 per chip' });
-      if (cc != null) opts.push({ key: 'capacity', choice: 'capacity', title: 'Buy Capacity → Lv' + (me.capacityLevel + 1), sub: money(cc) + ' · +50 normal-cost chips · −$1 per chip' });
-      if (tc != null && cc != null) opts.push({ key: 'both', choice: 'both', title: 'Buy both', sub: money(tc + cc) + ' in total' });
+      const prem = st.params ? Math.round(st.params.techPremium * 100) : 10;
+      const opts = [{ key: 'none', choice: 'none', title: 'No upgrade', sub: 'Keep the cash' }];
+      if (tc != null) opts.push({ key: 'tech', choice: 'tech', title: 'Tech \u2192 Lv' + (me.techLevel + 1), sub: money(tc) + ' · Apple values your chips +' + prem + '% · each chip costs $2 more', cost: tc });
+      if (cc != null) opts.push({ key: 'capacity', choice: 'capacity', title: 'Capacity \u2192 Lv' + (me.capacityLevel + 1), sub: money(cc) + ' · 50 more chips at normal cost · each chip $1 cheaper', cost: cc });
+      if (tc != null && cc != null) opts.push({ key: 'both', choice: 'both', title: 'Both upgrades', sub: money(tc + cc) + ' in total', cost: tc + cc });
+      opts.forEach((o) => {
+        if (o.cost && !affordable(me, o.cost)) {
+          o.off = true;
+          o.sub = money(o.cost) + ' · over the credit limit (cash can go to -' + money(CREDIT).slice(1) + ')';
+        }
+      });
       return opts;
     }
     if (stage === 'produce') {
@@ -1775,17 +957,17 @@
         n = Math.max(0, Math.min(Math.round(n), maxE));
         if (!set.has(n)) set.set(n, title);
       };
-      add(0, 'Standard run only');
-      [25, 50, 100].forEach((n) => n < Math.min(maxE, normalLeft || maxE) && add(n, '+' + n + ' chips'));
+      add(0, 'Automatic 50 only');
+      [20, 40, 60].forEach((n) => n < Math.min(maxE, normalLeft || maxE) && add(n, '+' + n + ' chips'));
       if (normalLeft > 0) add(Math.min(normalLeft, maxE), 'Fill normal capacity');
-      if (maxE > normalLeft) add(maxE, 'Maximum (with overtime)');
+      if (maxE > normalLeft) add(maxE, 'Maximum, with overtime');
       return Array.from(set.entries())
         .sort((a, b) => a[0] - b[0])
         .map(([n, title]) => ({
           key: 'x:' + n,
           choice: { extra: n },
-          title: n === 0 ? title : title === '+' + n + ' chips' ? title : title + ' (+' + n + ')',
-          sub: (n ? money(optionCost(me, n)) + ' · ' : 'No extra cost · ') + (me.inventory + n) + ' chips to sell'
+          title: n === 0 || title === '+' + n + ' chips' ? title : title + ' (+' + n + ')',
+          sub: (n ? money(optionCost(me, n)) + ' · ' : 'No extra cost · ') + (me.inventory + n).toLocaleString('en-US') + ' chips to sell'
         }));
     }
     if (stage === 'pricing') {
@@ -1793,13 +975,7 @@
       const C = me.unitCost || 0;
       const maxP = st.maxPrice || 90;
       const floor = Math.max(1, Math.ceil(C) + 1);
-      const cands = [
-        ['Undercut', Math.round(M * 0.9)],
-        ['Market price', Math.round(M)],
-        ['Premium', Math.round(M * 1.1)],
-        ['High margin', Math.round(M * 1.22)],
-        ['Near cost', Math.ceil(C * 1.25)]
-      ];
+      const cands = [['Undercut', Math.round(M * 0.88)], ['Market price', Math.round(M)], ['Premium', Math.round(M * 1.1)], ['High margin', Math.round(M * 1.25)]];
       const seen = new Map();
       cands.forEach(([label, p]) => {
         p = Math.max(floor, Math.min(p, maxP));
@@ -1809,194 +985,804 @@
       return Array.from(seen.entries())
         .sort((a, b) => a[0] - b[0])
         .map(([p, label]) => {
-          let est = '';
-          try {
-            const o = Analyst.outcome(st, myTeamId, { [myTeamId]: { price: p, offerAll: true } });
-            if (o) est = ' · est. #' + o.rank + ', sells ' + o.sold + '/' + sellable;
-          } catch (e) {}
-          return { key: 'p:' + p + ':all', choice: { price: p, qty: 'all' }, title: '$' + p + ' · ' + label, sub: 'Margin ' + (p - C >= 0 ? '+' : '−') + money2(Math.abs(p - C)) + ' per chip' + est };
+          const o = estimateAt(st, me, p, true);
+          const est = o ? ' · sells ~' + o.predictedSold + '/' + sellable + ' (' + Math.round(o.share * 100) + '% of order)' : '';
+          return { key: 'p:' + p + ':all', choice: { price: p, qty: 'all' }, title: '$' + p + ' · ' + label, sub: 'Margin ' + (p - C >= 0 ? '+' : '-') + money2(Math.abs(p - C)) + ' a chip' + est };
         });
     }
     return [];
   }
-  function voteLabel(stage, value) {
-    if (stage === 'invest') return { none: 'Skip', tech: 'Buy Tech', capacity: 'Buy Capacity', both: 'Buy both' }[value] || value;
-    if (stage === 'produce') return value.extra ? '+' + value.extra + ' chips' : 'Standard run only';
-    if (stage === 'pricing') return '$' + value.price + ' × ' + (value.qty === 'all' ? 'all' : value.qty);
+  function choiceLabel(stage, value, me) {
+    if (value == null) return '';
+    if (stage === 'invest') return { none: 'No upgrade', tech: 'Tech +1', capacity: 'Capacity +1', both: 'Both upgrades' }[value] || String(value);
+    if (stage === 'produce') return value.extra ? '+' + value.extra + ' chips' : 'Automatic 50 only';
+    if (stage === 'pricing') return '$' + value.price + ' for ' + (value.qty === 'all' ? 'all ' + (me ? me.sellable : '') : value.qty) + ' chips';
+    return '';
+  }
+  function choiceKey(stage, value) {
+    if (stage === 'invest') return String(value);
+    if (stage === 'produce') return 'x:' + value.extra;
+    if (stage === 'pricing') return 'p:' + value.price + ':' + value.qty;
     return '';
   }
   let decideStage = null;
+  let decideOpts = [];
   function renderDecide(payload, me) {
-    const stage = payload.phase === 'round_active' ? payload.stage : null;
-    if (!stage) return;
-    const perm = STAGE_PERM_V[stage];
-    const canConfirm = !perm || can(perm);
-    const owner = perm ? roleFor(me, perm) : null;
+    const stage = payload.stage;
     const done = stage === 'pricing' ? !!me.locked : !!me.ready;
-    const votes = (me.votes && me.votes.list) || [];
-    const leading = me.votes && me.votes.leading;
-    const myVote = votes.find((v) => v.memberName === myMemberName);
+    const props = me.proposals || { list: [], pick: null, effective: null };
+    const pick = props.pick;
+    const eff = props.effective;
     const teamSize = (me.members || []).length;
-    // options: presets, plus any custom value a teammate voted for
-    const opts = decideOptions(stage, me, payload);
-    votes.forEach((v) => {
-      if (!opts.some((o) => o.key === v.choice)) opts.push({ key: v.choice, choice: v.value, title: voteLabel(stage, v.value), sub: 'Entered by ' + v.memberName, custom: true });
+    const solo = teamSize <= 1;
+    const opts = stage === 'briefing' ? [] : decideOptions(stage, me, payload);
+    // teammates' own numbers become options too
+    const extra = props.list.concat(pick ? [{ memberName: pick.by, choice: pick.choice, value: pick.value, captain: true }] : []);
+    extra.forEach((v) => {
+      if (!opts.some((o) => o.key === v.choice)) opts.push({ key: v.choice, choice: v.value, title: choiceLabel(stage, v.value, me), sub: 'Entered by ' + v.memberName, custom: true });
     });
+    decideOpts = opts;
+    decideStage = stage;
     $('dc-options').innerHTML = opts
       .map((o) => {
-        const vs = votes.filter((v) => v.choice === o.key);
-        const lead = leading && leading.choice === o.key;
-        const mine = myVote && myVote.choice === o.key;
+        const by = props.list.filter((v) => v.choice === o.key);
+        const isPick = pick && pick.choice === o.key;
+        const myProp = by.some((v) => v.memberName === myMemberName);
+        const mineNow = amCaptain ? isPick : myProp;
         return (
-          '<button type="button" class="dc-opt' + (lead ? ' lead' : '') + (mine ? ' mine' : '') + (o.custom ? ' custom' : '') + '" data-key="' + escapeHtml(o.key) + '"' + (done ? ' disabled' : '') + ' aria-pressed="' + (mine ? 'true' : 'false') + '">' +
+          '<button type="button" class="dc-opt' + (isPick ? ' pick' : '') + (mineNow ? ' mine' : '') + (by.length ? ' proposed' : '') + (o.custom ? ' custom' : '') + (o.off ? ' off' : '') + '" data-key="' + escapeHtml(o.key) + '"' + (done || o.off ? ' disabled' : '') + ' aria-pressed="' + (mineNow ? 'true' : 'false') + '">' +
           '<span class="dc-opt-main"><span class="dc-opt-title">' + escapeHtml(o.title) + '</span><span class="dc-opt-sub">' + escapeHtml(o.sub || '') + '</span></span>' +
-          '<span class="dc-opt-votes">' + (vs.length ? vs.map((v) => '<i title="' + escapeHtml(v.memberName) + '">' + escapeHtml(initials(v.memberName)) + '</i>').join('') : '') + (lead && teamSize > 1 ? '<b>Leading</b>' : '') + '</span>' +
+          '<span class="dc-opt-votes">' + by.map((v) => '<i title="' + escapeHtml(v.memberName) + ' proposed this">' + escapeHtml(initials(v.memberName)) + '</i>').join('') + (isPick && !solo ? '<b>' + (amCaptain ? 'Your pick' : 'Captain') + '</b>' : '') + '</span>' +
           '</button>'
         );
       })
       .join('');
     $('dc-options').hidden = !opts.length;
-    decideStage = stage;
-    window.__decideOpts = opts;
-    // custom entry for numbers
+    // custom numbers (produce, pricing)
     const custom = $('dc-custom');
     const wantCustom = (stage === 'produce' || stage === 'pricing') && !done;
     custom.hidden = !wantCustom;
     if (wantCustom && custom.dataset.stage !== stage + payload.round) {
       custom.dataset.stage = stage + payload.round;
+      $('dc-msg').textContent = '';
       if (stage === 'produce') {
-        $('dc-custom-label').textContent = 'Or enter extra chips';
-        $('dc-custom-fields').innerHTML = '<label class="dc-f"><span>Extra</span><input id="dc-in-extra" type="number" min="0" max="' + (me.maxExtraProduction || 0) + '" step="5" inputmode="numeric" placeholder="0"></label>';
+        $('dc-custom-label').textContent = 'Or type a number of extra chips (0 to ' + (me.maxExtraProduction || 0) + ')';
+        $('dc-custom-fields').innerHTML = '<label class="dc-f"><span>Extra chips</span><input id="dc-in-extra" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="0"></label>';
+        digitsOnly($('dc-in-extra'), 6);
       } else {
-        $('dc-custom-label').textContent = 'Or enter your own price';
+        $('dc-custom-label').textContent = 'Or type your own price ($1 to $' + (payload.maxPrice || 90) + ')';
         $('dc-custom-fields').innerHTML =
-          '<label class="dc-f"><span>Price $</span><input id="dc-in-price" type="number" min="1" max="' + (payload.maxPrice || 90) + '" step="1" inputmode="numeric" placeholder="' + me.price + '"></label>' +
-          '<label class="dc-f"><span>Quantity</span><input id="dc-in-qty" type="number" min="0" step="1" inputmode="numeric" placeholder="All"></label>';
+          '<label class="dc-f"><span>Price $</span><input id="dc-in-price" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="' + me.price + '"></label>' +
+          '<label class="dc-f"><span>Chips (blank = all)</span><input id="dc-in-qty" type="text" inputmode="numeric" autocomplete="off" maxlength="6" placeholder="All ' + (me.sellable != null ? me.sellable : '') + '"></label>';
+        digitsOnly($('dc-in-price'), 6);
+        digitsOnly($('dc-in-qty'), 6);
       }
     }
+    $('dc-custom-btn').textContent = amCaptain ? 'Use' : 'Propose';
     // status line
-    const voted = votes.length;
     let status = '';
     if (stage === 'briefing') status = '';
-    else if (done) status = 'Confirmed: <b>' + escapeHtml(leading ? voteLabel(stage, leading.value) : stage === 'pricing' ? '$' + me.price + ' × ' + me.quantity : stage === 'invest' ? 'Skip' : 'Standard run only') + '</b>';
-    else if (!voted) status = teamSize > 1 ? 'No votes yet. Tap an option to vote; your team sees it live.' : 'Tap an option.';
-    else if (teamSize > 1) status = '<b>' + voted + '</b> of ' + teamSize + ' voted · Leading: <b>' + escapeHtml(voteLabel(stage, leading.value)) + '</b>' + (leading.count > 1 ? ' (' + leading.count + ' votes)' : '');
-    else status = 'Your pick: <b>' + escapeHtml(voteLabel(stage, leading.value)) + '</b>';
+    else if (done) status = 'Confirmed: <b>' + escapeHtml(eff ? choiceLabel(stage, eff.value, me) : stage === 'pricing' ? '$' + me.price + ' for ' + me.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'Automatic 50 only') + '</b>';
+    else if (solo) status = pick ? 'Your pick: <b>' + escapeHtml(choiceLabel(stage, pick.value, me)) + '</b>' : 'Tap an option.';
+    else if (amCaptain) status = (pick ? 'Your pick: <b>' + escapeHtml(choiceLabel(stage, pick.value, me)) + '</b>' : 'Tap an option to pick it.') + (props.list.length ? ' · ' + props.list.length + ' proposal' + (props.list.length > 1 ? 's' : '') + ' from the team' : '');
+    else {
+      const mineP = props.list.find((v) => v.memberName === myMemberName);
+      status = (pick ? 'Captain\u2019s pick: <b>' + escapeHtml(choiceLabel(stage, pick.value, me)) + '</b>' : 'The captain hasn\u2019t picked yet.') + (mineP ? ' · You proposed <b>' + escapeHtml(choiceLabel(stage, mineP.value, me)) + '</b>' : '');
+    }
     $('dc-status').innerHTML = status;
-    // confirm button
+    // the button
     const btn = $('dc-confirm');
-    const ownerName = owner ? owner.name + (owner.actingName ? ' (' + owner.actingName + ')' : '') : 'Team lead';
-    btn.classList.toggle('not-mine', !canConfirm && !done);
+    btn.classList.toggle('not-mine', !amCaptain && !done);
     btn.classList.toggle('is-done', done);
+    const fallback = stage === 'pricing' ? '$' + me.price + ' for ' + me.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'Automatic 50 only';
+    const what = eff ? choiceLabel(stage, eff.value, me) : fallback;
     if (done) {
       btn.disabled = true;
-      $('dc-confirm-label').textContent = stage === 'pricing' ? 'Locked in' : 'Confirmed';
-    } else if (!canConfirm) {
+      $('dc-confirm-label').textContent = stage === 'pricing' ? 'Locked in' + (me.lockBonus ? ' · ' + me.lockBonus + '% early bonus' : '') : stage === 'briefing' ? 'Ready' : 'Confirmed';
+    } else if (!amCaptain) {
       btn.disabled = true;
-      $('dc-confirm-label').textContent = ownerName + ' confirms';
+      $('dc-confirm-label').textContent = 'Captain ' + (payload.captainName || '') + ' confirms';
     } else {
       btn.disabled = false;
-      const pick = leading ? voteLabel(stage, leading.value) : null;
-      $('dc-confirm-label').textContent =
-        stage === 'briefing' ? 'Ready' : stage === 'pricing' ? 'Lock in ' + (pick || '$' + me.price + ' × ' + me.quantity) : 'Confirm: ' + (pick || (stage === 'invest' ? 'Skip' : 'Standard run only'));
+      $('dc-confirm-label').textContent = stage === 'briefing' ? 'Ready' : stage === 'pricing' ? 'Lock in ' + what : 'Confirm: ' + what;
     }
-    $('dc-note').textContent = done
-      ? ''
-      : !canConfirm
-        ? 'Your vote counts. ' + ownerName + ' makes it final.'
-        : stage === 'pricing'
-          ? (payload.lockBonus !== false ? 'The first three companies to lock in earn +3 / +2 / +1 score.' : '')
-          : teamSize > 1 && stage !== 'briefing'
-            ? 'You make it final for the team. Check the votes first.'
-            : '';
-    // who is ready across the market
+    const lockedCount = payload.teams.filter((t) => t.locked).length;
+    const nextBonus = payload.lockBonusOn && payload.lockBonusTable ? payload.lockBonusTable[lockedCount] || 0 : 0;
+    let note = '';
+    if (done && stage === 'invest' && payload.investing && payload.investing.open && payload.investorName && payload.investorName !== payload.captainName) {
+      note = amInvestor ? 'Your captain confirmed. Press "Done investing" when you are finished.' : 'Waiting for investor ' + payload.investorName + ' to finish.';
+    } else if (!done && amCaptain && !solo && eff && eff.source === 'team') {
+      note = 'Not picked yet: if time runs out, the team\u2019s most-proposed option is used.';
+    } else if (!done && !amCaptain) {
+      note = 'If the captain doesn\u2019t confirm in time, their pick is used, or else the most-proposed option.';
+    } else if (!done && stage === 'pricing' && nextBonus) {
+      note = 'Lock in now and Apple counts your deal ' + nextBonus + '% better. Final once locked.';
+    }
+    $('dc-note').textContent = note;
     const teams = payload.teams || [];
-    const readyN = teams.filter((t) => t.ready).length;
+    const readyN = teams.filter((t) => (stage === 'pricing' ? t.locked : t.ready)).length;
     $('dc-wait').innerHTML =
       '<span class="sw-count"><b>' + readyN + '</b>/' + teams.length + ' ' + (stage === 'pricing' ? 'locked in' : 'ready') + '</span>' +
-      teams.map((t) => '<span class="sw-chip' + (t.ready ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('');
+      teams.map((t) => '<span class="sw-chip' + ((stage === 'pricing' ? t.locked : t.ready) ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('');
     $('dc-mini').innerHTML =
-      '<span><i>Cash</i><b>' + (me.capital != null ? money(me.capital) : '—') + '</b></span>' +
-      '<span><i>Chips</i><b>' + (me.inventory + (me.extraProduction || 0)) + '</b></span>' +
-      '<span><i>Tech · Cap</i><b>' + me.techLevel + ' · ' + me.capacityLevel + '</b></span>' +
-      '<span><i>Unit cost</i><b>' + money2(me.unitCost || 0) + '</b></span>';
+      '<span><i>Cash</i><b class="' + (me.capital < 0 ? 'neg' : '') + '" title="' + money(me.capital) + '">' + (me.capital != null ? kmoney(me.capital) : '—') + '</b></span>' +
+      '<span><i>Chips</i><b>' + Number(me.sellable != null ? me.sellable : me.inventory).toLocaleString('en-US') + '</b></span>' +
+      '<span><i>Unit cost</i><b>' + money2(me.unitCost || 0) + '</b></span>' +
+      '<span><i>Worth</i><b title="' + money(me.worth) + '">' + kmoney(me.worth) + '</b></span>';
   }
-  function initials(name) {
-    const parts = String(name || '?').trim().split(/\s+/);
-    return (parts[0][0] + (parts[1] ? parts[1][0] : parts[0][1] || '')).toUpperCase();
-  }
-  function sendVote(choice) {
-    socket.emit('TEAM_VOTE', { roomCode: myRoomCode, teamId: myTeamId, choice }, (res) => {
-      if (res && !res.ok) {
-        if (res.error) appendBlockedNotice(res.error);
-        Sound.error();
-      } else Sound.click();
+  function sendPick(choice, fromCustom) {
+    socket.emit('TEAM_PICK', { roomCode: myRoomCode, teamId: myTeamId, choice }, (res) => {
+      if (!res || !res.ok) {
+        const msg = (res && res.error) || 'That option is not available.';
+        if (fromCustom) $('dc-msg').textContent = msg;
+        else appendNotice(msg, 'bad');
+        return Sound.error();
+      }
+      if (fromCustom) {
+        const prev = $('dc-msg').textContent;
+        $('dc-msg').textContent = res.note || [prev, res.as === 'proposal' ? 'Sent to your captain.' : ''].filter(Boolean).join(' ');
+      }
+      Sound.click();
     });
   }
   $('dc-options').addEventListener('click', (e) => {
     const b = e.target.closest('.dc-opt');
     if (!b || b.disabled) return;
-    const o = (window.__decideOpts || []).find((x) => x.key === b.dataset.key);
-    if (o) sendVote(o.choice);
+    const o = decideOpts.find((x) => x.key === b.dataset.key);
+    if (o) sendPick(o.choice);
   });
   $('dc-custom').addEventListener('submit', (e) => {
     e.preventDefault();
+    const me = meOf(lastState);
+    if (!me) return;
+    const msg = $('dc-msg');
     if (decideStage === 'produce') {
-      const n = Number($('dc-in-extra').value);
-      if (!Number.isFinite(n) || $('dc-in-extra').value === '') return;
-      sendVote({ extra: n });
+      const raw = $('dc-in-extra').value;
+      const n = readWhole(raw);
+      if (n == null) return (msg.textContent = 'Type a whole number, like 40.');
+      const max = me.maxExtraProduction || 0;
+      if (n > max) msg.textContent = 'The most you can make this round is ' + max + ' extra. Using ' + max + '.';
+      else msg.textContent = '';
+      sendPick({ extra: Math.min(n, max) }, true);
       $('dc-in-extra').value = '';
     } else if (decideStage === 'pricing') {
-      const p = Number($('dc-in-price').value);
-      if (!Number.isFinite(p) || $('dc-in-price').value === '') return;
-      const qv = $('dc-in-qty').value;
-      sendVote({ price: p, qty: qv === '' ? 'all' : Number(qv) });
+      const p = readWhole($('dc-in-price').value);
+      const maxP = (lastState && lastState.maxPrice) || 90;
+      if (p == null || p < 1) return (msg.textContent = 'Type a price in whole dollars, from $1 to $' + maxP + '.');
+      const qRaw = $('dc-in-qty').value;
+      let q = 'all';
+      if (qRaw !== '') {
+        q = readWhole(qRaw);
+        if (q == null) return (msg.textContent = 'Type how many chips, or leave it blank to offer all.');
+      }
+      const notes = [];
+      if (p > maxP) notes.push('Apple walks away above $' + maxP + ', so the price is $' + maxP + '.');
+      const sell = me.sellable != null ? me.sellable : me.inventory;
+      if (q !== 'all' && q >= sell) {
+        if (q > sell) notes.push('You have ' + sell + ' chips, so all ' + sell + ' are offered.');
+        q = 'all';
+      }
+      msg.textContent = notes.join(' ');
+      sendPick({ price: Math.min(p, maxP), qty: q }, true);
       $('dc-in-price').value = '';
       $('dc-in-qty').value = '';
     }
   });
   $('dc-confirm').addEventListener('click', () => {
     const st = lastState;
-    const me = st && st.teams.find((t) => t.teamId === myTeamId);
-    if (!me) return;
+    const me = meOf(st);
+    if (!me || !amCaptain) return;
     const stage = st.stage;
     const go = () => {
       $('dc-confirm').disabled = true;
       socket.emit('STAGE_CONFIRM', { roomCode: myRoomCode, teamId: myTeamId }, (res) => {
         if (!res || !res.ok) {
           $('dc-confirm').disabled = false;
-          if (res && res.error) appendBlockedNotice(res.error);
+          if (res && res.error) appendNotice(res.error, 'bad');
           Sound.error();
-        } else Sound.lockIn();
+        } else {
+          Sound.lockIn();
+          if (window.Juice) Juice.burst($('dc-confirm'), { color: 'var(--ok)', count: 10 });
+        }
       });
     };
     if (stage === 'briefing') return go();
-    const leading = me.votes && me.votes.leading;
-    const votes = (me.votes && me.votes.list) || [];
+    const props = me.proposals || {};
+    const eff = props.effective;
     const teamSize = (me.members || []).length;
-    const pick = leading ? voteLabel(stage, leading.value) : stage === 'pricing' ? '$' + me.price + ' × ' + me.quantity : stage === 'invest' ? 'Skip' : 'Standard run only';
-    const tally = teamSize > 1 ? (leading ? leading.count + ' of ' + teamSize + ' votes. ' : 'Nobody has voted. ') : '';
+    const pickLabel = eff ? choiceLabel(stage, eff.value, me) : stage === 'pricing' ? '$' + me.price + ' for ' + me.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'Automatic 50 only';
+    const others = teamSize > 1 ? (props.list || []).filter((v) => !eff || v.choice !== eff.choice) : [];
+    const disagree = others.length ? ' ' + others.length + ' teammate proposal' + (others.length > 1 ? 's differ' : ' differs') + ' from this.' : '';
     let msg = '';
     if (stage === 'invest') {
-      const v = leading ? leading.value : 'none';
+      const v = eff ? eff.value : 'none';
       const cost = (v === 'tech' || v === 'both' ? me.nextTechCost || 0 : 0) + (v === 'capacity' || v === 'both' ? me.nextCapacityCost || 0 : 0);
-      msg = tally + (cost ? 'This spends ' + money(cost) + ' and cannot be undone.' : 'No upgrades this round.');
+      msg = (cost ? 'This spends ' + money(cost) + (me.capital - cost < 0 ? ' and puts your cash at ' + money(me.capital - cost) + ' (5% interest a round on debt)' : '') + '. It can\u2019t be undone.' : 'No upgrades this round.') + disagree;
     } else if (stage === 'produce') {
-      const n = leading ? leading.value.extra : me.extraProduction || 0;
-      msg = tally + (n ? 'Making ' + n + ' extra chips costs about ' + money(optionCost(me, n)) + ', paid when the round ends.' : 'Only the automatic 50-chip run this round.');
+      const n = eff ? eff.value.extra : me.extraProduction || 0;
+      msg = (n ? 'Making ' + n + ' extra chips costs about ' + money(optionCost(me, n)) + ', paid when the round ends.' : 'Only the automatic 50 chips this round.') + disagree;
     } else {
-      const unsure = votes.length && teamSize > 1 && leading && leading.count < teamSize ? ' Not everyone agrees yet.' : '';
-      msg = tally + 'Your offer becomes final for this round.' + unsure;
+      const price = eff ? eff.value.price : me.price;
+      let warn = '';
+      if (me.unitCost && price < me.unitCost) warn = ' $' + price + ' is below what a chip costs you (' + money2(me.unitCost) + '): every chip sold loses money.';
+      msg = 'Your offer becomes final for this round.' + warn + disagree;
     }
-    showConfirm(stage === 'pricing' ? 'Lock in ' + pick + '?' : 'Confirm: ' + pick + '?', msg, stage === 'pricing' ? 'Lock in' : 'Confirm', go, { neutral: true });
+    showConfirm(stage === 'pricing' ? 'Lock in ' + pickLabel + '?' : 'Confirm: ' + pickLabel + '?', msg, stage === 'pricing' ? 'Lock in' : 'Confirm', go, { neutral: true });
   });
-  // team chat as a drawer during the phases
-  $('btn-chat').addEventListener('click', () => {
-    const open = !document.body.classList.contains('chat-open');
+
+  // ---------- investor: the stake market ----------
+  let stakeTarget = null;
+  let stakeMsg = '';
+  let stakeKey = null;
+  // What a stake would be: the slice, what that slice is worth right after,
+  // and - if the company keeps earning what it earned last round - roughly
+  // what it would be worth after the last round.
+  function stakePreview(t, amount) {
+    const V = t.valuation;
+    const f = (t.myPct || 0) / 100;
+    const a = amount / V;
+    const after = (f + a) / (1 + a);
+    const worthNow = Math.max(0, t.companyValue + amount) * after - Math.max(0, t.companyValue) * f;
+    const st = lastState || {};
+    const roundsLeft = Math.max(1, (st.totalRounds || 6) - (st.round || 1) + 1);
+    const later = Math.max(0, t.companyValue + amount + Math.max(0, t.lastProfit || 0) * roundsLeft) * after - Math.max(0, t.companyValue) * f;
+    return { pct: after * 100, added: (after - f) * 100, worthNow, later, roundsLeft };
+  }
+  function renderStakePanel(payload, me) {
+    const panel = $('stake-panel');
+    const inv = payload.investing || {};
+    const market = payload.stakeMarket;
+    if (!inv.enabled || payload.phase !== 'round_active') {
+      panel.hidden = true;
+      return;
+    }
+    const myStakes = (me.stakes || []).map((s) => escapeHtml(s.teamName) + ' ' + s.pct + '% (' + kmoney(s.value) + ')').join(' · ');
+    const holders = (me.holders || []).map((h) => escapeHtml(h.teamName) + ' ' + h.pct + '%').join(' · ');
+    const footer = (myStakes ? '<div class="sp-mine"><span>Your stakes</span>' + myStakes + '</div>' : '') + (holders ? '<div class="sp-mine"><span>Investors in you</span>' + holders + '</div>' : '');
+    if (!inv.open) {
+      panel.hidden = !footer;
+      panel.className = 'stake-panel compact';
+      panel.innerHTML = footer;
+      return;
+    }
+    if (!amInvestor || !market) {
+      panel.hidden = false;
+      panel.className = 'stake-panel compact';
+      panel.innerHTML =
+        '<div class="sp-line">' + Icons.dollar + '<span>Stake market open: investor <b>' + escapeHtml(payload.investorName || '') + '</b> can buy into companies ahead of you until the Invest phase ends.</span></div>' + footer;
+      return;
+    }
+    panel.hidden = false;
+    panel.className = 'stake-panel';
+    const targets = market.targets.slice().sort((a, b) => b.worth - a.worth);
+    if (stakeTarget && !targets.some((t) => t.teamId === stakeTarget && t.ahead && !t.capped)) stakeTarget = null;
+    const done = !!me.investorDone;
+    const key = JSON.stringify([targets.map((t) => [t.teamId, t.ahead, t.maxAmount, t.myPct, t.valuation]), market.budget, stakeTarget, done, payload.stage]);
+    if (key === stakeKey) return; // nothing changed: keep what the investor is typing
+    stakeKey = key;
+    const prevAmount = $('sp-amount') ? $('sp-amount').value : '';
+    const rows = targets
+      .map((t) => {
+        const usable = t.ahead && !t.capped && t.maxAmount >= 100;
+        const why = !t.ahead ? 'Not ahead of you' : t.capped ? 'No shares left for you' : t.maxAmount < 100 ? 'Over your budget' : '$1,000 buys ' + t.pctPer1000 + '%';
+        return (
+          '<button type="button" class="sp-row' + (usable ? '' : ' off') + (stakeTarget === t.teamId ? ' sel' : '') + '" data-stake="' + escapeHtml(t.teamId) + '"' + (usable && !done ? '' : ' disabled') + '>' +
+          '<span class="sp-dot" style="background:' + colorFor(t.teamId) + '"></span>' +
+          '<span class="sp-main"><span class="sp-name">' + escapeHtml(t.teamName) + '</span><span class="sp-meta">Worth ' + kmoney(t.worth) + ' · last profit ' + kmoney(t.lastProfit) + (t.myPct ? ' · you own ' + t.myPct + '%' : '') + '</span></span>' +
+          '<span class="sp-price">' + escapeHtml(why) + '</span>' +
+          '</button>'
+        );
+      })
+      .join('');
+    const sel = targets.find((t) => t.teamId === stakeTarget);
+    const maxNow = sel ? Math.min(sel.maxAmount, market.budget) : market.budget;
+    panel.innerHTML =
+      '<div class="sp-head"><div><div class="sp-title">' + Icons.dollar + 'Stake market</div><div class="sp-sub">Put cash into a company worth more than yours. Its value then counts toward yours.</div></div>' +
+      '<div class="sp-budget"><i>Left this round</i><b>' + money(market.budget) + '</b></div></div>' +
+      '<div class="sp-list">' + rows + '</div>' +
+      (sel && !done
+        ? '<form class="sp-buy" id="sp-form" novalidate>' +
+          '<label class="dc-f"><span>Amount in ' + escapeHtml(sel.teamName) + ' (max ' + money(maxNow) + ')</span><input id="sp-amount" type="text" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="1000"></label>' +
+          '<div class="sp-quick">' + [500, 1000].filter((v) => v <= maxNow).map((v) => '<button type="button" class="btn btn-sm btn-ghost" data-amt="' + v + '">' + money(v) + '</button>').join('') + '<button type="button" class="btn btn-sm btn-ghost" data-amt="' + maxNow + '">Max</button></div>' +
+          '<div class="sp-preview" id="sp-preview"></div>' +
+          '<button class="btn btn-primary btn-block" id="sp-buy" type="submit">Invest</button>' +
+          '</form>'
+        : '<div class="sp-hint">' + (done ? 'You finished investing for this round.' : targets.some((t) => t.ahead) ? 'Tap a company ahead of you to invest.' : 'Nobody is ahead of you right now: nothing to buy.') + '</div>') +
+      '<div class="sp-msg" id="sp-msg" role="status">' + escapeHtml(stakeMsg) + '</div>' +
+      '<button class="btn btn-ghost btn-sm btn-block" id="sp-done" type="button">' + (done ? 'Reopen the stake market' : 'Done investing this round') + '</button>' +
+      footer;
+    const amt = $('sp-amount');
+    if (amt) {
+      digitsOnly(amt, 6);
+      amt.value = prevAmount;
+      amt.addEventListener('input', updateStakePreview);
+      updateStakePreview();
+    }
+  }
+  function updateStakePreview() {
+    const st = lastState;
+    const market = st && st.stakeMarket;
+    const sel = market && market.targets.find((t) => t.teamId === stakeTarget);
+    const out = $('sp-preview');
+    const btn = $('sp-buy');
+    if (!sel || !out) return;
+    const n = readWhole($('sp-amount').value);
+    const maxNow = Math.min(sel.maxAmount, market.budget);
+    if (n == null || n < 100) {
+      out.innerHTML = 'From $100 up to ' + money(maxNow) + '.';
+      btn.disabled = true;
+      btn.textContent = 'Invest';
+      return;
+    }
+    const amount = Math.min(n, maxNow);
+    const p = stakePreview(sel, amount);
+    const gain = p.later - amount;
+    out.innerHTML =
+      (n > maxNow ? '<span class="neg">The most you can put in is ' + money(maxNow) + '.</span> ' : '') +
+      'You\u2019d own <b>' + p.pct.toFixed(1) + '%</b> of ' + escapeHtml(sel.teamName) + ': worth <b>' + money(p.worthNow) + '</b> right after (you pay extra for their growth). ' +
+      (sel.lastProfit > 0
+        ? 'If they keep earning what they made last round (' + money(sel.lastProfit) + '), about <b>' + money(p.later) + '</b> after round ' + (lastState ? lastState.totalRounds : 6) + ' <span class="' + (gain >= 0 ? 'pos' : 'neg') + '">(' + (gain >= 0 ? '+' : '') + money(gain) + ')</span>.'
+        : 'They made no profit last round, so this only pays off if that changes.');
+    btn.disabled = false;
+    btn.textContent = 'Invest ' + money(amount) + ' in ' + sel.teamName;
+  }
+  $('stake-panel').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-stake]');
+    if (row && !row.disabled) {
+      stakeTarget = stakeTarget === row.dataset.stake ? null : row.dataset.stake;
+      stakeMsg = '';
+      stakeKey = null;
+      Sound.click();
+      if (lastState) renderStakePanel(lastState, meOf(lastState));
+      if ($('sp-amount')) $('sp-amount').focus();
+      return;
+    }
+    const q = e.target.closest('[data-amt]');
+    if (q) {
+      $('sp-amount').value = q.dataset.amt;
+      updateStakePreview();
+      return;
+    }
+    if (e.target.closest('#sp-done')) {
+      const me = meOf(lastState);
+      socket.emit('INVESTOR_DONE', { roomCode: myRoomCode, teamId: myTeamId, done: !(me && me.investorDone) }, (res) => {
+        if (res && res.ok) Sound.click();
+      });
+    }
+  });
+  $('stake-panel').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const st = lastState;
+    const sel = st && st.stakeMarket && st.stakeMarket.targets.find((t) => t.teamId === stakeTarget);
+    if (!sel) return;
+    const n = readWhole($('sp-amount').value);
+    if (n == null) return;
+    const maxNow = Math.min(sel.maxAmount, st.stakeMarket.budget);
+    const amount = Math.min(n, maxNow);
+    const p = stakePreview(sel, amount);
+    showConfirm(
+      'Invest ' + money(amount) + ' in ' + sel.teamName + '?',
+      'The cash goes into ' + sel.teamName + ' and you own about ' + p.pct.toFixed(1) + '% of it until the end of the match. Stakes can\u2019t be sold back.',
+      'Invest',
+      () => {
+        socket.emit('STAKE_BUY', { roomCode: myRoomCode, teamId: myTeamId, targetTeamId: sel.teamId, amount }, (res) => {
+          if (!res || !res.ok) {
+            stakeMsg = (res && res.error) || 'The investment did not go through.';
+            Sound.error();
+          } else {
+            stakeMsg = 'Done: you now own ' + res.pct + '% of ' + sel.teamName + '.';
+            Sound.buy();
+          }
+          stakeKey = null;
+          if (lastState) renderStakePanel(lastState, meOf(lastState));
+        });
+      },
+      { neutral: true }
+    );
+  });
+
+  // ---------- chat ----------
+  const unread = { team: 0, global: 0 };
+  function chatLogEl(channel) {
+    return $(channel === 'global' ? 'chat-log-global' : 'chat-log-team');
+  }
+  function appendRow(log, row) {
+    const empty = log.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    const near = log.scrollHeight - log.scrollTop - log.clientHeight < 60;
+    log.appendChild(row);
+    while (log.childElementCount > 160) log.firstElementChild.remove();
+    if (near || row.classList.contains('mine')) log.scrollTop = log.scrollHeight;
+  }
+  function appendChatBubble(msg) {
+    const log = chatLogEl(msg.channel);
+    const row = document.createElement('div');
+    const isHost = msg.name === 'HOST' && !msg.teamId;
+    const mine = msg.channel === 'team' ? msg.name === myMemberName : msg.teamId === myTeamId && msg.actor === myMemberName;
+    row.className = 'chat-msg' + (isHost ? ' host' : '') + (mine ? ' mine' : '');
+    const color = msg.channel === 'team' ? colorFor(msg.name) : colorFor(msg.teamId || msg.name);
+    const who = isHost ? 'Host' : msg.channel === 'team' ? escapeHtml(msg.name) : escapeHtml(msg.name) + (msg.actor ? ' <small>' + escapeHtml(msg.actor) + '</small>' : '');
+    row.innerHTML = '<span class="who" style="color:' + color + '">' + who + '</span><span class="txt">' + escapeHtml(msg.text) + '</span>';
+    appendRow(log, row);
+  }
+  function appendKillfeed(msg) {
+    const log = chatLogEl(msg.channel);
+    const row = document.createElement('div');
+    row.className = 'chat-msg system act-' + (msg.actionType || '');
+    const icon = Icons[ACTION_ICON[msg.actionType]] || Icons.trending;
+    row.innerHTML = '<span class="act-icon">' + icon + '</span><span><b>' + escapeHtml(msg.name) + '</b>' + (msg.actor ? ' (' + escapeHtml(msg.actor) + ')' : '') + ' ' + escapeHtml(msg.text) + '</span>';
+    appendRow(log, row);
+  }
+  // A teammate's proposal, with a Use button for the captain.
+  function appendProposal(msg) {
+    const row = document.createElement('div');
+    row.className = 'chat-msg proposal';
+    row.dataset.stage = msg.proposal.stage;
+    row.dataset.round = msg.proposal.round;
+    row.innerHTML =
+      '<span class="act-icon">' + Icons.send + '</span><span class="txt"><b>' + escapeHtml(msg.name) + '</b> proposes <b class="pv">' + escapeHtml(msg.proposal.label || '') + '</b></span>' +
+      '<button class="btn btn-sm btn-primary use-btn" type="button">Use</button>';
+    row.querySelector('.use-btn').addEventListener('click', () => useProposal(msg.proposal, row));
+    appendRow(chatLogEl('team'), row);
+    refreshUseButtons();
+  }
+  function useProposal(p, row) {
+    if (!amCaptain) return;
+    Sound.click();
+    if (p.stage === 'draft') {
+      socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, strategy: p.raw }, (res) => {
+        if (res && !res.ok && res.error) appendNotice(res.error, 'bad');
+      });
+    } else {
+      socket.emit('TEAM_PICK', { roomCode: myRoomCode, teamId: myTeamId, choice: p.raw }, (res) => {
+        if (!res || !res.ok) appendNotice((res && res.error) || 'That proposal can\u2019t be used now.', 'bad');
+      });
+    }
+    if (row) row.classList.add('used');
+  }
+  // "Use" only makes sense for the captain, in the phase it was made for.
+  function refreshUseButtons() {
+    const st = lastState;
+    const now = st ? (st.phase === 'draft' ? 'draft:0' : st.phase === 'round_active' ? st.stage + ':' + st.round : '') : '';
+    const me = meOf(st);
+    const closed = !me || (st.phase === 'draft' ? me.draftLocked : st.stage === 'pricing' ? me.locked : me.ready);
+    document.querySelectorAll('#chat-log-team .chat-msg.proposal').forEach((r) => {
+      const live = amCaptain && !closed && r.dataset.stage + ':' + r.dataset.round === now;
+      r.classList.toggle('live', live);
+      const b = r.querySelector('.use-btn');
+      if (b) b.hidden = !live;
+    });
+  }
+  function appendNotice(text, tone) {
+    if (tone === 'bad') Sound.error();
+    const row = document.createElement('div');
+    row.className = 'chat-msg notice' + (tone ? ' ' + tone : '');
+    row.textContent = text;
+    appendRow(chatLogEl(activeChannel === 'global' ? 'global' : 'team'), row);
+    if (activeChannel === 'contrib') switchChannel('team');
+    openChatSheet(false);
+  }
+  function routeChatMessage(msg, replay) {
+    if (msg.kind === 'system') appendKillfeed(msg);
+    else if (msg.kind === 'proposal' && msg.proposal) appendProposal(msg);
+    else if (msg.kind === 'notice' || msg.kind === 'confirm') {
+      const row = document.createElement('div');
+      row.className = 'chat-msg notice ' + (msg.kind === 'confirm' ? 'good' : '');
+      row.innerHTML = '<span class="act-icon">' + (msg.kind === 'confirm' ? Icons.check : Icons.trending) + '</span><span>' + escapeHtml(msg.text) + '</span>';
+      appendRow(chatLogEl('team'), row);
+    } else appendChatBubble(msg);
+    if (replay) return;
+    const ch = msg.channel === 'global' ? 'global' : 'team';
+    const sheetClosed = isSheetMode() && !document.body.classList.contains('chat-open');
+    if (ch !== activeChannel || sheetClosed) {
+      if (msg.kind !== 'system') unread[ch] += 1;
+      renderBadges();
+    }
+    if (ch === 'team' && msg.kind !== 'system') {
+      $('csb-last').textContent = (msg.name ? msg.name + ': ' : '') + (msg.kind === 'proposal' && msg.proposal ? 'proposes ' + msg.proposal.label : msg.text);
+      if (msg.kind === 'proposal' && amCaptain) {
+        Sound.tick();
+        if (window.Juice) Juice.squish($('panel-comms'));
+      }
+    }
+  }
+  function renderBadges() {
+    const set = (id, n) => {
+      const el = $(id);
+      el.textContent = n > 9 ? '9+' : n || '';
+      el.classList.toggle('on', n > 0);
+    };
+    set('badge-team', unread.team);
+    set('badge-global', unread.global);
+    set('csb-badge', unread.team + unread.global);
+  }
+  function updateChatComposer() {
+    document.querySelectorAll('.channel-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.channel === activeChannel));
+    const isChat = activeChannel !== 'contrib';
+    $('comms-chat').style.display = isChat ? '' : 'none';
+    $('comms-contrib').style.display = isChat ? 'none' : '';
+    refreshUseButtons();
+    if (!isChat) return;
+    chatLogEl('team').style.display = activeChannel === 'team' ? '' : 'none';
+    chatLogEl('global').style.display = activeChannel === 'global' ? '' : 'none';
+    $('chat-input').placeholder = activeChannel === 'team' ? 'Message your team' : 'Message every company';
+    $('quick-chips').hidden = activeChannel !== 'team';
+  }
+  function switchChannel(channel) {
+    activeChannel = ['team', 'global', 'contrib'].includes(channel) ? channel : 'team';
+    if (activeChannel !== 'contrib') {
+      unread[activeChannel] = 0;
+      renderBadges();
+      const log = chatLogEl(activeChannel);
+      log.scrollTop = log.scrollHeight;
+    }
+    updateChatComposer();
+  }
+  function sendChatText(text, channel) {
+    text = String(text || '').trim();
+    if (!text) return;
+    Sound.tick();
+    socket.emit('CHAT_MESSAGE', { roomCode: myRoomCode, teamId: myTeamId, channel: channel || (activeChannel === 'global' ? 'global' : 'team'), text });
+  }
+  function sendChat() {
+    const input = $('chat-input');
+    sendChatText(input.value);
+    input.value = '';
+  }
+  // One-tap messages for the phase that is open.
+  const QUICK = {
+    lobby: ['Hi team!', 'Ready when you are'],
+    draft: ['Cash Reserve?', 'Innovator?', 'Mass Producer?', 'Agreed'],
+    briefing: ['What does the news change?', 'Upgrade this round?', 'Save cash this round', 'Agreed'],
+    invest: ['Tech +1', 'Capacity +1', 'Skip upgrades', 'Agreed'],
+    produce: ['Make more', 'Make less', 'Just the automatic 50', 'Agreed'],
+    pricing: ['Go lower', 'Go higher', 'Lock in now', 'Wait and watch', 'Agreed'],
+    stakes: ['Invest in the leader?', 'Keep the cash']
+  };
+  let quickKey = null;
+  function renderQuickChips(st, me) {
+    const phase = st ? st.phase : 'lobby';
+    let set = phase === 'draft' ? QUICK.draft : phase === 'round_active' ? QUICK[st.stage] || [] : phase === 'lobby' ? QUICK.lobby : [];
+    if (phase === 'round_active' && st.investing && st.investing.open) set = set.concat(QUICK.stakes);
+    const solo = me && (me.members || []).length <= 1;
+    const key = set.join('|') + solo;
+    if (key === quickKey) return;
+    quickKey = key;
+    $('quick-chips').innerHTML = solo ? '' : set.map((t) => '<button type="button" class="qc">' + escapeHtml(t) + '</button>').join('');
+  }
+  $('quick-chips').addEventListener('click', (e) => {
+    const b = e.target.closest('.qc');
+    if (b) sendChatText(b.textContent, 'team');
+  });
+  $('btn-chat-send').addEventListener('click', sendChat);
+  $('chat-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') sendChat();
+  });
+  document.querySelectorAll('.channel-tab').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      Sound.click();
+      switchChannel(btn.dataset.channel);
+    })
+  );
+  // Phones: the chat is a sheet docked at the bottom.
+  function isSheetMode() {
+    return window.matchMedia('(max-width: 860px)').matches;
+  }
+  function openChatSheet(toggle) {
+    if (!isSheetMode()) return;
+    const open = toggle ? !document.body.classList.contains('chat-open') : true;
     document.body.classList.toggle('chat-open', open);
-    $('btn-chat').setAttribute('aria-expanded', open ? 'true' : 'false');
-    if (open) $('chat-dot').classList.remove('on');
-  });
+    $('chat-sheet-bar').setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open && activeChannel !== 'contrib') {
+      unread[activeChannel] = 0;
+      renderBadges();
+      const log = chatLogEl(activeChannel);
+      log.scrollTop = log.scrollHeight;
+    }
+  }
+  $('chat-sheet-bar').addEventListener('click', () => openChatSheet(true));
+
+  // ---------- results ----------
+  function triggerCelebration(text) {
+    Sound.victory();
+    const overlay = $('celebration-overlay');
+    const rain = $('money-rain');
+    rain.innerHTML = '';
+    for (let i = 0; i < 28; i++) {
+      const span = document.createElement('span');
+      span.className = 'money-particle' + (i % 3 === 0 ? ' alt' : '');
+      span.style.left = Math.random() * 100 + '%';
+      span.style.animationDuration = 1.6 + Math.random() * 1.4 + 's';
+      span.style.animationDelay = Math.random() * 0.6 + 's';
+      rain.appendChild(span);
+    }
+    $('celebration-title').innerHTML = '<span class="icon-slot">' + Icons.star + '</span>Your team sold the most this round';
+    $('celebration-sub').textContent = text;
+    overlay.classList.add('active');
+    setTimeout(() => {
+      overlay.classList.remove('active');
+      rain.innerHTML = '';
+    }, 3200);
+  }
+  function renderResults(payload) {
+    Sound.results();
+    $('res-round').textContent = payload.round;
+    $('res-mp').textContent = Math.round(payload.marketPrice);
+    const shockEl = $('res-shock-banner');
+    if (payload.shock) {
+      shockEl.classList.add('active');
+      fillShock('res-', payload.shock);
+    } else shockEl.classList.remove('active');
+    const mine = payload.results.find((r) => r.teamId === myTeamId);
+    $('res-my-sold').innerHTML = mine ? mine.quantitySold + '<small>/' + mine.quantityOffered + '</small>' : '—';
+    $('res-my-profit').textContent = mine ? money(mine.profit) : '—';
+    $('res-my-profit').className = 'v' + (mine && mine.profit < 0 ? ' neg' : '');
+    $('res-my-worth').innerHTML = mine ? kmoney(mine.worth) + (mine.worthChange != null ? '<small class="' + (mine.worthChange >= 0 ? 'chg-up' : 'chg-down') + '">' + (mine.worthChange >= 0 ? '+' : '') + kmoney(mine.worthChange) + '</small>' : '') : '—';
+    const body = $('res-table-body');
+    body.innerHTML = payload.results
+      .slice()
+      .sort((a, b) => b.worth - a.worth)
+      .map(
+        (r) =>
+          '<tr' + (r.teamId === myTeamId ? ' class="me"' : '') + '><td><b>' + escapeHtml(r.teamName) + '</b></td>' +
+          '<td>$' + r.price + '</td><td>' + money2(r.dealPrice) + '</td><td>' + r.share + '%</td>' +
+          '<td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
+          '<td>' + money(r.productionCost) + '</td>' +
+          '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + money(r.profit) + '</td>' +
+          '<td>' + r.unsoldInventory + '</td><td>' + money(r.worth) + '</td></tr>'
+      )
+      .join('');
+    $('res-waiting-text').textContent = payload.isFinalRound ? 'Tallying final team worth…' : 'Round ' + (payload.round + 1) + ' opens automatically in a few seconds.';
+    renderRoundContribution(payload.round);
+    renderSettlement(payload);
+    renderStandings(payload);
+    const best = payload.results.slice().sort((a, b) => b.quantitySold - a.quantitySold)[0];
+    if (mine && best && best.teamId === myTeamId && mine.quantitySold > 0) setTimeout(() => triggerCelebration(mine.quantitySold + ' chips, ' + money(mine.revenue) + ' revenue'), 900 + payload.results.length * 350);
+  }
+  function renderRoundContribution(round) {
+    const el = $('res-contrib');
+    const me = meOf(lastState);
+    if (!me) return (el.innerHTML = '');
+    el.innerHTML = (me.members || [])
+      .map((m) => {
+        const acts = ((m.contribution && m.contribution.recent) || []).filter((e) => e.round === round);
+        return (
+          '<div class="contrib-row open"><div class="contrib-top"><span class="nm">' + escapeHtml(m.memberName) + '</span>' +
+          (m.memberName === myMemberName ? '<span class="badge badge-you">You</span>' : '') +
+          '<span class="pts" style="margin-left:auto">' + acts.length + ' action' + (acts.length === 1 ? '' : 's') + '</span></div>' +
+          '<div class="contrib-log">' + (acts.length ? acts.map((e) => '<div>' + escapeHtml(e.text) + '</div>').join('') : '<div>No decisions this round</div>') + '</div></div>'
+        );
+      })
+      .join('');
+  }
+  // Apple's order as one bar, split by who sold what; then each company,
+  // best deal first.
+  function renderSettlement(payload) {
+    const rows = payload.results.slice().sort((a, b) => (a.buyOrder || 99) - (b.buyOrder || 99));
+    const order = Math.max(payload.totalDemand || 0, payload.totalSold || 0, 1);
+    const sold = payload.totalSold != null ? payload.totalSold : rows.reduce((s, r) => s + r.quantitySold, 0);
+    $('settle-demand').textContent = 'Order ' + Number(payload.totalDemand || 0).toLocaleString('en-US') + ' · sold ' + Number(sold).toLocaleString('en-US') + ' · offered ' + Number(payload.totalOffered || 0).toLocaleString('en-US');
+    $('order-split').innerHTML =
+      rows
+        .filter((r) => r.quantitySold > 0)
+        .map((r, i) => '<span class="os-seg' + (r.teamId === myTeamId ? ' me' : '') + '" style="--w:' + ((r.quantitySold / order) * 100).toFixed(2) + '%;--c:' + colorFor(r.teamId) + ';--d:' + (0.2 + i * 0.25).toFixed(2) + 's" title="' + escapeHtml(r.teamName) + ': ' + r.quantitySold + '"><b>' + escapeHtml(symbolFor(r.teamName)) + '</b></span>')
+        .join('') + (sold < order ? '<span class="os-gap" style="--w:' + (((order - sold) / order) * 100).toFixed(2) + '%" title="Apple wanted more than was offered"></span>' : '');
+    $('settle-rows').innerHTML = rows
+      .map((r, i) => {
+        const pct = r.quantityOffered ? Math.round((r.quantitySold / r.quantityOffered) * 100) : 0;
+        const why = [];
+        if (r.techLevel) why.push('Tech ' + r.techLevel);
+        if (r.lockBonus) why.push(r.lockBonus + '% early lock');
+        return (
+          '<div class="sr' + (r.teamId === myTeamId ? ' me' : '') + '" style="--d:' + (0.35 + i * 0.4).toFixed(2) + 's;--c:' + colorFor(r.teamId) + '">' +
+          '<span class="sr-n">' + (i + 1) + '</span>' +
+          '<span class="sr-name"><b>' + escapeHtml(r.teamName) + '</b><small>$' + r.price + ' \u2192 deal ' + money2(r.dealPrice) + (why.length ? ' (' + why.join(', ') + ')' : '') + '</small></span>' +
+          '<span class="sr-bar"><i style="--w:' + pct + '%"></i></span>' +
+          '<span class="sr-sold"><b>' + r.quantitySold + '</b>/' + r.quantityOffered + (r.soldOut ? ' <em>sold out</em>' : '') + '</span>' +
+          '<span class="sr-left">' + r.share + '% of order</span>' +
+          '</div>'
+        );
+      })
+      .join('');
+  }
+  function renderStandings(payload) {
+    const candles = payload.candles || {};
+    const order = payload.results.slice().sort((a, b) => (b.worth || 0) - (a.worth || 0));
+    const slots = (payload.round || 1) + 1;
+    const labels = ['Start'];
+    for (let r = 1; r < slots; r++) labels.push('R' + r);
+    Candles.board(
+      $('standings-board'),
+      order.map((r) => {
+        const srv = candles[r.teamId] || [];
+        return { id: r.teamId, name: r.teamName, color: colorFor(r.teamId), me: r.teamId === myTeamId, candles: srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold })) };
+      }),
+      { slots, labels, height: 84, minSpan: 500, fmt: kmoney }
+    );
+  }
+
+  // ---------- game over ----------
+  let lastCandles = null;
+  function renderGameOver(payload) {
+    if (payload.winner && payload.winner.teamId === myTeamId) Sound.victory();
+    else Sound.results();
+    $('final-winner-banner').textContent = payload.winner ? payload.winner.teamName + ' wins' : 'Game over';
+    $('final-leaderboard').innerHTML = payload.leaderboard
+      .map((t, idx) => {
+        const mvp = (t.contributions || []).slice().sort((a, b) => b.total - a.total)[0];
+        const parts = ['Company ' + money(t.ownValue) + ' (cash ' + money(t.capital) + ', ' + t.inventory + ' chips, Tech ' + t.techLevel + ' · Capacity ' + t.capacityLevel + ')'];
+        if (t.stakesValue) parts.push('+ stakes ' + money(t.stakesValue));
+        if (t.outsidePct) parts.push('\u2212 ' + t.outsidePct + '% owned by investors');
+        return (
+          '<div class="leaderboard-row' + (idx === 0 ? ' first' : '') + '">' +
+          '<div class="rank">' + (idx === 0 ? Icons.star : '') + (idx + 1) + '</div>' +
+          '<div class="name"><b>' + escapeHtml(t.teamName) + '</b>' + (t.teamId === myTeamId ? ' <span class="badge badge-you">You</span>' : '') +
+          '<div class="breakdown">' + escapeHtml(parts.join(' ')) + (t.totals ? ' · revenue ' + money(t.totals.revenue) : '') + (mvp && mvp.total > 0 ? ' · MVP ' + escapeHtml(mvp.memberName) : '') + '</div></div>' +
+          '<div class="value">' + money(t.worth) + '</div></div>'
+        );
+      })
+      .join('');
+    const mine = payload.leaderboard.find((t) => t.teamId === myTeamId);
+    const fc = $('final-contrib');
+    if (mine && mine.contributions && mine.contributions.length) {
+      const sorted = mine.contributions.slice().sort((a, b) => b.total - a.total);
+      const total = sorted.reduce((s, m) => s + m.total, 0);
+      fc.innerHTML = sorted.map((m, i) => contribRowHtml({ memberName: m.memberName, contribution: m }, total, { mvp: i === 0 && m.total > 0 && sorted.length > 1 })).join('');
+    } else fc.innerHTML = '<div class="empty-state">No contribution data.</div>';
+    lastHistory = payload.history || [];
+    lastCandles = payload.candles || null;
+    renderCharts(lastHistory);
+  }
+  function renderCharts(history) {
+    ['chart-value', 'chart-price'].forEach((id) => ($(id).innerHTML = ''));
+    if (!history || !history.length || typeof Candles === 'undefined') return;
+    const rounds = history.length;
+    const teamIds = [], teamMeta = {};
+    history.forEach((h) =>
+      h.results.forEach((r) => {
+        if (!(r.teamId in teamMeta)) teamIds.push(r.teamId);
+        teamMeta[r.teamId] = r.teamName;
+      })
+    );
+    const pick = (id, f) => history.map((h) => {
+      const r = h.results.find((x) => x.teamId === id);
+      return r ? f(r) : null;
+    });
+    Candles.board(
+      $('chart-value'),
+      teamIds.map((id) => {
+        const srv = lastCandles && lastCandles[id];
+        const candles = srv && srv.length ? srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold })) : Candles.fromSeries(pick(id, (r) => r.worth), { offset: 1 });
+        return { id, name: teamMeta[id], color: colorFor(id), me: id === myTeamId, candles };
+      }),
+      { slots: rounds + 1, labels: ['Start'].concat(history.map((h) => 'R' + h.round)), height: 120, minSpan: 500, fmt: kmoney }
+    );
+    Candles.board(
+      $('chart-price'),
+      teamIds.map((id) => ({ id, name: teamMeta[id], color: colorFor(id), me: id === myTeamId, candles: Candles.fromSeries(pick(id, (r) => r.price)) })),
+      { slots: rounds, labels: history.map((h) => 'R' + h.round), height: 96, minSpan: 10, fmt: (v) => '$' + Math.round(v), change: 'abs' }
+    );
+    const mp = $('chart-mp');
+    if (mp) Candles.chart(mp, Candles.fromSeries(history.map((h) => h.marketPrice)), { slots: rounds, labels: history.map((h) => 'R' + h.round), minSpan: 10, fmt: (v) => '$' + Math.round(v) });
+  }
+  function downloadMatchCSV() {
+    if (!lastHistory || !lastHistory.length) return;
+    const rows = [['round', 'marketPrice', 'appleOrder', 'news', 'company', 'price', 'dealPrice', 'shareOfOrder', 'offered', 'sold', 'revenue', 'unitsMade', 'unitCost', 'productionCost', 'profit', 'interest', 'unsold', 'cash', 'tech', 'capacity', 'companyValue', 'worth', 'ownedByInvestorsPct']];
+    lastHistory.forEach((h) =>
+      h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.totalDemand, h.shock ? h.shock.title : '', r.teamName, r.price, r.dealPrice, r.share, r.quantityOffered, r.quantitySold, r.revenue, r.unitsMade, r.unitCost, r.productionCost, r.profit, r.interest, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.worth, r.outsidePct]))
+    );
+    const csv = rows.map((row) => row.map((cell) => { const s = String(cell == null ? '' : cell); return /[",\n]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s; }).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'msx-match-' + (myRoomCode || 'data') + '.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  }
+  $('btn-download-csv').addEventListener('click', downloadMatchCSV);
 
   // ---------- strategy draft ----------
   const STRAT_KEYS = ['cost', 'innovator', 'scale'];
@@ -2025,8 +1811,13 @@
     if (!draftStrategies) return;
     buildStrategyCards();
     draftRevealed = !!payload.draftRevealed;
-    const me = payload.teams.find((t) => t.teamId === myTeamId);
+    const me = meOf(payload);
     if (!me) return;
+    amCaptain = !!payload.amCaptain;
+    amInvestor = !!payload.amInvestor;
+    myPosition = payload.myPosition || null;
+    const d = me.draft || { list: [], pick: null };
+    const solo = (me.members || []).length <= 1;
     document.querySelectorAll('#strategy-cards .strat-card').forEach((c) => {
       const k = c.dataset.strategy;
       const picked = me.strategy === k;
@@ -2035,28 +1826,28 @@
       c.classList.toggle('dim', !!me.draftLocked && !picked);
       c.disabled = !!me.draftLocked;
       c.setAttribute('aria-pressed', picked ? 'true' : 'false');
-      const dv = ((me.draftVotes && me.draftVotes.list) || []).filter((v) => v.choice === k);
-      c.querySelector('.sc-by').textContent = me.draftLocked && picked ? 'Locked in' : dv.length ? (picked && (me.members || []).length > 1 ? 'Leading · ' : '') + dv.map((v) => (v.memberName === myMemberName ? 'You' : v.memberName)).join(', ') : '';
+      const by = d.list.filter((v) => v.choice === k).map((v) => (v.memberName === myMemberName ? 'You' : v.memberName));
+      c.querySelector('.sc-by').textContent = me.draftLocked && picked ? 'Locked in' : (picked && !solo ? 'Captain\u2019s pick' + (by.length ? ' · ' : '') : '') + (by.length ? 'Proposed by ' + by.join(', ') : '');
     });
     const lockBtn = $('btn-draft-lock');
-    lockBtn.disabled = !me.strategy || !!me.draftLocked;
-    $('btn-draft-lock-label').textContent = me.draftLocked ? 'Strategy locked' : me.strategy ? 'Lock in ' + draftStrategies[me.strategy].name : 'Pick a strategy first';
+    lockBtn.classList.toggle('not-mine', !amCaptain && !me.draftLocked);
+    lockBtn.disabled = !amCaptain || !me.strategy || !!me.draftLocked;
+    $('btn-draft-lock-label').textContent = me.draftLocked ? 'Strategy locked' : !amCaptain ? 'Captain ' + (payload.captainName || '') + ' locks it in' : me.strategy ? 'Lock in ' + draftStrategies[me.strategy].name : 'Pick a card first';
     $('draft-hint').textContent = draftRevealed
       ? 'Bonuses applied. Round 1 is about to open.'
       : me.draftLocked
         ? 'Locked. Waiting for the other companies.'
-        : (me.members || []).length > 1
-          ? 'Everyone votes. The most-picked card leads (a tie goes to the first pick). Anyone can lock it in.'
-          : 'No pick by the deadline means a random strategy.';
-    // your team, with position emblems
+        : solo
+          ? 'No pick by the deadline means a random card.'
+          : amCaptain
+            ? 'Tap a card to pick it; teammates\u2019 proposals show on the cards and in the chat. No pick means the most-proposed card, or a random one.'
+            : 'Tap a card to propose it. The captain locks it in.';
     $('draft-lineup').innerHTML = (me.members || [])
       .map((m) => {
-        const r = (me.roles || []).find((x) => x.holderName === m.memberName);
-        const key = r ? r.key : me.roles && me.roles.length === 1 ? me.roles[0].key : null;
-        return '<div class="dl-row' + (m.memberName === myMemberName ? ' me' : '') + '">' + (key ? Art.emblem(key, { size: 40 }) : '<span class="dl-blank"></span>') + '<div><div class="dl-name">' + escapeHtml(m.memberName) + '</div><div class="dl-role">' + escapeHtml(r ? r.name : key ? me.roles[0].name : 'No position picked') + '</div></div></div>';
+        const pos = m.position || 'advisor';
+        return '<div class="dl-row' + (m.memberName === myMemberName ? ' me' : '') + '">' + Art.emblem(POS_EMBLEM[pos] || 'intel', { size: 40 }) + '<div><div class="dl-name">' + escapeHtml(m.memberName) + '</div><div class="dl-role">' + (pos === 'advisor' ? 'Advisor' : POS[pos].name) + '</div></div></div>';
       })
       .join('');
-    // rivals: picking or locked; strategies only after the reveal
     $('draft-rivals').innerHTML = payload.teams
       .filter((t) => t.teamId !== myTeamId)
       .map((t, i) => {
@@ -2071,28 +1862,28 @@
         );
       })
       .join('') || '<div class="empty-state">No rival companies yet.</div>';
+    renderQuickChips(payload, me);
+    refreshUseButtons();
   }
   $('strategy-cards').addEventListener('click', (e) => {
     const c = e.target.closest('.strat-card');
     if (!c || c.disabled) return;
     Sound.click();
     socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, strategy: c.dataset.strategy }, (res) => {
-      if (res && !res.ok && res.error) appendBlockedNotice(res.error);
+      if (res && !res.ok && res.error) appendNotice(res.error, 'bad');
     });
   });
   $('btn-draft-lock').addEventListener('click', () => {
-    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
-    if (!me || !me.strategy || !draftStrategies) return;
-    const v = (me.draftVotes && me.draftVotes.list) || [];
-    const lead = me.draftVotes && me.draftVotes.leading;
-    const n = (me.members || []).length;
-    const msg = (n > 1 ? (lead ? lead.count : 0) + ' of ' + n + ' teammates picked it. ' : '') + 'Your strategy cannot be changed after this.';
+    const me = meOf(lastState);
+    if (!me || !me.strategy || !draftStrategies || !amCaptain) return;
+    const others = ((me.draft && me.draft.list) || []).filter((v) => v.choice !== me.strategy);
+    const msg = (others.length ? others.length + ' teammate' + (others.length > 1 ? 's' : '') + ' proposed a different card. ' : '') + 'Your strategy can\u2019t change after this.';
     showConfirm('Lock in ' + draftStrategies[me.strategy].name + '?', msg, 'Lock in', () => {
       $('btn-draft-lock').disabled = true;
       socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, lock: true }, (res) => {
         if (res && !res.ok) {
           $('btn-draft-lock').disabled = false;
-          Sound.error();
+          if (res.error) appendNotice(res.error, 'bad');
         } else Sound.lockIn();
       });
     }, { neutral: true });
@@ -2103,62 +1894,176 @@
     el.classList.toggle('danger', t <= 10);
   }
 
-  // ---------- settlement + standings (results screen) ----------
-  function renderSettlement(payload) {
-    const rows = payload.results.slice().sort((a, b) => (a.buyOrder || 99) - (b.buyOrder || 99));
-    $('settle-demand').textContent = 'Apple bought up to ' + (payload.totalDemand || 0).toLocaleString() + ' chips';
-    let left = payload.totalDemand || 0;
-    $('settle-rows').innerHTML = rows
-      .map((r, i) => {
-        const pct = r.quantityOffered ? Math.round((r.quantitySold / r.quantityOffered) * 100) : 0;
-        left = Math.max(0, left - r.quantitySold);
-        return (
-          '<div class="sr' + (r.teamId === myTeamId ? ' me' : '') + '" style="--d:' + (0.35 + i * 0.5).toFixed(2) + 's;--c:' + colorFor(r.teamId) + '">' +
-          '<span class="sr-n">' + (i + 1) + '</span>' +
-          '<span class="sr-name"><b>' + escapeHtml(r.teamName) + '</b><small>Score ' + (r.competitiveScore != null ? r.competitiveScore : '—') + (r.lockBonus ? ' (incl. +' + r.lockBonus + ' early lock)' : '') + ' · $' + r.price + '</small></span>' +
-          '<span class="sr-bar"><i style="--w:' + pct + '%"></i></span>' +
-          '<span class="sr-sold"><b>' + r.quantitySold + '</b>/' + r.quantityOffered + ' sold</span>' +
-          '<span class="sr-left">' + left.toLocaleString() + ' left</span>' +
-          '</div>'
-        );
-      })
-      .join('');
-  }
-  function renderStandings(payload) {
-    const candles = payload.candles || {};
-    const order = payload.results.slice().sort((a, b) => (b.companyValue || 0) - (a.companyValue || 0));
-    const slots = (payload.round || 1) + 1;
-    const labels = ['IPO'];
-    for (let r = 1; r < slots; r++) labels.push('R' + r);
-    Candles.board(
-      $('standings-board'),
-      order.map((r) => {
-        const srv = candles[r.teamId] || [];
-        return { id: r.teamId, name: r.teamName, color: colorFor(r.teamId), me: r.teamId === myTeamId, candles: srv.map((c) => ({ x: c.round, o: c.o, h: c.h, l: c.l, c: c.c, v: c.sold })) };
-      }),
-      { slots, labels, height: 84, minSpan: 500 }
-    );
-  }
+  // ---------- socket events ----------
+  socket.on('HISTORY_SYNC', ({ history }) => {
+    lastHistory = history || [];
+  });
+  socket.on('LOBBY_UPDATE', (payload) => {
+    if (!myTeamId || !payload.teams.some((t) => t.teamId === myTeamId)) return;
+    if (payload.phase === 'lobby') {
+      lastHistory = [];
+      resetLiveChart();
+    }
+    renderLobby(payload);
+    routeScreen(payload.phase);
+  });
+  socket.on('STATE_SYNC', (payload) => {
+    if (!myTeamId) return;
+    if (!payload.teams.some((t) => t.teamId === myTeamId)) return;
+    lastState = payload;
+    if (payload.timeLeft != null) lastTimeLeft = payload.timeLeft;
+    if (payload.phase === 'draft') {
+      renderDraft(payload);
+      routeScreen('draft');
+      if (payload.timeLeft != null) updateDraftTimer(payload.timeLeft);
+    } else renderGameState(payload);
+    setPhaseClasses(payload.phase);
+    if (payload.phase === 'round_active') routeScreen('round_active');
+    if (payload.phase === 'round_results') renderRoundContribution(payload.round);
+    if (payload.phase === 'lobby') renderQuickChips(payload, meOf(payload));
+    refreshUseButtons();
+    analyst.update(analystState());
+  });
+  socket.on('ROUND_STARTING', () => {
+    routeScreen('round_active');
+    showShockLoading();
+  });
+  socket.on('ROUND_START', (payload) => {
+    lastTicker = {};
+    closeReveal();
+    routeScreen('round_active');
+    if (payload && payload.timeLeft != null) updateTimer(payload.timeLeft);
+    if (payload && payload.shock) {
+      Sound.shock();
+      showNewsHero(payload.shock, payload.round, payload.totalRounds);
+    }
+  });
+  socket.on('STAGE_START', (p) => {
+    currentStageLength = p.seconds || p.timeLeft || currentStageLength;
+    updateTimer(p.timeLeft);
+    updateStageBar(p.timeLeft);
+    if (p.stage === 'pricing') resetLiveChart(); // the price chart starts when pricing opens
+    currentStage = p.stage;
+    $('dc-msg').textContent = '';
+    // a new phase: fold the phone chat sheet away so the decision shows
+    if (isSheetMode() && document.body.classList.contains('chat-open')) openChatSheet(true);
+    if (p.stage === 'briefing') return; // the news card opens the round
+    if (newsHeroOn) dockNewsHero();
+    const copy = STAGE_COPY[p.stage];
+    if (!copy) return;
+    if (isSheetMode() && document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
+      const y = $('stage-track').getBoundingClientRect().top + window.scrollY - 60;
+      window.scrollTo({ top: Math.max(0, y), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+    const show = () => phaseBanner('Phase ' + (p.index + 1) + ' of 4 · ' + (p.seconds || p.timeLeft) + ' seconds', copy.name, copy.banner, POS_EMBLEM[myPosition] || 'ceo');
+    if (revealOpen) {
+      const wait = setInterval(() => {
+        if (!revealOpen) {
+          clearInterval(wait);
+          show();
+        }
+      }, 150);
+    } else show();
+  });
+  socket.on('STAGE_REVEAL', showStageReveal);
+  socket.on('DRAFT_START', (p) => {
+    draftStrategies = {};
+    (p.strategies || []).forEach((s) => (draftStrategies[s.key] = s));
+    $('strategy-cards').dataset.built = '';
+    draftRevealed = false;
+    document.body.classList.remove('draft-revealed');
+    routeScreen('draft');
+    updateDraftTimer(p.timeLeft);
+    Sound.shock();
+  });
+  socket.on('DRAFT_REVEAL', (p) => {
+    draftRevealed = true;
+    document.body.classList.add('draft-revealed');
+    const picks = (p.picks || []).slice().sort((a, b) => (a.teamId === myTeamId ? -1 : b.teamId === myTeamId ? 1 : 0));
+    const html = picks.map((t, i) => revealCard(t, '<div class="rc-art">' + Art.card(t.strategy) + '</div><div class="rc-big rc-strat">' + escapeHtml(t.name) + '</div>', i)).join('');
+    openReveal('Strategy draft closed', 'Every company\u2019s strategy', html, 5000);
+    Sound.shock();
+  });
+  socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
+    if (stage === 'draft') return updateDraftTimer(timeLeft);
+    updateStageBar(timeLeft);
+    updateTimer(timeLeft);
+    if (lastState) lastState.timeLeft = timeLeft;
+    if (lastTeamsSnapshot && currentStage === 'pricing') sampleChartPoint(lastTeamsSnapshot);
+    analyst.update(analystState());
+  });
+  socket.on('ROUND_RESULT', (payload) => {
+    if (!lastHistory.length || lastHistory[lastHistory.length - 1].round !== payload.round) lastHistory.push(payload);
+    if (newsHeroOn) dockNewsHero();
+    renderResults(payload);
+    routeScreen('round_results');
+  });
+  socket.on('GAME_OVER', (payload) => {
+    renderGameOver(payload);
+    routeScreen('game_over');
+  });
+  socket.on('CHAT_MESSAGE', (m) => routeChatMessage(m));
+  socket.on('CHAT_BLOCKED', ({ reason }) => appendNotice(reason || 'Message blocked.', 'bad'));
+  socket.on('MARKET_SEALED', () => {
+    Sound.tick();
+    const pill = $('sealed-pill');
+    pill.hidden = false;
+    if (window.Juice) Juice.squish(pill);
+  });
+  socket.on('CHAT_SYNC', (payload) => {
+    chatLogEl('team').innerHTML = '<div class="chat-empty">Your team\u2019s private channel. Proposals and the captain\u2019s confirmations show up here too.</div>';
+    chatLogEl('global').innerHTML = '<div class="chat-empty">Every company reads this. Lock-ins, upgrades and investments show up here.</div>';
+    (payload.team || []).forEach((m) => routeChatMessage(m, true));
+    (payload.global || []).forEach((m) => routeChatMessage(m, true));
+  });
+  socket.on('ROOM_CLOSED', ({ reason }) => {
+    showConfirm('Room closed', reason || 'The host has closed this room.', 'OK', backToJoin, { noCancel: true, neutral: true });
+  });
+  socket.on('KICKED', ({ reason }) => {
+    showConfirm('Removed from the room', reason || 'The host removed your team from this room.', 'OK', backToJoin, { noCancel: true, neutral: true });
+  });
 
-  // ---------- analyst (in-browser assistant) ----------
+  // Tooltips: hover on desktop; tap to toggle on touch.
+  document.addEventListener('click', (e) => {
+    const tip = e.target.closest('.info-tip');
+    if (tip) {
+      e.stopPropagation();
+      document.querySelectorAll('.info-tip.show').forEach((o) => o !== tip && o.classList.remove('show'));
+      tip.classList.toggle('show');
+    } else {
+      document.querySelectorAll('.info-tip.show').forEach((o) => o.classList.remove('show'));
+    }
+  });
+  function updateSoundToggleIcon() {
+    const btn = $('btn-sound-toggle');
+    const on = Sound.isEnabled();
+    btn.classList.toggle('muted', !on);
+    btn.querySelector('.icon-slot').innerHTML = on ? Icons.volume : Icons.volumeOff;
+  }
+  $('btn-sound-toggle').addEventListener('click', () => {
+    Sound.setEnabled(!Sound.isEnabled());
+    if (Sound.isEnabled()) Sound.click();
+    updateSoundToggleIcon();
+  });
+
+  // ---------- analyst + guide ----------
   function analystState() {
     if (!lastState) return null;
-    return Object.assign({}, lastState, { myTeamId, timeLeft: lastTimeLeft });
+    return Object.assign({}, lastState, { myTeamId, timeLeft: lastTimeLeft, history: lastHistory });
   }
-  const analyst = Analyst.mount({ mode: 'player', getState: analystState, socket, roomCode: () => myRoomCode });
-
-  // ---------- step-by-step guide ----------
-  const coach = Coach.mount({
+  const analyst = Analyst.mount({ mode: 'player', getState: analystState });
+  Coach.mount({
     toggleButton: $('btn-guide'),
     getState: () => {
       if (!lastState) return null;
-      return { round: lastState.round, phase: lastState.phase, stage: lastState.stage || null, stageLength: currentStageLength, timeLeft: lastTimeLeft, roundTimerSeconds: lastState.roundTimerSeconds, amILeader, perms: myPerms, me: lastState.teams.find((t) => t.teamId === myTeamId) || null };
+      return { round: lastState.round, phase: lastState.phase, stage: lastState.stage || null, stageLength: currentStageLength, timeLeft: lastTimeLeft, amCaptain, amInvestor, investing: lastState.investing || null, me: meOf(lastState) };
     }
   });
 
   injectIcons();
   updateSoundToggleIcon();
   updateChatComposer();
+  renderBadges();
   showStep('roomcode');
   if (wafer) wafer.start();
   tryAutoRejoin();

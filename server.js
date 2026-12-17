@@ -17,11 +17,14 @@ const crypto = require('crypto');
 const express = require('express');
 const { Server } = require('socket.io');
 const engine = require('./engine');
+const bots = require('./bots');
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server);
 
+// The game engine is shared with the browser (Analyst, option estimates).
+app.get('/js/engine.js', (req, res) => res.sendFile(path.join(__dirname, 'engine.js')));
 app.use(express.static(path.join(__dirname, 'public')));
 // Third-party assets are served from node_modules instead of a CDN, so a
 // school network that blocks jsdelivr/Google Fonts still gets charts and type.
@@ -43,8 +46,14 @@ const rooms = {};
 // socket.id -> { roomCode, teamId?, memberId?, role: 'player' | 'host' }
 const socketMeta = {};
 
-const FINAL_RESULTS_MS = 9000; // last round: settlement on screen this long, then final standings
-const NEXT_ROUND_DELAY_MS = 20000; // auto-advance this long after results, host can skip it
+// Test knob only: MSX_TIME_SCALE=0.05 runs a whole match 20x faster (used
+// by the automated match tests). Leave unset in class.
+const TIME_SCALE = Math.max(0.01, Math.min(1, Number(process.env.MSX_TIME_SCALE) || 1));
+function ms(x) {
+  return Math.max(1, Math.round(x * TIME_SCALE));
+}
+const FINAL_RESULTS_MS = ms(9000); // last round: settlement on screen this long, then final standings
+const NEXT_ROUND_DELAY_MS = ms(20000); // auto-advance this long after results, host can skip it
 
 function genId(prefix) {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
@@ -61,7 +70,7 @@ function genRoomCode() {
 // company's game state) ------------------------------------------------
 function addMember(team, socketId, memberName) {
   const memberId = genId('member');
-  let cleanName = (memberName || '').trim().slice(0, 24) || `Member ${team.members.length + 1}`;
+  let cleanName = String(memberName || '').replace(/\s+/g, ' ').trim().slice(0, 24) || `Member ${team.members.length + 1}`;
   // Two teammates can't share a display name - contribution tracking is
   // shown by name, so "Alex" and "Alex" would be unreadable.
   const taken = new Set(team.members.map((m) => m.memberName.toLowerCase()));
@@ -71,8 +80,14 @@ function addMember(team, socketId, memberName) {
     n += 1;
     cleanName = `${base} ${n}`;
   }
-  team.members.push({ memberId, socketId, memberName: cleanName, connected: true, joinedAt: Date.now(), stats: newContributionStats(), log: [], roundEditPts: 0, roundChatPts: 0 });
-  normalizeRoles(team);
+  // pid: a public handle for this seat (memberId stays secret: it lets a
+  // browser reclaim the seat after a refresh).
+  const pid = crypto.randomBytes(4).toString('hex');
+  team.members.push({ memberId, pid, socketId, memberName: cleanName, connected: true, joinedAt: Date.now(), stats: newContributionStats(), log: [], roundChatPts: 0 });
+  // The creator is the captain; the next person to join is the investor
+  // (the captain can hand that job to someone else).
+  if (!team.captainId) team.captainId = memberId;
+  else if (!team.investorId) team.investorId = memberId;
   return memberId;
 }
 
@@ -84,28 +99,34 @@ function addMember(team, socketId, memberName) {
 // was final) plus small, per-round-capped credit for activity (editing,
 // chatting) - so spamming the price box or the chat can't farm points.
 const CONTRIB_POINTS = Object.freeze({
-  finalPrice: 3, // your number was the one locked in
-  finalQty: 2,
-  finalProduction: 2, // your extra-production order was the one made
-  upgrade: 4, // each Tech/Capacity purchase that wasn't undone
-  lockIn: 3,
-  editEach: 0.1, // per actual change to price/quantity...
-  editCapPerRound: 2, // ...capped per round
+  proposalAdopted: 3, // the team went with your proposal
+  confirm: 1, // captain: made a phase final
+  stake: 3, // investor: bought a stake in another company
   teamMsg: 0.5,
   globalMsg: 1,
   chatCapPerRound: 3
 });
 function newContributionStats() {
-  return { priceEdits: 0, qtyEdits: 0, prodEdits: 0, finalPrice: 0, finalQty: 0, finalProduction: 0, techBuys: 0, capBuys: 0, investSpent: 0, undos: 0, lockIns: 0, teamMsgs: 0, globalMsgs: 0, editPoints: 0, chatPoints: 0 };
+  return { proposals: 0, adopted: 0, confirms: 0, stakes: 0, stakeSpent: 0, teamMsgs: 0, globalMsgs: 0, chatPoints: 0 };
 }
 function contributionBreakdown(stats) {
-  const s = stats || newContributionStats();
-  const pricing = s.finalPrice * CONTRIB_POINTS.finalPrice + s.finalQty * CONTRIB_POINTS.finalQty + (s.finalProduction || 0) * CONTRIB_POINTS.finalProduction + s.editPoints;
-  const investment = (s.techBuys + s.capBuys) * CONTRIB_POINTS.upgrade;
-  const execution = s.lockIns * CONTRIB_POINTS.lockIn;
-  const communication = s.chatPoints;
+  const s = { ...newContributionStats(), ...(stats || {}) };
   const r = (x) => Math.round(x * 10) / 10;
-  return { total: r(pricing + investment + execution + communication), pricing: r(pricing), investment: r(investment), execution: r(execution), communication: r(communication) };
+  const ideas = s.adopted * CONTRIB_POINTS.proposalAdopted;
+  const decisions = s.confirms * CONTRIB_POINTS.confirm;
+  const investing = s.stakes * CONTRIB_POINTS.stake;
+  const talk = s.chatPoints;
+  return {
+    total: r(ideas + decisions + investing + talk),
+    ideas: r(ideas),
+    decisions: r(decisions),
+    investing: r(investing),
+    communication: r(talk),
+    // older screens read these names
+    pricing: r(ideas),
+    investment: r(investing),
+    execution: r(decisions)
+  };
 }
 function logContribution(room, member, type, text) {
   if (!member) return;
@@ -121,7 +142,7 @@ function memberContribution(team, member) {
   return {
     ...mine,
     share: teamTotal > 0 ? Math.round((mine.total / teamTotal) * 100) : 0,
-    stats: { ...member.stats, investSpent: Math.round(member.stats.investSpent) },
+    stats: { ...newContributionStats(), ...member.stats, stakeSpent: Math.round(member.stats.stakeSpent || 0) },
     recent: (member.log || []).slice(-10)
   };
 }
@@ -138,123 +159,79 @@ function teamIsConnected(team) {
   return team.members.some((m) => m.connected);
 }
 
-// ---- Team "leader" (GDD extension: team-private + all-teams channels) ----
-// No stored/assignable field on purpose - the leader is always just
-// "whichever of this team's members is currently connected, earliest in
-// the roster" (falling back to the first member at all if nobody's
-// connected). That means leadership auto-hands-off the moment the current
-// leader disconnects, instead of a classroom negotiation going silent
-// because the one person who could speak for the team stepped away.
+// ---- Team positions (v14) ---------------------------------------------------
+// Captain: the member who created the team. Only the captain makes a phase
+// final (upgrades, production, price, strategy card); everyone else
+// proposes. If the captain is offline, the earliest connected member acts
+// as captain, so a team is never stuck.
+// Investor: one other member (by default the second to join; the captain
+// can hand the job to someone else). From round 2 the investor may buy
+// stakes in companies that are ahead. Only when investing is on for the
+// match (every human company has at least two players).
+// Everyone else: advisor - proposes options and talks in the team chat.
+function actingCaptain(team) {
+  if (!team || !team.members || !team.members.length) return null;
+  const c = findMember(team, team.captainId);
+  if (c && c.connected) return c;
+  return team.members.find((m) => m.connected) || c || team.members[0];
+}
+function isCaptain(team, member) {
+  const c = actingCaptain(team);
+  return !!c && !!member && c.memberId === member.memberId;
+}
+function actingInvestor(team) {
+  if (!team || !team.members || !team.members.length) return null;
+  const cap = actingCaptain(team);
+  const inv = findMember(team, team.investorId);
+  if (inv && inv.connected && (!cap || inv.memberId !== cap.memberId)) return inv;
+  const other = team.members.find((m) => m.connected && (!cap || m.memberId !== cap.memberId));
+  return other || cap; // a lone member does both jobs
+}
+function isInvestor(team, member) {
+  const i = actingInvestor(team);
+  return !!i && !!member && i.memberId === member.memberId;
+}
+function positionOf(team, member) {
+  if (!team || team.isBot || !member) return null;
+  if (member.memberId === team.captainId) return 'captain';
+  if (member.memberId === team.investorId) return 'investor';
+  return 'advisor';
+}
+const POSITION_NAME = { captain: 'Captain', investor: 'Investor', advisor: 'Advisor' };
+// Kept for the chat code: the "leader" is the acting captain.
 function getTeamLeader(team) {
-  if (!team || !team.members || team.members.length === 0) return null;
-  return team.members.find((m) => m.connected) || team.members[0];
+  return actingCaptain(team);
 }
 function isTeamLeader(team, memberId) {
-  const leader = getTeamLeader(team);
-  return !!leader && !!memberId && leader.memberId === memberId;
+  const c = actingCaptain(team);
+  return !!c && !!memberId && c.memberId === memberId;
 }
-
-// ---- Team roles ------------------------------------------------------------
-// Members pick their own role. The set of roles depends on how many people
-// are on the team, so every member always has a real job:
-//   1 member : Chief Executive (everything)
-//   2 members: Sales Lead | Operations Lead (investment + production)
-//   3 members: Sales Lead | Investment Lead | Production Lead
-//   4 members: Sales Lead | Investment Lead | Production Lead | Market Intelligence
-// Permissions: price (price + quantity + proposals), lock, invest,
-// production, global (post in the All Teams channel).
-// A role nobody has picked, or whose holder is offline, is covered by the
-// team lead (the creator, or the earliest connected member) so the
-// company is never stuck.
-const ROLE_INFO = {
-  ceo: { name: 'Chief Executive', desc: 'Runs the whole company: pricing, investment, production and negotiation.' },
-  sales: { name: 'Sales Lead', desc: 'Sets unit price and offer quantity, reviews proposals and locks in the order.' },
-  operations: { name: 'Operations Lead', desc: 'Buys Tech and Capacity upgrades and schedules production.' },
-  investment: { name: 'Investment Lead', desc: 'Buys and reverses Tech and Capacity upgrades.' },
-  production: { name: 'Production Lead', desc: 'Schedules additional production each round.' },
-  intel: { name: 'Market Intelligence', desc: 'Speaks for the company in the All Teams channel and tracks rival moves.' }
-};
-function roleSet(n) {
-  if (n <= 1) return [{ key: 'ceo', perms: ['price', 'lock', 'invest', 'production', 'global'] }];
-  if (n === 2) return [{ key: 'sales', perms: ['price', 'lock', 'global'] }, { key: 'operations', perms: ['invest', 'production'] }];
-  if (n === 3) return [{ key: 'sales', perms: ['price', 'lock', 'global'] }, { key: 'investment', perms: ['invest'] }, { key: 'production', perms: ['production'] }];
-  return [{ key: 'sales', perms: ['price', 'lock'] }, { key: 'investment', perms: ['invest'] }, { key: 'production', perms: ['production'] }, { key: 'intel', perms: ['global'] }];
-}
-// Keep picks valid when the team grows or shrinks: a pick that still
-// exists stays; operations <-> investment carry over; anything else is
-// released so the member can choose again.
-function normalizeRoles(team) {
+// After someone leaves: keep a valid captain and investor.
+function fixPositions(team) {
   if (!team || team.isBot) return;
-  team.roles = team.roles || {};
-  const keys = roleSet(team.members.length).map((r) => r.key);
-  const carry = { operations: 'investment', investment: 'operations', production: 'operations' };
-  const taken = new Set();
-  const next = {};
-  team.members.forEach((m) => {
-    let k = team.roles[m.memberId];
-    if (!k) return;
-    if (!keys.includes(k)) k = carry[k] && keys.includes(carry[k]) ? carry[k] : null;
-    if (k && !taken.has(k)) {
-      next[m.memberId] = k;
-      taken.add(k);
-    }
-  });
-  if (team.members.length === 1) next[team.members[0].memberId] = 'ceo';
-  team.roles = next;
+  if (!team.members.length) {
+    team.captainId = null;
+    team.investorId = null;
+    return;
+  }
+  if (!findMember(team, team.captainId)) team.captainId = team.members[0].memberId;
+  if (!findMember(team, team.investorId) || team.investorId === team.captainId) {
+    const other = team.members.find((m) => m.memberId !== team.captainId);
+    team.investorId = other ? other.memberId : null;
+  }
 }
-function roleKeyFor(team, perm) {
-  const r = roleSet(team.members.length).find((x) => x.perms.includes(perm));
-  return r ? r.key : null;
-}
-function roleHolder(team, key) {
-  const mid = Object.keys(team.roles || {}).find((id) => team.roles[id] === key);
-  const m = mid ? findMember(team, mid) : null;
-  return m && m.connected ? m : getTeamLeader(team);
-}
-function canAct(team, member, perm) {
-  if (!team || !member) return false;
-  if (team.members.length <= 1) return true;
-  const key = roleKeyFor(team, perm);
-  if (!key) return false;
-  const h = roleHolder(team, key);
-  return !!h && h.memberId === member.memberId;
-}
-function permsFor(team, member) {
-  const out = {};
-  ['price', 'lock', 'invest', 'production', 'global'].forEach((p) => (out[p] = canAct(team, member, p)));
-  return out;
-}
-// Public role list: names only, never memberIds (memberId is a secret).
-function publicRoles(team) {
-  if (!team || team.isBot) return [];
-  return roleSet(team.members.length).map((r) => {
-    const mid = Object.keys(team.roles || {}).find((id) => team.roles[id] === r.key);
-    const m = mid ? findMember(team, mid) : null;
-    const eff = roleHolder(team, r.key);
-    return {
-      key: r.key,
-      name: ROLE_INFO[r.key].name,
-      desc: ROLE_INFO[r.key].desc,
-      perms: r.perms,
-      holderName: m ? m.memberName : null,
-      holderConnected: m ? !!m.connected : false,
-      actingName: eff ? eff.memberName : null // who actually acts right now
-    };
-  });
-}
-function roleOfMember(team, member) {
-  const k = team.roles && team.roles[member.memberId];
-  return k ? ROLE_INFO[k].name : null;
+// Investing is on for a match only if every human company has 2+ players.
+function investingWouldBeOn(room) {
+  const humans = Object.values(room.teams).filter((t) => !t.isBot);
+  return humans.length > 0 && humans.every((t) => t.members.length >= 2) && Object.keys(room.teams).length >= 2;
 }
 
 // ---- Sealed final window ---------------------------------------------------
 // For the last N seconds of a round every player sees rival figures frozen
 // as they were when the window opened. Enforced here, on the server, so a
 // modified client can't peek. The host still sees everything.
-function sealedSecondsFor(room) {
-  const s = Number(room.config.sealedSeconds);
-  if (!s || s <= 0) return 0;
-  return Math.max(5, Math.min(s, Math.floor(stageSeconds(room, 'pricing') / 3)));
+function sealedSecondsFor() {
+  return engine.CONFIG.SEALED_SECONDS;
 }
 function isSealed(room) {
   return room.phase === 'round_active' && !!room.sealed;
@@ -302,31 +279,31 @@ function createTeamState(teamId, teamName, startingCapital, isBot = false, botSt
     quantity: 0,
     locked: false,
     lockOrder: 0,
-    lockBonus: 0,
-    roles: {}, // memberId -> role key (see ROLE SETS below)
+    lockBonus: 0, // percent: Apple counts an early lock-in's deal this much better
+    captainId: null, // memberId of the captain (team creator)
+    investorId: null, // memberId of the investor
     lastRoundPrice: 50,
-    // Snapshot of levels at the START of the current round + a stack of what
-    // was paid for each purchase made THIS round - together these are what
-    // let TEAM_UNDO_INVEST reverse only this round's buys, never eating
-    // into levels the team already owned before this round began.
+    // ---- v14 economy ----
+    shareholders: {}, // teamId -> shares this company issued to that team
+    lastProfit: 0, // last round: revenue - production cost (public)
+    lastSold: 0,
+    lastMade: 0,
+    interestThisRound: 0,
+    stakesThisRound: 0, // invested in other companies this round
+    proposals: {}, // memberId -> { choice, value, at, memberName } (this phase)
+    pick: null, // the captain's current choice for this phase
+    draftProposals: {},
+    draftPick: null,
+    profitHistory: [],
+    // levels at the start of the round (for the upgrade reveal)
     roundStartTechLevel: 0,
     roundStartCapacityLevel: 0,
-    techPurchasesThisRound: [], // [{cost, memberId}] - memberId so an undo un-credits the right person
-    capacityPurchasesThisRound: [],
-    // Who last changed price / quantity THIS round - whoever it is when the
-    // round resolves gets credit for "set the final number".
-    lastPriceEditor: null,
-    lastQtyEditor: null,
-    lastProductionEditor: null,
-    // Teammates' price/quantity suggestions for the captain this round:
-    // [{id, memberId, memberName, price, quantity, status: open|applied|dismissed, at}]
-    suggestions: [],
     // ---- production & cost (v3) ----
     upgradeBook: 0, // total paid for upgrades still owned; 50% counts toward Company Value
     producedThisRound: 0, // forced run made at round start
     forcedCostThisRound: 0,
     extraProduction: 0, // extra units ordered this round, produced + paid at resolution
-    totals: { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0 }
+    totals: { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0, interest: 0, staked: 0 }
   };
 }
 
@@ -357,53 +334,117 @@ function createRoom(hostSocketId) {
     // Read-only "broadcast" viewers (the classroom-projector screen) - never
     // tied to a team, never see anyone's capital. See SPECTATE_ROOM below.
     spectatorSocketIds: new Set(),
+    investingEnabled: false, // decided when the match starts (see investingWouldBeOn)
     config: {
-      weights: { ...engine.CONFIG.WEIGHTS_DEFAULT },
-      demandPerTeam: engine.CONFIG.DEMAND_PER_TEAM,
-      roundTimerSeconds: engine.CONFIG.ROUND_TIMER_SECONDS,
+      // Host-adjustable:
       maxTeams: 8,
-      startingCapital: engine.CONFIG.INITIAL_CAPITAL, // Starting Budget, default $5,000
-      inflationRatePerRound: 0, // compounds onto upgrade AND production costs each round, 0-0.5
-      appleMaxPrice: engine.CONFIG.APPLE_MAX_PRICE, // Apple's walk-away price = the price cap
-      marketVolatility: 1, // scales how far each round's shock swings from neutral, 0.5-2.0
-      sealedSeconds: engine.CONFIG.SEALED_SECONDS, // final N seconds: rival figures hidden (0 = off)
-      lockBonus: true, // +3/+2/+1 Competitive Score for the first three teams to lock in
-      strategyDraft: true // pick a company strategy card before round 1
+      lockBonus: true, // the first three to lock in get a 3% / 2% / 1% better deal
+      strategyDraft: true, // pick a company strategy card before round 1
+      // Fixed (the economy and the bots are tuned for these values):
+      demandPerTeam: engine.CONFIG.DEMAND_PER_TEAM,
+      startingCapital: engine.CONFIG.INITIAL_CAPITAL,
+      appleMaxPrice: engine.CONFIG.APPLE_MAX_PRICE,
+      inflationRatePerRound: 0,
+      marketVolatility: 1
     }
   };
   return rooms[code];
 }
 
-// ---- Hidden-information rules (GDD 2.10 / 2.11) --------------------------
-// Price, quantity, tech level and capacity level are always public.
-// Capital ("cash reserves") is only shown to the owning team and to the host.
+// ---- Hidden-information rules ------------------------------------------------
+// Public: price, quantity, levels, chips, company value and team worth (it
+// is a stock market: investors need them), who owns what. Private to the
+// team and the host: cash, the team's proposals, contribution details.
+function round1(x) {
+  return Math.round(x * 10) / 10;
+}
+// Company values and team worths for the whole room, computed once.
+function valuation(room) {
+  const all = Object.values(room.teams);
+  const full = engine.solveValues(all);
+  const worth = {};
+  all.forEach((t) => {
+    const v = full[t.teamId];
+    worth[t.teamId] = v - Math.max(0, v) * engine.outsideFraction(t);
+  });
+  return { all, full, worth };
+}
+function publicMembers(team, withContribution) {
+  const capt = actingCaptain(team);
+  const inv = actingInvestor(team);
+  return team.members.map((m) => {
+    const base = {
+      pid: m.pid,
+      memberName: m.memberName,
+      connected: m.connected,
+      isLeader: !!capt && m === capt,
+      position: positionOf(team, m),
+      isCaptain: m.memberId === team.captainId,
+      isInvestor: m.memberId === team.investorId,
+      actingCaptain: !!capt && m === capt,
+      actingInvestor: !!inv && m === inv
+    };
+    return withContribution ? { ...base, contribution: memberContribution(team, m) } : base;
+  });
+}
+function publicProposals(room, team) {
+  const props = team.proposals || {};
+  const pick = team.pick || null;
+  const lead = voteLeader(props);
+  const effective = pick ? { choice: pick.choice, value: pick.value, source: 'captain' } : lead ? { choice: lead.choice, value: lead.value, source: 'team', count: lead.count } : null;
+  return {
+    list: Object.values(props)
+      .sort((a, b) => a.at - b.at)
+      .map((x) => ({ memberName: x.memberName, choice: x.choice, value: x.value })),
+    pick: pick ? { choice: pick.choice, value: pick.value, by: pick.memberName } : null,
+    effective
+  };
+}
+function publicDraft(team) {
+  const props = team.draftProposals || {};
+  return {
+    list: Object.values(props)
+      .sort((a, b) => a.at - b.at)
+      .map((x) => ({ memberName: x.memberName, choice: x.choice })),
+    pick: team.draftPick || null
+  };
+}
 function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
   opts = opts || {};
   const isOwn = team.teamId === viewerTeamId;
-  // Sealed window: rivals (and the projector) get the frozen snapshot,
-  // with only lock status and connection kept live.
+  // Sealed window / hidden phase: rivals (and the projector) get the frozen
+  // snapshot, with only lock status and connection kept live.
   if (room && isSealed(room) && !isOwn && !isPrivileged && room.sealed.teams[team.teamId]) {
     const snap = room.sealed.teams[team.teamId].pub;
-    const leaderNow = getTeamLeader(team);
     return {
       ...snap,
-      companyValue: opts.includeValue ? snap.companyValue : null,
       connected: teamIsConnected(team),
-      members: team.members.map((m) => ({ memberName: m.memberName, connected: m.connected, isLeader: !!leaderNow && m === leaderNow })),
+      members: publicMembers(team, false),
       locked: team.locked,
       lockBonus: team.lockBonus || 0,
       ready: !!team.ready,
       sealed: true
     };
   }
-  const showCapital = isPrivileged || isOwn;
-  // isLeader is a boolean, never the raw memberId - memberId doubles as the
-  // reconnection secret (see JOIN_ROOM), so it must never leave the server
-  // for anyone but its own owning socket.
-  const leader = getTeamLeader(team);
-  // Per-person contribution is team-internal: your own team and the host
-  // see it, rival teams only see names.
-  const showContribution = isPrivileged || isOwn;
+  const val = opts.val || (room ? valuation(room) : null);
+  const all = val ? val.all : [team];
+  const fullValue = val ? val.full[team.teamId] : engine.calcCompanyValue(team);
+  const worth = val ? val.worth[team.teamId] : fullValue;
+  const showPrivate = isPrivileged || isOwn;
+  const capt = actingCaptain(team);
+  const inv = actingInvestor(team);
+  const holders = Object.keys(team.shareholders || {})
+    .filter((id) => (team.shareholders[id] || 0) > 0)
+    .map((id) => ({ teamId: id, teamName: room && room.teams[id] ? room.teams[id].teamName : 'Former company', pct: round1(engine.holderFraction(team, id) * 100) }));
+  const stakes = all
+    .filter((t) => t.teamId !== team.teamId && engine.holderFraction(t, team.teamId) > 0)
+    .map((t) => ({
+      teamId: t.teamId,
+      teamName: t.teamName,
+      pct: round1(engine.holderFraction(t, team.teamId) * 100),
+      value: Math.round(Math.max(0, val ? val.full[t.teamId] : engine.calcCompanyValue(t)) * engine.holderFraction(t, team.teamId))
+    }));
+  const quote = room ? extraProductionQuote(room, team) : { cost: 0, overtime: 0 };
   return {
     teamId: team.teamId,
     teamName: team.teamName,
@@ -411,20 +452,25 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     isBot: team.isBot,
     memberCount: team.members.length,
     maxMembers: engine.CONFIG.MAX_MEMBERS_PER_TEAM,
-    members: team.members.map((m) => {
-      const base = { memberName: m.memberName, connected: m.connected, isLeader: !!leader && m === leader, role: roleOfMember(team, m) };
-      return showContribution ? { ...base, contribution: memberContribution(team, m) } : base;
-    }),
-    roles: publicRoles(team),
+    members: publicMembers(team, showPrivate),
+    captainName: capt && !team.isBot ? capt.memberName : null,
+    investorName: inv && !team.isBot && room && room.investingEnabled ? inv.memberName : null,
     lockBonus: team.lockBonus || 0,
     sealed: false,
     ready: !!team.ready,
     draftLocked: !!team.draftLocked,
-    votes: (isOwn || isPrivileged) && room && room.phase === 'round_active' && team.votesKey === room.round + ':' + room.stage ? publicVotes(room, team, team.votes) : null,
-    draftVotes: (isOwn || isPrivileged) && room && room.phase === 'draft' ? publicVotes(room, team, team.draftVotes) : null,
+    proposals: showPrivate && room && room.phase === 'round_active' ? publicProposals(room, team) : null,
+    draft: showPrivate && room && room.phase === 'draft' ? publicDraft(team) : null,
     strategy: isOwn || isPrivileged || (room && room.draftRevealed) ? team.strategy || null : null,
     strategyBy: isOwn || isPrivileged ? team.strategyBy || null : null,
-    companyValue: isPrivileged || opts.includeValue ? Math.round(engine.calcCompanyValue(team)) : null,
+    companyValue: Math.round(fullValue),
+    worth: Math.round(worth),
+    outsidePct: round1(engine.outsideFraction(team) * 100),
+    holders,
+    stakes,
+    lastProfit: Math.round(team.lastProfit || 0),
+    lastSold: team.lastSold || 0,
+    lastMade: team.lastMade || 0,
     price: team.price,
     quantity: team.quantity,
     techLevel: team.techLevel,
@@ -433,26 +479,63 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     locked: team.locked,
     nextTechCost: team.techLevel < engine.CONFIG.TECH_MAX ? roomUpgradeCost(room, 'tech', team.techLevel) : null,
     nextCapacityCost: team.capacityLevel < engine.CONFIG.CAPACITY_MAX ? roomUpgradeCost(room, 'capacity', team.capacityLevel) : null,
-    // production (public: rivals can already infer it from the order board)
     unitCost: roomUnitCost(room, team),
+    salvageValue: engine.calcSalvageValue(team.techLevel, team.capacityLevel),
     standardCapacity: roomStandardCapacity(room, team),
     maxProduction: roomMaxProduction(room, team),
     producedThisRound: team.producedThisRound || 0,
     forcedCostThisRound: Math.round(team.forcedCostThisRound || 0),
     extraProduction: team.extraProduction || 0,
     maxExtraProduction: maxExtraProduction(room, team),
-    extraProductionCost: Math.round(extraProductionQuote(room, team).cost),
-    extraOvertimeUnits: extraProductionQuote(room, team).overtime,
+    extraProductionCost: Math.round(quote.cost),
+    extraOvertimeUnits: quote.overtime,
     sellable: sellableUnits(room, team),
-    canUndoTech: (team.techPurchasesThisRound || []).length > 0,
-    canUndoCapacity: (team.capacityPurchasesThisRound || []).length > 0,
-    capital: showCapital ? Math.round(team.capital) : null,
-    upgradeBook: showCapital ? Math.round(team.upgradeBook || 0) : null,
-    // Suggestions are team-internal, like contribution.
-    suggestions: showContribution
-      ? (team.suggestions || []).map((x) => ({ id: x.id, memberName: x.memberName, price: x.price, quantity: x.quantity, status: x.status }))
-      : null
+    capital: showPrivate ? Math.round(team.capital) : null,
+    upgradeBook: showPrivate ? Math.round(team.upgradeBook || 0) : null,
+    interestThisRound: showPrivate ? Math.round(team.interestThisRound || 0) : null,
+    stakesThisRound: showPrivate ? Math.round(team.stakesThisRound || 0) : null,
+    creditLeft: showPrivate ? Math.round(team.capital + engine.CONFIG.CREDIT_LIMIT) : null
   };
+}
+
+// The stake "market" as one team sees it: which companies it may buy into
+// (only those ahead of it), the price, and the most it may put in now.
+function stakeMarketFor(room, team, val) {
+  if (!room.investingEnabled || team.isBot) return null;
+  const all = val.all;
+  const open = stakeWindowOpen(room);
+  const myWorth = val.worth[team.teamId];
+  const budget = Math.max(0, Math.min(team.capital, engine.CONFIG.STAKE.MAX_PER_ROUND - (team.stakesThisRound || 0)));
+  return {
+    open,
+    budget: Math.floor(budget),
+    investedThisRound: Math.round(team.stakesThisRound || 0),
+    targets: all
+      .filter((t) => t.teamId !== team.teamId)
+      .map((t) => {
+        const ahead = val.worth[t.teamId] > myWorth;
+        const valuationNow = engine.stakeValuation(t, all);
+        const maxCap = engine.maxStakeAmount(t, team.teamId, all);
+        return {
+          teamId: t.teamId,
+          teamName: t.teamName,
+          ahead,
+          worth: Math.round(val.worth[t.teamId]),
+          companyValue: Math.round(val.full[t.teamId]),
+          lastProfit: Math.round(t.lastProfit || 0),
+          valuation: Math.round(valuationNow),
+          // what $1,000 buys right now, in percent of the company
+          pctPer1000: round1((1000 / (valuationNow + 1000)) * 100),
+          myPct: round1(engine.holderFraction(t, team.teamId) * 100),
+          outsidePct: round1(engine.outsideFraction(t) * 100),
+          maxAmount: Math.max(0, Math.floor(Math.min(maxCap, budget))),
+          capped: maxCap < engine.CONFIG.STAKE.MIN_AMOUNT
+        };
+      })
+  };
+}
+function stakeWindowOpen(room) {
+  return !!room.investingEnabled && room.phase === 'round_active' && room.round >= engine.CONFIG.STAKE.FIRST_ROUND && (room.stage === 'briefing' || room.stage === 'invest');
 }
 
 function broadcastState(room) {
@@ -460,13 +543,17 @@ function broadcastState(room) {
   const teamList = Object.values(room.teams);
   const baseDemandPerTeam = roomDemandPerTeam(room); // config x shock
   const effectiveDemandPerTeam = liveDemandPerTeam(room); // ... x Apple's reaction to current prices
-  const totalDemand = effectiveDemandPerTeam * teamList.length;
+  const totalDemand = Math.round(effectiveDemandPerTeam * teamList.length);
   const maxPrice = engine.calcMaxPrice(room.config.appleMaxPrice);
+  const params = roomParams(room);
+  const val = valuation(room);
   const previewTeams = teamList.map((t) => ({ ...t, extraProduction: Math.min(t.extraProduction || 0, maxExtraProduction(room, t)) }));
   const preview =
     room.phase === 'round_active'
-      ? engine.computeLivePreview({ teams: previewTeams, weights: roomWeights(room), demandPerTeam: baseDemandPerTeam })
+      ? engine.computeLivePreview({ teams: previewTeams, params, demandPerTeam: baseDemandPerTeam })
       : {};
+  const stageSecondsAll = engine.CONFIG.STAGE_SECONDS;
+  const totalRoundSeconds = Object.values(stageSecondsAll).reduce((a, b) => a + b, 0);
 
   const sealedNow = isSealed(room);
   teamList.forEach((team) => {
@@ -477,7 +564,7 @@ function broadcastState(room) {
     let myPreview = preview[team.teamId] || null;
     if (sealedNow) {
       const viewTeams = previewTeams.map((t) => viewOf(room, t, team.teamId));
-      myPreview = engine.computeLivePreview({ teams: viewTeams, weights: roomWeights(room), demandPerTeam: baseDemandPerTeam })[team.teamId] || null;
+      myPreview = engine.computeLivePreview({ teams: viewTeams, params, demandPerTeam: baseDemandPerTeam })[team.teamId] || null;
     }
     const shownDemand = sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam;
     const payload = {
@@ -490,8 +577,9 @@ function broadcastState(room) {
       maxPrice,
       demandPerTeam: shownDemand,
       baseDemandPerTeam,
-      totalDemand: shownDemand * teamList.length,
-      roundTimerSeconds: room.config.roundTimerSeconds,
+      totalDemand: Math.round(shownDemand * teamList.length),
+      roundTimerSeconds: totalRoundSeconds,
+      stageSeconds: stageSecondsAll,
       sealed: sealedNow,
       sealedKind: sealedNow ? room.sealed.kind || 'pricing' : null,
       sealedSeconds: sealedSecondsFor(room),
@@ -502,22 +590,43 @@ function broadcastState(room) {
       strategies: STRATEGIES,
       lockBonusOn: room.config.lockBonus !== false,
       lockBonusTable: engine.CONFIG.LOCK_ORDER_BONUS,
-      // This round's real scoring weights (config x shock x volatility).
-      // Not secret - it's what lets the in-browser analyst run the exact
-      // same purchase simulation the server will run.
-      weights: roomWeights(room),
+      // This round's market parameters after the news. Not secret: the
+      // in-browser Analyst runs the same purchase the server will run.
+      params,
       shock: publicShock(room.activeShock, false),
       preview: myPreview,
-      teams: teamList.map((t) => publicTeam(t, team.teamId, false, room))
+      investing: {
+        enabled: !!room.investingEnabled,
+        open: stakeWindowOpen(room),
+        firstRound: engine.CONFIG.STAKE.FIRST_ROUND,
+        maxPerRound: engine.CONFIG.STAKE.MAX_PER_ROUND,
+        maxPerHolderPct: engine.CONFIG.STAKE.MAX_PER_HOLDER * 100,
+        maxOutsidePct: engine.CONFIG.STAKE.MAX_OUTSIDE * 100
+      },
+      stakeMarket: stakeMarketFor(room, team, val),
+      captainName: (actingCaptain(team) || {}).memberName || null,
+      investorName: room.investingEnabled ? (actingInvestor(team) || {}).memberName || null : null,
+      teams: teamList.map((t) => publicTeam(t, team.teamId, false, room, { val }))
     };
     // Same payload object, fanned out to every device this team currently
     // has connected - any of them can act on it, per the "up to 4 people,
     // one shared company" design. amILeader is the one field that's NOT
     // shared verbatim: it's computed fresh per socket, since exactly one
     // connected member of the team is ever the leader.
-    connectedMembers.forEach((m) =>
-      io.to(m.socketId).emit('STATE_SYNC', { ...payload, amILeader: isTeamLeader(team, m.memberId), myPerms: permsFor(team, m), myRole: roleOfMember(team, m) })
-    );
+    connectedMembers.forEach((m) => {
+      const cap = isCaptain(team, m);
+      const inv = !!room.investingEnabled && isInvestor(team, m);
+      io.to(m.socketId).emit('STATE_SYNC', {
+        ...payload,
+        amILeader: cap,
+        amCaptain: cap,
+        amInvestor: inv,
+        myPosition: positionOf(team, m),
+        // older screens read permissions: the captain decides everything
+        myPerms: { price: cap, lock: cap, invest: cap, production: cap, global: true },
+        myRole: POSITION_NAME[positionOf(team, m)] || null
+      });
+    });
   });
 
   if (room.hostSocketId) {
@@ -532,7 +641,9 @@ function broadcastState(room) {
       demandPerTeam: effectiveDemandPerTeam,
       baseDemandPerTeam,
       totalDemand,
-      weights: roomWeights(room),
+      params,
+      stageSeconds: stageSecondsAll,
+      investingEnabled: !!room.investingEnabled,
       shock: publicShock(room.activeShock, true),
       sealed: sealedNow,
       stage: room.stage || null,
@@ -542,7 +653,7 @@ function broadcastState(room) {
       strategies: STRATEGIES,
       draftRevealed: !!room.draftRevealed,
       candles: room.valueCandles,
-      teams: teamList.map((t) => publicTeam(t, null, true, room))
+      teams: teamList.map((t) => publicTeam(t, null, true, room, { val }))
     });
   }
 
@@ -561,7 +672,7 @@ function broadcastState(room) {
       paused: room.paused,
       marketPrice: room.marketPrice,
       demandPerTeam: sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam,
-      totalDemand: (sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam) * teamList.length,
+      totalDemand: Math.round((sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam) * teamList.length),
       sealed: sealedNow,
       stage: room.stage || null,
       stageLength: room.stageLength || null,
@@ -577,7 +688,9 @@ function broadcastState(room) {
       // sent here - and was already reconstructable from public info
       // (starting budget + public revenue - public upgrade costs).
       candles: room.valueCandles,
-      teams: teamList.map((t) => publicTeam(t, null, false, room, { includeValue: true }))
+      params,
+      investingEnabled: !!room.investingEnabled,
+      teams: teamList.map((t) => publicTeam(t, null, false, room, { includeValue: true, val }))
     };
     room.spectatorSocketIds.forEach((sid) => io.to(sid).emit('STATE_SYNC', spectatorPayload));
   }
@@ -598,10 +711,12 @@ function broadcastLobby(room) {
         isBot: t.isBot,
         memberCount: t.members.length,
         maxMembers: engine.CONFIG.MAX_MEMBERS_PER_TEAM,
-        members: t.members.map((m) => ({ memberName: m.memberName, connected: m.connected, isLeader: !!leader && m === leader, role: roleOfMember(t, m) })),
-        roles: publicRoles(t)
+        members: publicMembers(t, false),
+        captainName: leader && !t.isBot ? leader.memberName : null
       };
-    })
+    }),
+    investingWouldBeOn: investingWouldBeOn(room),
+    investingEnabled: !!room.investingEnabled
   };
   io.to(room.code).emit('LOBBY_UPDATE', payload);
 }
@@ -627,26 +742,12 @@ function publicShock(shock, detailed) {
 // been "-40% Capacity" becomes "-20%"; at 2.0x it becomes "-80%". 1.0x = the
 // shock plays out exactly as generated.
 function getVolatilityAdjustedShock(room) {
-  const shock = room.activeShock;
-  const v = room.config.marketVolatility != null ? room.config.marketVolatility : 1;
-  if (!shock || v === 1) return shock;
-  const dev = (x) => 1 + ((x != null ? x : 1) - 1) * v;
-  const b = shock.effects.weightBias || {};
-  return {
-    ...shock,
-    effects: {
-      capacityProductionMultiplier: dev(shock.effects.capacityProductionMultiplier),
-      techUpgradeCostMultiplier: dev(shock.effects.techUpgradeCostMultiplier),
-      capacityUpgradeCostMultiplier: dev(shock.effects.capacityUpgradeCostMultiplier),
-      unitCostMultiplier: dev(shock.effects.unitCostMultiplier),
-      demandMultiplier: dev(shock.effects.demandMultiplier),
-      weightBias: { price: dev(b.price), tech: dev(b.tech), capacity: dev(b.capacity) }
-    }
-  };
+  return room.activeShock; // volatility is fixed at 1x (balance is tuned for it)
 }
 
-function roomWeights(room) {
-  return engine.getEffectiveWeights(room.config.weights, getVolatilityAdjustedShock(room));
+// This round's market parameters (Tech premium, price sensitivity) after the news.
+function roomParams(room) {
+  return engine.marketParams(room ? room.activeShock : null);
 }
 function roomDemandPerTeam(room) {
   return engine.getEffectiveDemandPerTeam(room.config.demandPerTeam, getVolatilityAdjustedShock(room));
@@ -703,8 +804,8 @@ function sellableUnits(room, team) {
 function liveDemandPerTeam(room) {
   const base = roomDemandPerTeam(room);
   if (room.phase !== 'round_active') return base;
-  const offers = Object.values(room.teams).map((t) => ({ price: t.price, quantity: Math.min(t.quantity, sellableUnits(room, t)) }));
-  return engine.calcDemandPerTeam(base, offers);
+  const offers = Object.values(room.teams).map((t) => ({ teamId: t.teamId, price: t.price, quantity: Math.min(t.quantity, sellableUnits(room, t)), techLevel: t.techLevel, lockBonus: t.lockBonus || 0 }));
+  return engine.calcDemandPerTeam(base, offers, roomParams(room));
 }
 
 const SHOCK_SCHEMA_HINT = `Respond with ONLY one JSON object - no markdown fences, no commentary before or after - shaped exactly like this:
@@ -716,8 +817,9 @@ const SHOCK_SCHEMA_HINT = `Respond with ONLY one JSON object - no markdown fence
     "techUpgradeCostMultiplier": number 0.5-2.0 (1 = no change),
     "capacityUpgradeCostMultiplier": number 0.5-2.0 (1 = no change),
     "unitCostMultiplier": number 0.6-1.8 (1 = no change; how much it costs to MAKE each chip this round),
-    "demandMultiplier": number 0.6-1.8 (1 = no change; scales how many chips Apple buys this round),
-    "weightBias": { "price": number 0.5-2.0, "tech": number 0.5-2.0, "capacity": number 0.5-2.0 } (1 = no change each; how much MORE that factor counts in Apple's purchase decision this round)
+    "demandMultiplier": number 0.6-1.8 (1 = no change; scales how many chips Apple orders this round),
+    "techPremiumMultiplier": number 0.4-2.0 (1 = no change; how much extra Apple values each Tech level this round),
+    "priceSensitivityMultiplier": number 0.6-1.6 (1 = no change; above 1 a cheaper deal wins an even bigger slice of Apple's order)
   }
 }
 Omit any effect field you don't want to change. Most good shocks touch only 1-2 fields, not all five at once.`;
@@ -726,7 +828,7 @@ function buildShockPrompt(room) {
   const teams = Object.values(room.teams);
   const avg = (fn) => (teams.length ? (teams.reduce((s, t) => s + fn(t), 0) / teams.length).toFixed(1) : '0');
   const recent = (room.shockHistory || []).slice(-5).map((s) => s.title);
-  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} teams compete to sell chips to Apple over ${engine.CONFIG.ROUNDS} rounds by setting a Price and investing in Tech level (0-5) and Capacity level (0-5).
+  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} teams compete to sell chips to Apple over ${engine.CONFIG.ROUNDS} rounds. Apple splits its order between them: a better deal (price per performance) wins a bigger slice. Teams invest in Tech level (0-5: Apple values the chip more, but it costs more to make) and Capacity level (0-5: cheaper chips and more of them).
 
 This is round ${room.round} of ${engine.CONFIG.ROUNDS}.
 Current match snapshot: average Tech level ${avg((t) => t.techLevel)}/5, average Capacity level ${avg((t) => t.capacityLevel)}/5, average price $${avg((t) => t.price || 0)}.
@@ -780,31 +882,39 @@ async function decideRoundShock(room) {
 // open = value when the round opened (= last round's close), then every
 // value-changing event (production, upgrade, undo, Apple's purchase) moves
 // close/high/low. Red body = closed higher than it opened, blue = lower.
+// Candles track team worth (what decides the winner). Worth depends on
+// every company once stakes exist, so a change anywhere updates them all.
+function teamWorth(room, team) {
+  return Math.round(engine.calcWorth(team, Object.values(room.teams)));
+}
 function teamValue(team) {
   return Math.round(engine.calcCompanyValue(team));
 }
 function initIpoCandles(room) {
   room.valueCandles = {};
   Object.values(room.teams).forEach((t) => {
-    const v = teamValue(t);
+    const v = teamWorth(room, t);
     room.valueCandles[t.teamId] = [{ round: 0, o: v, h: v, l: v, c: v, sold: 0, revenue: 0 }];
   });
 }
 function openCandle(room, team) {
   const list = (room.valueCandles[team.teamId] = room.valueCandles[team.teamId] || []);
   const prev = list[list.length - 1];
-  const o = prev ? prev.c : teamValue(team);
+  const o = prev ? prev.c : teamWorth(room, team);
   list.push({ round: room.round, o, h: o, l: o, c: o, sold: 0, revenue: 0 });
 }
-function touchCandle(room, team) {
-  const list = room.valueCandles[team.teamId];
-  if (!list || !list.length) return;
-  const c = list[list.length - 1];
-  if (c.round !== room.round) return;
-  const v = teamValue(team);
-  c.c = v;
-  c.h = Math.max(c.h, v);
-  c.l = Math.min(c.l, v);
+function touchCandle(room) {
+  const W = engine.calcAllWorths(Object.values(room.teams));
+  Object.values(room.teams).forEach((t) => {
+    const list = room.valueCandles[t.teamId];
+    if (!list || !list.length) return;
+    const c = list[list.length - 1];
+    if (c.round !== room.round) return;
+    const v = Math.round(W[t.teamId]);
+    c.c = v;
+    c.h = Math.max(c.h, v);
+    c.l = Math.min(c.l, v);
+  });
 }
 
 // ---- Round lifecycle -------------------------------------------------------
@@ -812,44 +922,74 @@ function touchCandle(room, team) {
 // ============================================================================
 // Match flow (v11). Everyone moves through the same screens together:
 //
-//   lobby (join + pick roles) -> draft (strategy cards, revealed together)
+//   lobby (join; the creator is captain) -> draft (strategy cards)
 //   -> each round: briefing -> invest -> produce -> pricing -> results
 //   -> game_over
 //
 // Within a round, `room.stage` says which decision is open. Rivals' upgrade
 // and production choices stay hidden until their stage ends and are then
 // revealed to everyone at once (STAGE_REVEAL). A stage ends when its timer
-// runs out or every company is ready. When only one company is still
-// deciding, its clock drops to LAST_CALL_SECONDS, but never below half the
-// stage, so early teams don't wait long and the slow one is never rushed.
+// runs out or every company is ready - nobody's clock is ever cut short.
 // ============================================================================
+// ---- Round structure (v14) ----------------------------------------------------
+// Every round: Briefing (the news; investors may buy stakes) -> Invest
+// (upgrades) -> Produce (extra chips) -> Pricing (price, then lock in).
+// Each phase has a fixed length (engine.CONFIG.STAGE_SECONDS, 30-50 s) and
+// ends early only when every company has confirmed it. The host cannot
+// change the timings: the bots and the balance are tuned for them.
 const STAGES = ['briefing', 'invest', 'produce', 'pricing'];
-const STAGE_SHARE = { briefing: 0.08, invest: 0.25, produce: 0.17, pricing: 0.5 };
-const STAGE_MIN = { briefing: 8, invest: 20, produce: 15, pricing: 40 };
-const LAST_CALL_SECONDS = 15;
-const DRAFT_SECONDS = 30;
+const DECISION_STAGES = ['invest', 'produce', 'pricing'];
+const DRAFT_SECONDS = engine.CONFIG.DRAFT_SECONDS;
 const DRAFT_REVEAL_MS = 5500;
+function fmtMoney(n) {
+  const v = Math.round(Number(n) || 0);
+  return (v < 0 ? '-$' : '$') + Math.abs(v).toLocaleString('en-US');
+}
 const STRATEGIES = {
-  cost: { key: 'cost', name: 'Cost Leader', desc: 'Start with extra cash. Win on price and keep your options open.', bonus: '+$' + engine.CONFIG.STRATEGY_CASH_BONUS.toLocaleString('en-US') + ' starting cash' },
-  innovator: { key: 'innovator', name: 'Innovator', desc: 'Start at Tech 1. Apple sees your price as 8% cheaper from round one.', bonus: 'Start at Tech Lv1' },
-  scale: { key: 'scale', name: 'Mass Producer', desc: 'Start at Capacity 1. More output at normal cost and cheaper chips.', bonus: 'Start at Capacity Lv1' }
+  cost: {
+    key: 'cost',
+    name: 'Cash Reserve',
+    desc: 'Start with extra cash: upgrade later, ride out a bad round, or buy stakes in a leader.',
+    bonus: '+' + fmtMoney(engine.CONFIG.STRATEGY_CASH_BONUS) + ' starting cash'
+  },
+  innovator: { key: 'innovator', name: 'Innovator', desc: 'Start at Tech 1. Apple values your chips 10% more from round one.', bonus: 'Start at Tech Lv1' },
+  scale: {
+    key: 'scale',
+    name: 'Mass Producer',
+    desc: 'Start at Capacity 1: every chip costs $1 less and you can make 50 more at normal cost.',
+    bonus: 'Start at Capacity Lv1 + ' + fmtMoney(engine.CONFIG.STRATEGY_SCALE_CASH)
+  }
 };
 
 function stageSeconds(room, stage) {
-  return Math.max(STAGE_MIN[stage], Math.round((room.config.roundTimerSeconds || 150) * STAGE_SHARE[stage]));
+  return engine.CONFIG.STAGE_SECONDS[stage] || 30;
 }
 function stageIs(room, stage) {
   return room.phase === 'round_active' && room.stage === stage;
 }
-// Who on a team marks it ready in each stage.
-// ---------- team voting (v13) ----------
-// In each decision phase (and in the strategy draft) every member votes
-// for one option. The option with the most votes leads; a tie goes to the
-// option that was picked first, so in a pair the first click stands until
-// the other agrees on something else. The phase owner (the position that
-// runs the phase, or the team lead covering it) confirms the leading
-// option. When time runs out, the leading option is applied anyway.
-const VOTE_STAGES = ['invest', 'produce', 'pricing'];
+
+// ---- Numbers typed by players --------------------------------------------------
+// Accepts 1200, "1,200", " 1200 ", "$1,200". Anything else (empty, NaN,
+// Infinity) is null. Callers clamp to the allowed range.
+function toNumber(raw) {
+  if (raw == null) return null;
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+  const s = String(raw).replace(/[$,\s]/g, '').slice(0, 24);
+  if (!s || !/^-?\d*(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : null;
+}
+function clampInt(n, lo, hi) {
+  return Math.max(lo, Math.min(hi, Math.round(n)));
+}
+
+// ---- Captain + proposals (v14) -----------------------------------------------
+// In each decision phase every member can tap an option. The captain's tap
+// is the team's pick (in Pricing it shows on the live board at once). Anyone
+// else's tap is a proposal: it shows in the team chat with a Use button for
+// the captain. Only the captain confirms. If time runs out, the captain's
+// pick stands; with no pick, the option most teammates proposed (a tie goes
+// to the earlier one); with nothing at all, the safe default.
 function voteLeader(votes) {
   const groups = {};
   Object.values(votes || {}).forEach((v) => {
@@ -862,78 +1002,88 @@ function voteLeader(votes) {
   });
   return Object.values(groups).sort((a, b) => b.count - a.count || a.first - b.first)[0] || null;
 }
-function stageVotes(room, team) {
-  const key = room.round + ':' + room.stage;
-  if (team.votesKey !== key) {
-    team.votesKey = key;
-    team.votes = {};
-  }
-  return team.votes;
+function resetStageChoices(room, team) {
+  team.proposalsKey = room.round + ':' + room.stage;
+  team.proposals = {};
+  team.pick = null;
+  team.pickFirstAt = {};
+  team.investorDone = false;
 }
-function publicVotes(room, team, votes) {
-  const v = votes || {};
-  const leader = voteLeader(v);
-  return {
-    list: Object.values(v)
-      .sort((a, b) => a.at - b.at)
-      .map((x) => ({ memberName: x.memberName, choice: x.choice, value: x.value })),
-    leading: leader ? { choice: leader.choice, value: leader.value, count: leader.count } : null
-  };
+function stageProposals(room, team) {
+  if (team.proposalsKey !== room.round + ':' + room.stage) resetStageChoices(room, team);
+  return team.proposals;
 }
-// Turn a client's raw pick into a canonical { choice, value } for the
-// stage, clamped to what the team can actually do.
-function parseVote(room, team, stage, raw) {
+function upgradePlanCost(room, team, k) {
+  let cost = 0;
+  if (k === 'tech' || k === 'both') cost += roomUpgradeCost(room, 'tech', team.techLevel);
+  if (k === 'capacity' || k === 'both') cost += roomUpgradeCost(room, 'capacity', team.capacityLevel);
+  return cost;
+}
+// A raw pick from a client -> { choice, value } for the stage, clamped to
+// what the team can actually do, or { error }.
+function parseChoice(room, team, stage, raw) {
   if (stage === 'invest') {
     const k = String(raw || '');
-    if (!['none', 'tech', 'capacity', 'both'].includes(k)) return null;
-    if ((k === 'tech' || k === 'both') && team.techLevel >= engine.CONFIG.TECH_MAX) return null;
-    if ((k === 'capacity' || k === 'both') && team.capacityLevel >= engine.CONFIG.CAPACITY_MAX) return null;
+    if (!['none', 'tech', 'capacity', 'both'].includes(k)) return { error: 'That option is not available.' };
+    if ((k === 'tech' || k === 'both') && team.techLevel >= engine.CONFIG.TECH_MAX) return { error: 'Tech is already at the top level.' };
+    if ((k === 'capacity' || k === 'both') && team.capacityLevel >= engine.CONFIG.CAPACITY_MAX) return { error: 'Capacity is already at the top level.' };
+    if (k !== 'none' && !engine.canAffordUpgrade(team.capital, upgradePlanCost(room, team, k))) {
+      return { error: 'Over the credit limit: cash can go down to -' + fmtMoney(engine.CONFIG.CREDIT_LIMIT).slice(1) + ' for upgrades, no lower.' };
+    }
     return { choice: k, value: k };
   }
   if (stage === 'produce') {
-    const n = Number(raw && typeof raw === 'object' ? raw.extra : raw);
-    if (!Number.isFinite(n)) return null;
-    const extra = Math.max(0, Math.min(Math.round(n), maxExtraProduction(room, team)));
-    return { choice: 'x:' + extra, value: { extra } };
+    const n = toNumber(raw && typeof raw === 'object' ? raw.extra : raw);
+    if (n == null) return { error: 'Enter a whole number of chips.' };
+    const max = maxExtraProduction(room, team);
+    const extra = clampInt(n, 0, max);
+    return { choice: 'x:' + extra, value: { extra }, clamped: extra !== Math.round(n) ? 'Production is capped at ' + max + ' extra chips this round.' : null };
   }
   if (stage === 'pricing') {
-    if (!raw || typeof raw !== 'object') return null;
-    const p = Number(raw.price);
-    if (!Number.isFinite(p)) return null;
-    const price = Math.max(1, Math.min(Math.round(p), engine.calcMaxPrice(room.config.appleMaxPrice)));
-    let qty = raw.qty === 'all' || raw.qty == null ? 'all' : Number(raw.qty);
+    if (!raw || typeof raw !== 'object') return { error: 'Enter a price.' };
+    const p = toNumber(raw.price);
+    if (p == null) return { error: 'Enter a price in whole dollars.' };
+    const maxP = engine.calcMaxPrice();
+    const price = clampInt(p, 1, maxP);
+    const sell = sellableUnits(room, team);
+    let qty = raw.qty === 'all' || raw.qty == null || raw.qty === '' ? 'all' : toNumber(raw.qty);
+    let note = price !== Math.round(p) ? 'Prices run from $1 to $' + maxP + ' (Apple walks away above that).' : null;
     if (qty !== 'all') {
-      if (!Number.isFinite(qty)) return null;
-      qty = Math.max(0, Math.min(Math.round(qty), sellableUnits(room, team)));
+      if (qty == null) return { error: 'Enter how many chips to offer.' };
+      const q = clampInt(qty, 0, sell);
+      if (q !== Math.round(qty)) note = 'You have ' + sell + ' chips to sell this round.';
+      qty = q >= sell ? 'all' : q;
     }
-    return { choice: 'p:' + price + ':' + qty, value: { price, qty } };
+    return { choice: 'p:' + price + ':' + qty, value: { price, qty }, clamped: note };
   }
-  return null;
+  return { error: 'Nothing to decide right now.' };
+}
+function choiceLabel(stage, c, team, room) {
+  if (!c) return '';
+  if (stage === 'invest') return { none: 'No upgrade', tech: 'Tech +1', capacity: 'Capacity +1', both: 'Tech +1 and Capacity +1' }[c.value] || c.value;
+  if (stage === 'produce') return c.value.extra > 0 ? 'Make ' + c.value.extra + ' extra chips' : 'No extra chips';
+  if (stage === 'pricing') {
+    const q = c.value.qty === 'all' ? 'all ' + (room && team ? sellableUnits(room, team) : '') + ' chips' : c.value.qty + ' chips';
+    return '$' + c.value.price + ' for ' + q.replace(/\s+/g, ' ').trim();
+  }
+  if (stage === 'draft') return (STRATEGIES[c.value] || {}).name || c.value;
+  return String(c.choice);
 }
 function buyUpgrade(room, team, member, kind) {
   const isTech = kind === 'tech';
   const level = isTech ? team.techLevel : team.capacityLevel;
   if (level >= (isTech ? engine.CONFIG.TECH_MAX : engine.CONFIG.CAPACITY_MAX)) return false;
-  // Debt & Comeback Handling: negative capital is allowed; only the level cap gates.
   const cost = roomUpgradeCost(room, kind, level);
+  if (!engine.canAffordUpgrade(team.capital, cost)) return false; // credit line: down to -$3,000
   if (isTech) team.techLevel += 1;
   else team.capacityLevel += 1;
   team.capital -= cost;
   team.upgradeBook = (team.upgradeBook || 0) + cost;
   team.totals.upgradeSpend += cost;
-  const ledgerKey = isTech ? 'techPurchasesThisRound' : 'capacityPurchasesThisRound';
-  team[ledgerKey] = team[ledgerKey] || [];
-  team[ledgerKey].push({ cost, memberId: member ? member.memberId : null });
   const newLevel = isTech ? team.techLevel : team.capacityLevel;
   const label = isTech ? 'Tech' : 'Capacity';
-  if (member) {
-    if (isTech) member.stats.techBuys += 1;
-    else member.stats.capBuys += 1;
-    member.stats.investSpent += cost;
-    logContribution(room, member, isTech ? 'tech_up' : 'capacity_up', `Bought ${label} Lv${newLevel} ($${cost.toLocaleString()})`);
-  }
   postActivity(room, team, isTech ? 'tech_up' : 'capacity_up', `upgraded ${label} to Lv${newLevel}`, member);
-  touchCandle(room, team);
+  touchCandle(room);
   return true;
 }
 function applyInvestChoice(room, team, choice, member) {
@@ -941,48 +1091,88 @@ function applyInvestChoice(room, team, choice, member) {
   if (choice === 'capacity' || choice === 'both') buyUpgrade(room, team, member, 'capacity');
   team.extraProduction = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
 }
-function applyProduceChoice(room, team, extra, member) {
-  const before = sellableUnits(room, team);
-  const wasAll = team.quantity >= before;
-  team.extraProduction = Math.max(0, Math.min(Math.round(extra || 0), maxExtraProduction(room, team)));
-  if (member) team.lastProductionEditor = member.memberId;
-  if (wasAll) team.quantity = sellableUnits(room, team);
-  team.quantity = Math.min(team.quantity, sellableUnits(room, team));
+function applyProduceChoice(room, team, extra) {
+  team.extraProduction = clampInt(extra || 0, 0, maxExtraProduction(room, team));
+  team.quantity = sellableUnits(room, team); // a new production plan offers everything again
 }
-function applyOffer(room, team, value, member) {
-  team.price = Math.max(1, Math.min(value.price, engine.calcMaxPrice(room.config.appleMaxPrice)));
-  team.quantity = value.qty === 'all' ? sellableUnits(room, team) : Math.max(0, Math.min(value.qty, sellableUnits(room, team)));
-  if (member) {
-    team.lastPriceEditor = member.memberId;
-    team.lastQtyEditor = member.memberId;
-  }
+function applyOffer(room, team, value) {
+  team.price = clampInt(value.price, 1, engine.calcMaxPrice());
+  team.quantity = value.qty === 'all' ? sellableUnits(room, team) : clampInt(value.qty, 0, sellableUnits(room, team));
 }
 function lockTeam(room, team, member) {
   team.locked = true;
   team.lockOrder = ++room.lockCounter;
   team.lockBonus = lockBonusFor(room, team.lockOrder);
-  if (member) {
-    member.stats.lockIns += 1;
-    logContribution(room, member, 'lock', `Locked in R${room.round}: $${team.price} × ${team.quantity}`);
-  }
-  postActivity(room, team, 'lock', `locked in — $${team.price} × ${team.quantity} units`, member);
+  const bonus = team.lockBonus ? ` (${team.lockBonus}% early bonus)` : '';
+  postActivity(room, team, 'lock', `locked in: $${team.price} x ${team.quantity} chips${bonus}`, member);
 }
-// Time ran out on a hidden phase: the team's leading vote still counts.
-function autoApplyVotes(room, team, stage) {
-  if (team.ready || team.votesKey !== room.round + ':' + stage) return;
-  const leader = voteLeader(team.votes);
-  if (!leader) return;
-  const who = leader.firstMemberId ? findMember(team, leader.firstMemberId) : null;
-  if (stage === 'invest') applyInvestChoice(room, team, leader.value, who);
-  else if (stage === 'produce') applyProduceChoice(room, team, leader.value.extra, who);
-  team.ready = true;
+// The team's final answer for this phase: the captain's pick, else the
+// most-proposed option, else nothing (the caller uses its default).
+function finalChoice(team) {
+  if (team.pick) return team.pick;
+  const lead = voteLeader(team.proposals);
+  return lead ? { choice: lead.choice, value: lead.value } : null;
+}
+// A teammate's proposal counts as adopted when the team went with it and
+// they proposed it before the captain first picked it (copying the
+// captain's pick afterwards earns nothing).
+function creditAdoption(room, team, stage, c) {
+  if (!c || team.isBot) return;
+  const capt = actingCaptain(team);
+  const before = (team.pickFirstAt && team.pickFirstAt[c.choice]) || Infinity;
+  const first = Object.values(team.proposals || {})
+    .filter((p) => p.choice === c.choice && p.at < before && (!capt || p.memberId !== capt.memberId))
+    .sort((a, b) => a.at - b.at)[0];
+  const m = first && findMember(team, first.memberId);
+  if (m) {
+    m.stats.adopted += 1;
+    logContribution(room, m, 'adopted', `Team went with your proposal: ${choiceLabel(stage, c, team, room)}`);
+    return;
+  }
+  // Nobody proposed it first: the idea was the captain's own.
+  const own = team.pick && team.pick.choice === c.choice ? team.members.find((x) => x.memberName === team.pick.memberName) : null;
+  if (own && team.members.length > 1) {
+    own.stats.adopted += 1;
+    logContribution(room, own, 'adopted', `Your own call: ${choiceLabel(stage, c, team, room)}`);
+  }
+}
+// Make the phase final for one team. byMember = the captain who confirmed
+// (null when time ran out).
+function commitStage(room, team, stage, byMember) {
+  const c = finalChoice(team);
+  if (stage === 'invest') {
+    if (c) applyInvestChoice(room, team, c.value, byMember);
+    team.ready = true;
+  } else if (stage === 'produce') {
+    applyProduceChoice(room, team, c ? c.value.extra : team.extraProduction || 0);
+    team.ready = true;
+  } else if (stage === 'pricing') {
+    if (c) applyOffer(room, team, c.value);
+  } else {
+    team.ready = true;
+  }
+  creditAdoption(room, team, stage, c);
+  if (byMember && !team.isBot) {
+    byMember.stats.confirms += 1;
+    logContribution(room, byMember, 'confirm', `Confirmed ${stage === 'pricing' ? 'the offer' : 'the ' + stage + ' plan'}${c ? ': ' + choiceLabel(stage, c, team, room) : ''}`);
+  }
+  return c;
 }
 
-function stagePerm(stage) {
-  return stage === 'invest' ? 'invest' : stage === 'produce' ? 'production' : stage === 'pricing' ? 'lock' : null;
+// ---- Readiness ----------------------------------------------------------------
+// In Invest, a team with a separate investor also waits for the investor to
+// say "done" (or for the clock) - the stake window closes with that phase.
+function investorPending(room, t) {
+  if (t.isBot || room.stage !== 'invest' || !stakeWindowOpen(room)) return false;
+  const cap = actingCaptain(t);
+  const inv = actingInvestor(t);
+  if (!inv || !inv.connected || (cap && inv.memberId === cap.memberId)) return false;
+  return !t.investorDone;
 }
 function teamReady(room, t) {
-  return room.stage === 'pricing' ? !!t.locked : !!t.ready;
+  if (!t.isBot && !teamIsConnected(t)) return true; // nobody online: don't hold the room up
+  if (room.stage === 'pricing') return !!t.locked;
+  return !!t.ready && !investorPending(room, t);
 }
 // Freeze what rivals can see at the start of a hidden stage.
 function hideRivals(room) {
@@ -1009,7 +1199,6 @@ function startStageTimer(room, seconds) {
   room.timeLeft = seconds;
   room.stageLength = seconds;
   room.stageStartedAt = Date.now();
-  room.lastCall = false;
   const token = (room.stageToken = (room.stageToken || 0) + 1);
   room.timerHandle = setInterval(() => {
     if (room.paused || room.stageToken !== token) return;
@@ -1026,7 +1215,7 @@ function startStageTimer(room, seconds) {
       clearInterval(room.timerHandle);
       endStage(room);
     }
-  }, 1000);
+  }, ms(1000));
 }
 
 function enterStage(room, stage) {
@@ -1034,24 +1223,31 @@ function enterStage(room, stage) {
   room.sealed = null;
   Object.values(room.teams).forEach((t) => {
     t.ready = false;
-    t.votes = {};
-    t.votesKey = room.round + ':' + stage;
+    resetStageChoices(room, t);
   });
   if (stage === 'invest' || stage === 'produce') hideRivals(room);
   startStageTimer(room, stageSeconds(room, stage));
-  io.to(room.code).emit('STAGE_START', { round: room.round, stage, index: STAGES.indexOf(stage), timeLeft: room.timeLeft });
+  io.to(room.code).emit('STAGE_START', { round: room.round, stage, index: STAGES.indexOf(stage), timeLeft: room.timeLeft, seconds: room.stageLength });
   broadcastState(room);
   scheduleBots(room);
 }
 
-// The stage's time is up (or everyone is ready): reveal and move on.
+// The stage's time is up (or everyone is ready): apply, reveal, move on.
 function endStage(room) {
   if (room.phase !== 'round_active') return;
   if (room.timerHandle) clearInterval(room.timerHandle);
-  room.stageToken = (room.stageToken || 0) + 1; // cancels any pending advance
+  room.stageToken = (room.stageToken || 0) + 1; // cancels any pending advance / bot timers
   const stage = room.stage;
-  if (stage === 'pricing') return resolveRound(room);
-  if (stage === 'invest' || stage === 'produce') Object.values(room.teams).forEach((t) => autoApplyVotes(room, t, stage));
+  if (stage === 'pricing') {
+    Object.values(room.teams).forEach((t) => {
+      if (t.isBot && !t.locked) botPriceAndLock(room, t, true);
+    });
+    return resolveRound(room);
+  }
+  Object.values(room.teams).forEach((t) => {
+    if (t.isBot && !t.ready) botStage(room, t, stage);
+    if (!t.ready) commitStage(room, t, stage, null);
+  });
   room.sealed = null;
   if (stage === 'invest') {
     io.to(room.code).emit('STAGE_REVEAL', {
@@ -1084,38 +1280,30 @@ function maybeAdvance(room) {
   if (room.phase === 'draft') return maybeFinishDraft(room);
   if (room.phase !== 'round_active') return;
   const teams = Object.values(room.teams);
-  const waiting = teams.filter((t) => !teamReady(room, t));
-  if (teams.length && waiting.length === 0) {
+  if (teams.length && teams.every((t) => teamReady(room, t))) {
     // everyone is ready: short beat so the last click registers, then go
     const token = room.stageToken;
     setTimeout(() => {
       if (room.stageToken === token && room.phase === 'round_active') endStage(room);
-    }, 900);
-    return;
-  }
-  if (waiting.length === 1 && teams.length > 1 && !room.lastCall) {
-    const elapsed = Math.round((Date.now() - (room.stageStartedAt || Date.now())) / 1000);
-    const floor = Math.max(LAST_CALL_SECONDS, Math.ceil((room.stageLength || 0) / 2) - elapsed);
-    if (room.timeLeft > floor) {
-      room.lastCall = true;
-      room.timeLeft = floor;
-      io.to(room.code).emit('STAGE_LAST_CALL', { stage: room.stage, timeLeft: room.timeLeft, teamName: waiting[0].teamName });
-      io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage });
-    }
+    }, ms(900));
   }
 }
 
-// ---- Strategy draft (before round 1) --------------------------------------
+// ---- Strategy draft (before round 1) ---------------------------------------
 function startDraft(room) {
   room.phase = 'draft';
   room.draftRevealed = false;
   Object.values(room.teams).forEach((t) => {
     t.strategy = null;
+    t.strategyBy = null;
     t.draftLocked = false;
-    t.draftVotes = {};
+    t.draftProposals = {};
+    t.draftPick = null;
+    t.draftPickFirstAt = {};
   });
   if (room.timerHandle) clearInterval(room.timerHandle);
   room.timeLeft = DRAFT_SECONDS;
+  room.stageLength = DRAFT_SECONDS;
   const token = (room.stageToken = (room.stageToken || 0) + 1);
   room.timerHandle = setInterval(() => {
     if (room.paused || room.stageToken !== token) return;
@@ -1125,31 +1313,29 @@ function startDraft(room) {
       clearInterval(room.timerHandle);
       finishDraft(room);
     }
-  }, 1000);
+  }, ms(1000));
   io.to(room.code).emit('DRAFT_START', { timeLeft: room.timeLeft, strategies: Object.values(STRATEGIES) });
   broadcastLobby(room);
   broadcastState(room);
-  // bots pick after a moment
   Object.values(room.teams)
     .filter((t) => t.isBot)
     .forEach((bot) =>
       setTimeout(() => {
-        if (room.phase !== 'draft' || bot.draftLocked) return;
-        const pref = { tech: 'innovator', capacity: 'scale', balanced: 'cost' }[bot.botStrategy] || 'cost';
-        bot.strategy = Math.random() < 0.7 ? pref : Object.keys(STRATEGIES)[Math.floor(Math.random() * 3)];
+        if (room.phase !== 'draft' || bot.draftLocked || room.stageToken !== token) return;
+        bot.strategy = bots.decideDraft({ personality: bot.botStrategy || 'balanced' });
         bot.draftLocked = true;
         broadcastState(room);
         maybeFinishDraft(room);
-      }, 2000 + Math.random() * 4000)
+      }, ms(2500 + Math.random() * 6000))
     );
 }
 function maybeFinishDraft(room) {
   if (room.phase !== 'draft' || room.draftRevealed) return;
-  if (Object.values(room.teams).every((t) => t.draftLocked)) {
+  if (Object.values(room.teams).every((t) => t.draftLocked || (!t.isBot && !teamIsConnected(t)))) {
     const token = room.stageToken;
     setTimeout(() => {
       if (room.stageToken === token) finishDraft(room);
-    }, 900);
+    }, ms(900));
   }
 }
 function applyStrategy(room, t) {
@@ -1161,6 +1347,7 @@ function applyStrategy(room, t) {
   } else if (t.strategy === 'scale') {
     t.capacityLevel = Math.max(t.capacityLevel, 1);
     t.upgradeBook = (t.upgradeBook || 0) + engine.calcUpgradeCost('capacity', 0);
+    t.capital += engine.CONFIG.STRATEGY_SCALE_CASH;
   }
 }
 function finishDraft(room) {
@@ -1169,7 +1356,20 @@ function finishDraft(room) {
   room.stageToken = (room.stageToken || 0) + 1;
   const keys = Object.keys(STRATEGIES);
   Object.values(room.teams).forEach((t) => {
-    if (!t.strategy) t.strategy = keys[Math.floor(Math.random() * keys.length)]; // no pick = random, like a random champion
+    if (!t.draftLocked) {
+      if (t.isBot) t.strategy = bots.decideDraft({ personality: t.botStrategy || 'balanced' });
+      else {
+        const lead = voteLeader(t.draftProposals);
+        t.strategy = t.draftPick || (lead ? lead.choice : null) || keys[Math.floor(Math.random() * keys.length)]; // nothing chosen = random card
+        if (!t.draftPick && lead) {
+          const m = findMember(t, lead.firstMemberId);
+          if (m) {
+            m.stats.adopted += 1;
+            logContribution(room, m, 'adopted', `Team went with your proposal: ${STRATEGIES[t.strategy].name}`);
+          }
+        }
+      }
+    }
     t.draftLocked = true;
     applyStrategy(room, t);
   });
@@ -1180,7 +1380,7 @@ function finishDraft(room) {
   broadcastState(room);
   setTimeout(() => {
     if (room.phase === 'draft') startRound(room);
-  }, DRAFT_REVEAL_MS);
+  }, ms(DRAFT_REVEAL_MS));
 }
 
 async function startRound(room) {
@@ -1197,9 +1397,8 @@ async function startRound(room) {
   room.stage = 'briefing';
   room.paused = false;
 
-  // Let clients show a brief "deciding this round's market shock..." beat
-  // instead of looking frozen while decideRoundShock() may be calling out
-  // to the Anthropic API (capped at 7s, usually much faster or instant).
+  // Let clients show a brief "deciding this round's news..." beat instead
+  // of looking frozen while decideRoundShock() may call the Anthropic API.
   io.to(room.code).emit('ROUND_STARTING', { round: room.round });
 
   const shock = await decideRoundShock(room);
@@ -1208,12 +1407,18 @@ async function startRound(room) {
   room.shockHistory.push({ title: shock.title, round: room.round });
   if (room.shockHistory.length > 8) room.shockHistory.shift();
 
-  // Phase 1: the forced production run. Every company makes MIN_PRODUCTION
-  // chips and pays for them right now, whether or not it wants them - the
-  // fixed cost of keeping the fab open. Anything beyond that is the team's
-  // own production order, paid when the round resolves.
   Object.values(room.teams).forEach((team) => {
     openCandle(room, team);
+    team.totals = team.totals || { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0, interest: 0, staked: 0 };
+    // Interest on last round's debt (5% of negative cash), before anything else.
+    const interest = engine.calcInterest(team.capital);
+    team.capital -= interest;
+    team.interestThisRound = interest;
+    team.totals.interest = (team.totals.interest || 0) + interest;
+    if (interest > 0) postActivity(room, team, 'interest', `paid ${fmtMoney(interest)} interest on its debt`);
+    // The automatic production run: every company makes MIN_PRODUCTION chips
+    // and pays for them now - the fixed cost of keeping the fab open.
+    // Anything beyond that is the team's own order, paid when the round resolves.
     const forced = engine.CONFIG.MIN_PRODUCTION;
     const run = engine.calcProductionCost(forced, 0, roomStandardCapacity(room, team), roomUnitCost(room, team));
     team.capital -= run.cost;
@@ -1221,34 +1426,27 @@ async function startRound(room) {
     team.producedThisRound = forced;
     team.forcedCostThisRound = run.cost;
     team.extraProduction = 0;
-    team.totals = team.totals || { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0 };
     team.totals.productionCost += run.cost;
     team.totals.unitsMade += forced;
-    team.lastPriceEditor = null;
-    team.lastQtyEditor = null;
-    team.lastProductionEditor = null;
-    team.suggestions = [];
+    team.stakesThisRound = 0;
+    team.stakeCreditedRound = 0;
+    team.investorDone = false;
     team.members.forEach((m) => {
-      m.roundEditPts = 0;
       m.roundChatPts = 0;
     });
     team.locked = false;
     team.lockBonus = 0;
-    // Fresh snapshot + ledger for this round's undo support - last round's
-    // purchases are already permanent, only THIS round's are reversible.
     team.roundStartTechLevel = team.techLevel;
     team.roundStartCapacityLevel = team.capacityLevel;
-    team.techPurchasesThisRound = [];
-    team.capacityPurchasesThisRound = [];
-    // Default offer = everything you have. Resetting this to 0 every round
-    // was a trap: players who only touched the Price field would silently
-    // lock in a 0-quantity offer. Defaulting to "offer it all" means doing
-    // nothing is still a real (if aggressive) strategy, not an accident.
+    team.roundStartWorth = null;
+    // Default offer = everything you have, at last round's price.
     team.quantity = team.inventory;
-    if (!team.price) team.price = room.marketPrice > 0 ? room.marketPrice : 50;
-    team.price = Math.min(team.price, engine.calcMaxPrice(room.config.appleMaxPrice));
-    touchCandle(room, team); // the forced run's cost lands inside this round's candle
+    if (!team.price) team.price = room.marketPrice > 0 ? Math.round(room.marketPrice) : 50;
+    team.price = Math.min(team.price, engine.calcMaxPrice());
   });
+  const W = engine.calcAllWorths(Object.values(room.teams));
+  Object.values(room.teams).forEach((t) => (t.roundStartWorth = W[t.teamId]));
+  touchCandle(room); // interest and the automatic run land inside this round's candle
 
   io.to(room.code).emit('ROUND_START', {
     round: room.round,
@@ -1260,90 +1458,198 @@ async function startRound(room) {
   enterStage(room, 'briefing');
 }
 
-// ---- AI bots (prototype-only convenience, not in the original GDD) -------
-// Lets one person load-test or solo-test the full 3-8 team loop without
-// needing a full classroom. Each bot commits once, at a random point during
-// the round, following one of three simple heuristics mirroring the GDD's
-// "Three Strategic Paths".
+// ---- Bots ------------------------------------------------------------------------
+// The thinking lives in bots.js (shared with the balance simulator, so the
+// bots tested offline are the bots in class). Here: what a bot may see (only
+// what a player on that team could see) and when it acts.
+function botView(room, team) {
+  const all = Object.values(room.teams);
+  const shock = room.activeShock;
+  const um = engine.getUnitCostMultiplier(shock) * roomInflationFactor(room);
+  const pm = roomCapacityProdMultiplier(room);
+  const costAt = (t, c) => ({
+    unitCost: engine.calcUnitCost(t, c, um),
+    standardCapacity: engine.calcStandardCapacity(c, pm),
+    maxProduction: engine.calcMaxProduction(c, pm)
+  });
+  const mine = costAt(team.techLevel, team.capacityLevel);
+  const base = roomDemandPerTeam(room);
+  const hidden = isSealed(room) ? room.sealed : null;
+  const pricing = room.stage === 'pricing';
+  return {
+    round: room.round,
+    totalRounds: engine.CONFIG.ROUNDS,
+    params: roomParams(room),
+    baseDemandPerTeam: base,
+    maxPrice: engine.calcMaxPrice(),
+    marketPrice: room.marketPrice > 0 ? room.marketPrice : engine.CONFIG.DEMAND_REFERENCE_PRICE,
+    personality: team.botStrategy || 'balanced',
+    costAt,
+    sealed: pricing && !!hidden,
+    me: {
+      teamId: team.teamId,
+      capital: team.capital,
+      inventory: team.inventory,
+      techLevel: team.techLevel,
+      capacityLevel: team.capacityLevel,
+      unitCost: mine.unitCost,
+      standardCapacity: mine.standardCapacity,
+      maxProduction: mine.maxProduction,
+      producedThisRound: team.producedThisRound || 0,
+      sellable: sellableUnits(room, team),
+      expectedSales: team.lastSold || base,
+      price: team.price,
+      nextTechCost: team.techLevel < engine.CONFIG.TECH_MAX ? roomUpgradeCost(room, 'tech', team.techLevel) : null,
+      nextCapacityCost: team.capacityLevel < engine.CONFIG.CAPACITY_MAX ? roomUpgradeCost(room, 'capacity', team.capacityLevel) : null
+    },
+    rivals: all
+      .filter((t) => t !== team)
+      .map((t) => {
+        const seen = hidden && hidden.teams[t.teamId] ? { ...t, ...hidden.teams[t.teamId].raw } : t;
+        return {
+          teamId: t.teamId,
+          price: seen.price,
+          // a locked rival's offer is final; otherwise assume they offer it all
+          quantity: pricing && t.locked && !hidden ? Math.min(t.quantity, sellableUnits(room, t)) : undefined,
+          sellable: pricing ? seen.inventory + Math.min(seen.extraProduction || 0, maxExtraProduction(room, t)) : undefined,
+          inventory: seen.inventory,
+          lastSold: t.lastSold,
+          lastMade: t.lastMade,
+          techLevel: seen.techLevel,
+          capacityLevel: seen.capacityLevel,
+          lockBonus: t.locked ? t.lockBonus || 0 : 0,
+          locked: !!t.locked
+        };
+      })
+  };
+}
+function botStage(room, bot, stage) {
+  if (stage === 'invest') {
+    const v = botView(room, bot);
+    const choice = bots.decideUpgrades(v).choice;
+    applyInvestChoice(room, bot, choice, null);
+    if (stakeWindowOpen(room)) botStakes(room, bot);
+  } else if (stage === 'produce') {
+    const d = bots.decideProduction(botView(room, bot));
+    applyProduceChoice(room, bot, d.extra);
+  }
+  bot.ready = true;
+}
+function botStakes(room, bot) {
+  const all = Object.values(room.teams);
+  const v = botView(room, bot);
+  v.investedThisRound = bot.stakesThisRound || 0;
+  v.stakeTargets = all
+    .filter((x) => x !== bot && engine.stakeAllowed(bot, x, all))
+    .map((x) => {
+      const recent = (x.profitHistory || []).slice(-2);
+      return {
+        teamId: x.teamId,
+        opValue: engine.calcFullValue(x, all),
+        valuation: engine.stakeValuation(x, all),
+        maxAmount: engine.maxStakeAmount(x, bot.teamId, all),
+        recentProfit: recent.length ? recent.reduce((s, p) => s + p, 0) / recent.length : 0
+      };
+    });
+  bots.decideStakes(v).forEach((d) => buyStake(room, bot, room.teams[d.teamId], d.amount, null));
+}
+function botPriceAndLock(room, bot, silent) {
+  if (bot.locked) return;
+  const v = botView(room, bot);
+  v.expectedLockBonus = lockBonusFor(room, room.lockCounter + 1);
+  const d = bots.decidePrice(v);
+  bot.price = clampInt(d.price, 1, engine.calcMaxPrice());
+  bot.quantity = sellableUnits(room, bot);
+  lockTeam(room, bot, null);
+  if (!silent) {
+    broadcastState(room);
+    maybeAdvance(room);
+  }
+}
 function scheduleBots(room) {
   const stage = room.stage;
   const token = room.stageToken;
+  const len = stageSeconds(room, stage);
   Object.values(room.teams)
     .filter((t) => t.isBot)
     .forEach((bot) => {
-      const delay = (1.5 + Math.random() * 4.5) * 1000 * (stage === 'pricing' ? 2 : 1);
+      // Briefing/Invest/Produce: a few seconds of "thinking". Pricing: a bot
+      // locks somewhere between 15% and 75% of the phase - sometimes early
+      // for the bonus, sometimes late to see the board.
+      const delay =
+        stage === 'pricing' ? (len * (0.15 + Math.random() * 0.6)) * 1000 : stage === 'briefing' ? (2 + Math.random() * 4) * 1000 : (3 + Math.random() * 6) * 1000;
       setTimeout(() => {
         if (room.phase !== 'round_active' || room.stage !== stage || room.stageToken !== token) return;
-        if (stage === 'pricing') {
-          if (!bot.locked) botAct(room, bot);
-          return;
+        if (room.paused) {
+          // try again shortly; a paused room keeps its bots waiting too
+          return setTimeout(() => {
+            if (room.stageToken === token && room.stage === stage && !room.paused) {
+              if (stage === 'pricing') botPriceAndLock(room, bot);
+              else if (!bot.ready) {
+                botStage(room, bot, stage);
+                broadcastState(room);
+                maybeAdvance(room);
+              }
+            }
+          }, ms(3000));
         }
-        if (stage === 'invest') botInvest(room, bot);
-        if (stage === 'produce') botProduce(room, bot);
-        bot.ready = true;
+        if (stage === 'pricing') return botPriceAndLock(room, bot);
+        if (bot.ready) return;
+        botStage(room, bot, stage);
         broadcastState(room);
         maybeAdvance(room);
-      }, delay);
+      }, ms(delay));
     });
 }
 
-function botInvest(room, team) {
-  const strat = team.botStrategy || 'balanced';
-  let budget = Math.max(0, team.capital) * (strat === 'balanced' ? 0.35 : 0.55);
-  const priority =
-    strat === 'tech' ? ['tech', 'capacity'] : strat === 'capacity' ? ['capacity', 'tech'] : Math.random() < 0.5 ? ['tech', 'capacity'] : ['capacity', 'tech'];
-
-  for (let guard = 0; guard < 10 && budget > 0; guard++) {
-    let bought = false;
-    for (const kind of priority) {
-      const level = kind === 'tech' ? team.techLevel : team.capacityLevel;
-      const max = kind === 'tech' ? engine.CONFIG.TECH_MAX : engine.CONFIG.CAPACITY_MAX;
-      const cost = roomUpgradeCost(room, kind, level);
-      if (budget >= cost && level < max && Math.random() < 0.7) {
-        if (kind === 'tech') team.techLevel += 1;
-        else team.capacityLevel += 1;
-        team.capital -= cost;
-        team.upgradeBook = (team.upgradeBook || 0) + cost;
-        if (team.totals) team.totals.upgradeSpend += cost;
-        budget -= cost;
-        bought = true;
-        touchCandle(room, team);
-        postActivity(room, team, kind === 'tech' ? 'tech_up' : 'capacity_up', `upgraded ${kind === 'tech' ? 'Tech' : 'Capacity'} to Lv${kind === 'tech' ? team.techLevel : team.capacityLevel}`);
-        break;
-      }
-    }
-    if (!bought) break;
+// ---- Stakes ----------------------------------------------------------------------
+// Buying new shares in another company: the cash goes INTO that company (it
+// can spend it), the buyer gets a slice of that company's value. All the
+// caps live in engine.js; this is the one place a stake is ever bought.
+// Returns { ok, error?, pct?, amount? }.
+function buyStake(room, holder, target, rawAmount, member) {
+  const C = engine.CONFIG.STAKE;
+  if (!room.investingEnabled) return { ok: false, error: 'Investing is off in this match.' };
+  if (!stakeWindowOpen(room)) return { ok: false, error: `Investing is open in the Briefing and Invest phases from round ${C.FIRST_ROUND}.` };
+  if (!holder || !target || holder === target) return { ok: false, error: 'Pick another company.' };
+  const all = Object.values(room.teams);
+  if (!engine.stakeAllowed(holder, target, all)) return { ok: false, error: `${target.teamName} is not ahead of you. You can only invest in companies worth more than yours.` };
+  const n = toNumber(rawAmount);
+  if (n == null) return { ok: false, error: 'Enter an amount in dollars.' };
+  const amount = Math.floor(n);
+  const roundLeft = C.MAX_PER_ROUND - (holder.stakesThisRound || 0);
+  const capLeft = engine.maxStakeAmount(target, holder.teamId, all);
+  const cash = Math.floor(Math.max(0, holder.capital));
+  const most = Math.min(roundLeft, capLeft, cash);
+  if (amount < C.MIN_AMOUNT) return { ok: false, error: `The smallest investment is ${fmtMoney(C.MIN_AMOUNT)}.` };
+  if (most < C.MIN_AMOUNT) {
+    if (roundLeft < C.MIN_AMOUNT) return { ok: false, error: `You have used this round's ${fmtMoney(C.MAX_PER_ROUND)} investing limit.` };
+    if (capLeft < C.MIN_AMOUNT) return { ok: false, error: `${target.teamName} cannot sell you more: a company keeps at least ${100 - C.MAX_OUTSIDE * 100}% for its founders and one investor may hold ${C.MAX_PER_HOLDER * 100}% at most.` };
+    return { ok: false, error: 'Investing uses cash you have, not credit.' };
   }
-}
-
-function botProduce(room, team) {
-  const strat = team.botStrategy || 'balanced';
-  const share = roomDemandPerTeam(room) * (strat === 'capacity' ? 1.3 : strat === 'tech' ? 0.9 : 1.05);
-  team.extraProduction = Math.max(0, Math.min(maxExtraProduction(room, team), Math.round(share - team.inventory)));
-  team.quantity = sellableUnits(room, team);
-}
-
-function botAct(room, team) {
-  const strat = team.botStrategy || 'balanced';
-  // Price: around the going rate, never below cost + 20%.
-  const unitCost = roomUnitCost(room, team);
-  const base = room.marketPrice > 0 ? room.marketPrice : 50;
-  const jitter = Math.round(Math.random() * 10 - 5);
-  const priceMultiplier = strat === 'tech' ? 1.15 : strat === 'capacity' ? 0.9 : 1.0;
-  team.price = Math.min(engine.calcMaxPrice(room.config.appleMaxPrice), Math.max(Math.ceil(unitCost * 1.2), Math.round(base * priceMultiplier + jitter)));
-
-  team.quantity = sellableUnits(room, team);
-
-  team.locked = true;
-  team.lockOrder = ++room.lockCounter;
-  team.lockBonus = lockBonusFor(room, team.lockOrder);
-  postActivity(room, team, 'lock', `locked in — $${team.price} × ${team.quantity} units`);
-  broadcastState(room);
-  maybeEarlyResolve(room);
-}
-
-function maybeEarlyResolve(room) {
-  maybeAdvance(room);
+  if (amount > most) {
+    const why = most === cash ? 'your cash' : most === roundLeft ? "this round's limit" : `what ${target.teamName} can still sell you`;
+    return { ok: false, error: `The most you can put in right now is ${fmtMoney(most)} (${why}).`, max: most };
+  }
+  const q = engine.quoteStake(target, holder.teamId, amount, all);
+  target.shareholders = target.shareholders || {};
+  target.shareholders[holder.teamId] = (target.shareholders[holder.teamId] || 0) + q.shares;
+  target.capital += amount;
+  holder.capital -= amount;
+  holder.stakesThisRound = (holder.stakesThisRound || 0) + amount;
+  holder.totals.staked = (holder.totals.staked || 0) + amount;
+  const pct = Math.round(engine.holderFraction(target, holder.teamId) * 1000) / 10;
+  if (member && !holder.isBot) {
+    member.stats.stakeSpent += amount;
+    if (holder.stakeCreditedRound !== room.round) {
+      holder.stakeCreditedRound = room.round;
+      member.stats.stakes += 1;
+    }
+    logContribution(room, member, 'stake', `Invested ${fmtMoney(amount)} in ${target.teamName} (now ${pct}%)`);
+  }
+  postActivity(room, holder, 'stake', `invested ${fmtMoney(amount)} in ${target.teamName} - now owns ${pct}%`, member);
+  touchCandle(room);
+  return { ok: true, amount, pct };
 }
 
 // Phase 5/6/7: Lock In (timeout auto-submit) -> Apple Purchase -> Results
@@ -1358,30 +1664,29 @@ function resolveRound(room) {
   room.sealed = null;
   room.stage = null;
   room.stageToken = (room.stageToken || 0) + 1;
+  const all = Object.values(room.teams);
+  const maxP = engine.calcMaxPrice();
 
-  // Timeout Auto-Submit Rule: anyone who never locked gets a safe default -
-  // last round's price (else current MP, else $50) and quantity 0, so a
-  // silent/disconnected team can never crash the round or dump inventory
-  // at a stale price by accident.
-  Object.values(room.teams).forEach((team) => {
+  // Anyone who never locked: the captain's pick (already on the board), else
+  // the team's most-proposed offer, else the board as it stands (last
+  // round's price, everything for sale). No early bonus.
+  all.forEach((team) => {
     if (!team.locked) {
-      if (!team.price || team.price <= 0) {
-        team.price = team.lastRoundPrice || (room.marketPrice > 0 ? room.marketPrice : 50);
+      if (!team.isBot) {
+        room.stage = 'pricing';
+        commitStage(room, team, 'pricing', null);
+        room.stage = null;
       }
-      if (team.quantity == null) team.quantity = 0;
+      if (!team.price || team.price <= 0) team.price = team.lastRoundPrice || (room.marketPrice > 0 ? Math.round(room.marketPrice) : 50);
       team.locked = true;
       team.lockOrder = ++room.lockCounter;
+      team.lockBonus = 0;
     }
-    // Defensive re-clamp: UPDATE_INPUT already enforces this, but a value
-    // carried over from team.lastRoundPrice above could in principle be
-    // stale if the ceiling moved since - never let a locked price through
-    // above the cap.
-    team.price = Math.min(team.price, engine.calcMaxPrice(room.config.appleMaxPrice));
+    team.price = clampInt(team.price, 1, maxP);
   });
 
-  // Make (and pay for) every team's extra production order before Apple
-  // buys - the chips have to exist before they can be sold.
-  Object.values(room.teams).forEach((team) => {
+  // Make (and pay for) every team's extra production before Apple buys.
+  all.forEach((team) => {
     const quote = extraProductionQuote(room, team);
     team.extraMadeThisRound = quote.units;
     team.extraCostThisRound = quote.cost;
@@ -1394,86 +1699,82 @@ function resolveRound(room) {
       team.totals.unitsMade += quote.units;
     }
     team.extraProduction = 0;
-    if (!team.isBot && team.lastProductionEditor) {
-      const m = findMember(team, team.lastProductionEditor);
-      if (m) {
-        m.stats.finalProduction = (m.stats.finalProduction || 0) + 1;
-        logContribution(room, m, 'final_production', `Set the production order (+${quote.units} units, $${Math.round(quote.cost).toLocaleString()})`);
-      }
-    }
   });
 
-  // Contribution: whoever last touched price / quantity this round owns
-  // the number that actually went to Apple.
-  Object.values(room.teams).forEach((team) => {
-    if (team.isBot) return;
-    const pm = team.lastPriceEditor && findMember(team, team.lastPriceEditor);
-    if (pm) {
-      pm.stats.finalPrice += 1;
-      logContribution(room, pm, 'final_price', `Set the final price ($${team.price})`);
-    }
-    const qm = team.lastQtyEditor && findMember(team, team.lastQtyEditor);
-    if (qm) {
-      qm.stats.finalQty += 1;
-      logContribution(room, qm, 'final_qty', `Set the final quantity (${Math.max(0, Math.min(team.quantity, team.inventory))} units)`);
-    }
-  });
-
-  const entries = Object.values(room.teams).map((t) => ({
+  const params = roomParams(room);
+  const entries = all.map((t) => ({
     teamId: t.teamId,
     price: t.price,
-    quantity: Math.max(0, Math.min(t.quantity, t.inventory)), // Offer Validation
+    quantity: Math.max(0, Math.min(t.quantity, t.inventory)), // never more than you hold
     techLevel: t.techLevel,
     capacityLevel: t.capacityLevel,
     lockOrder: t.lockOrder,
     lockBonus: t.lockBonus || 0
   }));
-
-  const demandThisRound = engine.calcDemandPerTeam(roomDemandPerTeam(room), entries);
-  const results = engine.resolveApplePurchase({
-    teams: entries,
-    weights: roomWeights(room),
-    demandPerTeam: demandThisRound
-  });
+  const outcome = engine.marketOutcome({ teams: entries, baseDemandPerTeam: roomDemandPerTeam(room), params });
+  const demandThisRound = outcome.demandPerTeam;
+  const results = outcome.results;
   const newMP = engine.calcMarketPrice(results, room.marketPrice);
+  const totalSold = results.reduce((s, r) => s + r.purchased, 0);
+
+  results.forEach((r) => {
+    const team = room.teams[r.teamId];
+    team.inventory -= r.purchased;
+    team.capital += r.revenue;
+    team.totals.revenue += r.revenue;
+    team.totals.unitsSold += r.purchased;
+    team.lastRoundPrice = r.price;
+    const productionCost = (team.forcedCostThisRound || 0) + (team.extraCostThisRound || 0);
+    // Operating profit this round: sales minus the chips made this round.
+    team.lastProfit = Math.round(r.revenue - productionCost);
+    team.profitHistory = (team.profitHistory || []).concat([team.lastProfit]).slice(-6);
+    team.lastSold = r.purchased;
+    team.lastMade = team.producedThisRound;
+  });
+  touchCandle(room);
+  const W = engine.calcAllWorths(all);
+  const val = valuation(room);
 
   const resultRows = results
-    .map((r) => {
+    .map((r, i) => {
       const team = room.teams[r.teamId];
-      team.inventory -= r.purchased;
-      team.capital += r.revenue;
-      team.totals.revenue += r.revenue;
-      team.totals.unitsSold += r.purchased;
-      team.lastRoundPrice = r.price;
       const productionCost = Math.round((team.forcedCostThisRound || 0) + (team.extraCostThisRound || 0));
-      touchCandle(room, team);
       const candle = (room.valueCandles[team.teamId] || []).slice(-1)[0];
       if (candle && candle.round === room.round) {
         candle.sold = r.purchased;
         candle.revenue = Math.round(r.revenue);
       }
+      const offered = entries.find((e) => e.teamId === team.teamId).quantity;
       return {
         teamId: team.teamId,
         teamName: team.teamName,
         price: r.price,
-        quantityOffered: entries.find((e) => e.teamId === team.teamId).quantity,
+        dealPrice: Math.round(r.effPrice * 100) / 100, // what Apple counts it as (Tech, early bonus)
+        quantityOffered: offered,
         quantitySold: r.purchased,
+        share: totalSold > 0 ? Math.round((r.purchased / totalSold) * 1000) / 10 : 0, // % of Apple's order
+        intendedShare: Math.round((r.share || 0) * 1000) / 10,
+        soldOut: offered > 0 && r.purchased >= offered,
         revenue: Math.round(r.revenue),
         unitsMade: team.producedThisRound,
         unitCost: team.unitCostThisRound,
         productionCost,
         profit: Math.round(r.revenue - productionCost),
+        interest: Math.round(team.interestThisRound || 0),
         unsoldInventory: team.inventory,
         capital: Math.round(team.capital),
         techLevel: team.techLevel,
         capacityLevel: team.capacityLevel,
-        companyValue: teamValue(team),
-        competitiveScore: Math.round(r.CS * 10) / 10,
+        companyValue: Math.round(val.full[team.teamId]),
+        worth: Math.round(W[team.teamId]),
+        worthChange: team.roundStartWorth != null ? Math.round(W[team.teamId] - team.roundStartWorth) : null,
+        stakesValue: Math.round(val.full[team.teamId] - engine.calcCompanyValue(team)),
+        outsidePct: Math.round(engine.outsideFraction(team) * 1000) / 10,
         lockBonus: team.lockBonus || 0,
-        buyOrder: results.indexOf(r) + 1 // Apple's purchase order (highest score first)
+        buyOrder: i + 1 // best deal first
       };
     })
-    .sort((a, b) => b.revenue - a.revenue);
+    .sort((a, b) => b.quantitySold - a.quantitySold || b.revenue - a.revenue);
 
   room.marketPrice = newMP;
   room.phase = 'round_results';
@@ -1483,7 +1784,10 @@ function resolveRound(room) {
     totalRounds: engine.CONFIG.ROUNDS,
     marketPrice: newMP,
     demandPerTeam: demandThisRound,
-    totalDemand: demandThisRound * entries.length,
+    totalDemand: outcome.totalDemand,
+    totalSold,
+    totalOffered: entries.reduce((s, e) => s + e.quantity, 0),
+    params,
     results: resultRows,
     isFinalRound: room.round >= engine.CONFIG.ROUNDS,
     shock: publicShock(room.activeShock, false),
@@ -1495,7 +1799,6 @@ function resolveRound(room) {
   broadcastState(room);
 
   if (room.round >= engine.CONFIG.ROUNDS) {
-    // short pause so players see the final settlement before the podium
     room.nextRoundHandle = setTimeout(() => {
       if (room.phase === 'round_results') endGame(room);
     }, FINAL_RESULTS_MS);
@@ -1508,7 +1811,9 @@ function resolveRound(room) {
 
 function endGame(room) {
   room.phase = 'game_over';
-  const teams = Object.values(room.teams)
+  const all = Object.values(room.teams);
+  const val = valuation(room);
+  const teams = all
     .map((t) => ({
       teamId: t.teamId,
       teamName: t.teamName,
@@ -1516,16 +1821,29 @@ function endGame(room) {
       inventory: t.inventory,
       techLevel: t.techLevel,
       capacityLevel: t.capacityLevel,
-      companyValue: Math.round(engine.calcCompanyValue(t)),
+      worth: Math.round(val.worth[t.teamId]),
+      companyValue: Math.round(val.full[t.teamId]),
+      ownValue: Math.round(engine.calcCompanyValue(t)),
+      stakesValue: Math.round(val.full[t.teamId] - engine.calcCompanyValue(t)),
+      outsidePct: Math.round(engine.outsideFraction(t) * 1000) / 10,
       upgradeBook: Math.round(t.upgradeBook || 0),
-      totals: { revenue: Math.round(t.totals.revenue), productionCost: Math.round(t.totals.productionCost), upgradeSpend: Math.round(t.totals.upgradeSpend), unitsMade: t.totals.unitsMade, unitsSold: t.totals.unitsSold },
+      strategy: t.strategy || null,
+      totals: {
+        revenue: Math.round(t.totals.revenue),
+        productionCost: Math.round(t.totals.productionCost),
+        upgradeSpend: Math.round(t.totals.upgradeSpend),
+        interest: Math.round(t.totals.interest || 0),
+        staked: Math.round(t.totals.staked || 0),
+        unitsMade: t.totals.unitsMade,
+        unitsSold: t.totals.unitsSold
+      },
       isBot: t.isBot,
       // Revealed to everyone once the match is over - the end-of-game
       // "who carried" moment. Never sent to rival teams mid-match.
       contributions: t.isBot ? [] : contributionSnapshot(t)
     }))
-    .sort((a, b) => b.companyValue - a.companyValue);
-  const payload = { leaderboard: teams, winner: teams[0] || null, history: room.history, candles: room.valueCandles };
+    .sort((a, b) => b.worth - a.worth);
+  const payload = { leaderboard: teams, winner: teams[0] || null, history: room.history, candles: room.valueCandles, investingEnabled: !!room.investingEnabled };
   room.finalPayload = payload;
   io.to(room.code).emit('GAME_OVER', payload);
 }
@@ -1533,8 +1851,10 @@ function endGame(room) {
 function resetRoom(room) {
   if (room.timerHandle) clearInterval(room.timerHandle);
   if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
+  room.stageToken = (room.stageToken || 0) + 1;
   room.round = 0;
   room.phase = 'lobby';
+  room.stage = null;
   room.timeLeft = 0;
   room.paused = false;
   room.marketPrice = 0;
@@ -1546,22 +1866,20 @@ function resetRoom(room) {
   room.finalPayload = null;
   room.globalChatLog = [];
   room.valueCandles = {};
+  room.sealed = null;
+  room.draftRevealed = false;
+  room.investingEnabled = false;
   Object.values(room.teams).forEach((t) => {
     t.members.forEach((m) => {
       m.stats = newContributionStats();
       m.log = [];
+      m.roundChatPts = 0;
     });
-    t.lastPriceEditor = null;
-    t.lastQtyEditor = null;
-    t.lastProductionEditor = null;
-    t.suggestions = [];
     t.upgradeBook = 0;
     t.producedThisRound = 0;
     t.forcedCostThisRound = 0;
     t.extraProduction = 0;
-    t.totals = { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0 };
-    t.techPurchasesThisRound = [];
-    t.capacityPurchasesThisRound = [];
+    t.totals = { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0, interest: 0, staked: 0 };
     t.capital = room.config.startingCapital;
     t.inventory = engine.CONFIG.INITIAL_INVENTORY;
     t.techLevel = engine.CONFIG.INITIAL_TECH;
@@ -1569,8 +1887,25 @@ function resetRoom(room) {
     t.price = 50;
     t.quantity = 0;
     t.locked = false;
+    t.ready = false;
+    t.lockBonus = 0;
     t.lastRoundPrice = 50;
     t.chatLog = [];
+    t.shareholders = {};
+    t.lastProfit = 0;
+    t.profitHistory = [];
+    t.lastSold = 0;
+    t.lastMade = 0;
+    t.interestThisRound = 0;
+    t.stakesThisRound = 0;
+    t.proposals = {};
+    t.pick = null;
+    t.proposalsKey = null;
+    t.strategy = null;
+    t.strategyBy = null;
+    t.draftLocked = false;
+    t.draftProposals = {};
+    t.draftPick = null;
   });
   broadcastLobby(room);
   broadcastState(room);
@@ -1733,7 +2068,7 @@ io.on('connection', (socket) => {
       return cb && cb({ ok: false, error: 'ROOM_FULL' });
     }
     const id = genId('team');
-    const base = (teamName || `Team ${Object.keys(room.teams).length + 1}`).trim() || `Team ${Object.keys(room.teams).length + 1}`;
+    const base = String(teamName || '').replace(/\s+/g, ' ').trim().slice(0, 24) || `Team ${Object.keys(room.teams).length + 1}`;
     const taken = new Set(Object.values(room.teams).map((t) => t.teamName));
     let candidate = base;
     let suffix = 1;
@@ -1762,7 +2097,7 @@ io.on('connection', (socket) => {
     const team = room.teams[teamId];
     if (!team) return;
     team.members = team.members.filter((m) => m.memberId !== memberId);
-    normalizeRoles(team);
+    fixPositions(team);
     delete socketMeta[socket.id];
     // Only delete the team object itself pre-match, when an empty team has
     // no history/results tied to it yet. Once a match is running, a team
@@ -1781,314 +2116,18 @@ io.on('connection', (socket) => {
     return findMemberBySocket(team, socket.id) || null;
   }
 
-  // Live typed price/quantity - broadcast immediately so opponents can see
-  // (and be bluffed by) it, per the "Real-time visible bluffing" pillar.
-  socket.on('UPDATE_INPUT', ({ roomCode, teamId, price, quantity, production }) => {
-    const room = rooms[roomCode];
-    if (!room) return;
-    const team = room.teams[teamId];
-    if (!team || team.locked || room.phase !== 'round_active') return;
-    const member = actingMember(team);
-    if (!member) return;
-    // Price and quantity belong to the captain (the team's creator, or the
-    // earliest connected member if the creator is offline). Everyone else
-    // sends a suggestion instead (TEAM_SUGGEST). Production stays shared.
-    if (!canAct(team, member, 'price') || room.stage !== 'pricing') {
-      price = null;
-      quantity = null;
-    }
-    if (!canAct(team, member, 'production') || room.stage !== 'produce') production = null;
-    let changed = false;
-    if (price != null) {
-      const p = Number(price);
-      // Anti-exploit price ceiling: see engine.calcMaxPrice. Clamped here
-      // (not just validated) so a submitted value can never exceed it,
-      // even from a modified client.
-      if (!Number.isNaN(p)) {
-        const next = Math.max(0, Math.min(p, engine.calcMaxPrice(room.config.appleMaxPrice)));
-        if (next !== team.price) {
-          team.price = next;
-          team.lastPriceEditor = member.memberId;
-          member.stats.priceEdits += 1;
-          changed = true;
-        }
-      }
-    }
-    if (production != null) {
-      const x = Number(production);
-      if (!Number.isNaN(x)) {
-        const before = sellableUnits(room, team);
-        const wasAll = team.quantity >= before;
-        const next = Math.max(0, Math.min(Math.round(x), maxExtraProduction(room, team)));
-        if (next !== team.extraProduction) {
-          team.extraProduction = next;
-          team.lastProductionEditor = member.memberId;
-          member.stats.prodEdits = (member.stats.prodEdits || 0) + 1;
-          changed = true;
-          // If the team was offering everything, keep offering everything.
-          if (wasAll && quantity == null) team.quantity = sellableUnits(room, team);
-          team.quantity = Math.min(team.quantity, sellableUnits(room, team));
-        }
-      }
-    }
-    if (quantity != null) {
-      const q = Number(quantity);
-      if (!Number.isNaN(q)) {
-        const next = Math.max(0, Math.min(Math.round(q), sellableUnits(room, team)));
-        if (next !== team.quantity) {
-          team.quantity = next;
-          team.lastQtyEditor = member.memberId;
-          member.stats.qtyEdits += 1;
-          changed = true;
-        }
-      }
-    }
-    if (changed && member.roundEditPts < CONTRIB_POINTS.editCapPerRound) {
-      const add = Math.min(CONTRIB_POINTS.editEach, CONTRIB_POINTS.editCapPerRound - member.roundEditPts);
-      member.roundEditPts += add;
-      member.stats.editPoints = Math.round((member.stats.editPoints + add) * 100) / 100;
-    }
-    broadcastState(room);
-  });
-
-  socket.on('TEAM_INVEST', ({ roomCode, teamId, kind }) => {
-    const room = rooms[roomCode];
-    if (!room) return;
-    const team = room.teams[teamId];
-    if (!team || team.locked || room.phase !== 'round_active') return;
-    const member = actingMember(team);
-    if (room.stage !== 'invest') return;
-    if (member && !canAct(team, member, 'invest')) {
-      const h = roleHolder(team, roleKeyFor(team, 'invest'));
-      io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Only the ' + ROLE_INFO[roleKeyFor(team, 'invest')].name + (h ? ' (' + h.memberName + ')' : '') + ' can buy upgrades.' });
-      return;
-    }
-    if (!member) return;
-    if (kind !== 'tech' && kind !== 'capacity') return;
-    if (!buyUpgrade(room, team, member, kind)) return;
-    broadcastState(room);
-  });
-
-  // Undo one Tech/Capacity purchase made THIS round only - a convenience,
-  // not a strategy tool. Once LOCK_IN happens, purchases become permanent
-  // (the purchases-this-round ledger gets wiped at the next round start
-  // regardless), so there is no way to undo anything from a past round.
-  socket.on('TEAM_UNDO_INVEST', ({ roomCode, teamId, kind }) => {
-    const room = rooms[roomCode];
-    if (!room) return;
-    const team = room.teams[teamId];
-    if (!team || team.locked || room.phase !== 'round_active') return;
-    const member = actingMember(team);
-    if (room.stage !== 'invest' || (member && !canAct(team, member, 'invest'))) return;
-    if (!member) return;
-    const ledger = kind === 'tech' ? team.techPurchasesThisRound : team.capacityPurchasesThisRound;
-    const roundStartLevel = kind === 'tech' ? team.roundStartTechLevel : team.roundStartCapacityLevel;
-    const currentLevel = kind === 'tech' ? team.techLevel : team.capacityLevel;
-    if (!ledger || ledger.length === 0 || currentLevel <= roundStartLevel) return;
-    const entry = ledger.pop();
-    const refund = typeof entry === 'number' ? entry : entry.cost;
-    team.capital += refund;
-    team.upgradeBook = Math.max(0, (team.upgradeBook || 0) - refund);
-    team.totals.upgradeSpend = Math.max(0, team.totals.upgradeSpend - refund);
-    if (kind === 'tech') team.techLevel -= 1;
-    else team.capacityLevel -= 1;
-    // a Capacity undo can shrink the production limit
-    team.extraProduction = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
-    team.quantity = Math.min(team.quantity, sellableUnits(room, team));
-    // The purchase no longer counts for whoever made it.
-    const buyer = entry && entry.memberId ? findMember(team, entry.memberId) : null;
-    if (buyer) {
-      if (kind === 'tech') buyer.stats.techBuys = Math.max(0, buyer.stats.techBuys - 1);
-      else buyer.stats.capBuys = Math.max(0, buyer.stats.capBuys - 1);
-      buyer.stats.investSpent = Math.max(0, buyer.stats.investSpent - refund);
-    }
-    member.stats.undos += 1;
-    logContribution(room, member, 'undo', `Undid a ${kind === 'tech' ? 'Tech' : 'Capacity'} upgrade`);
-    touchCandle(room, team);
-    postActivity(room, team, kind === 'tech' ? 'tech_down' : 'capacity_down', `undid a ${kind === 'tech' ? 'Tech' : 'Capacity'} upgrade (back to Lv${kind === 'tech' ? team.techLevel : team.capacityLevel})`, member);
-    broadcastState(room);
-  });
-
-  socket.on('LOCK_IN', ({ roomCode, teamId }) => {
-    const room = rooms[roomCode];
-    if (!room) return;
-    const team = room.teams[teamId];
-    if (!team || team.locked || room.phase !== 'round_active') return;
-    const member = actingMember(team);
-    if (!member) return;
-    if (room.stage !== 'pricing') return;
-    if (!canAct(team, member, 'lock')) {
-      const h = roleHolder(team, roleKeyFor(team, 'lock'));
-      io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Only the ' + ROLE_INFO[roleKeyFor(team, 'lock')].name + (h ? ' (' + h.memberName + ')' : '') + ' can lock in.' });
-      return;
-    }
-    lockTeam(room, team, member);
-    broadcastState(room);
-    maybeEarlyResolve(room);
-  });
-
   function creditChat(room, member, channel) {
     if (channel === 'team') member.stats.teamMsgs += 1;
     else member.stats.globalMsgs += 1;
     if (room.phase !== 'round_active') return; // lobby small talk doesn't count
     const value = channel === 'team' ? CONTRIB_POINTS.teamMsg : CONTRIB_POINTS.globalMsg;
-    const add = Math.min(value, Math.max(0, CONTRIB_POINTS.chatCapPerRound - member.roundChatPts));
-    member.roundChatPts += add;
+    const add = Math.min(value, Math.max(0, CONTRIB_POINTS.chatCapPerRound - (member.roundChatPts || 0)));
+    member.roundChatPts = (member.roundChatPts || 0) + add;
     member.stats.chatPoints = Math.round((member.stats.chatPoints + add) * 100) / 100;
   }
-
-  // ---- Team vote: any member picks an option for the open phase.
-  socket.on('TEAM_VOTE', ({ roomCode, teamId, choice }, cb) => {
-    const reply = typeof cb === 'function' ? cb : () => {};
-    const room = rooms[roomCode];
-    const team = room && room.teams[teamId];
-    if (!team || room.phase !== 'round_active' || !VOTE_STAGES.includes(room.stage)) return reply({ ok: false, error: 'Nothing to vote on right now.' });
-    const member = actingMember(team);
-    if (!member) return reply({ ok: false });
-    if (team.ready || team.locked) return reply({ ok: false, error: 'Your team already confirmed this phase.' });
-    const parsed = parseVote(room, team, room.stage, choice);
-    if (!parsed) return reply({ ok: false, error: 'That option is not available.' });
-    const votes = stageVotes(room, team);
-    const prev = votes[member.memberId];
-    if (!prev || prev.choice !== parsed.choice) {
-      votes[member.memberId] = { memberId: member.memberId, memberName: member.memberName, choice: parsed.choice, value: parsed.value, at: Date.now() };
-      member.stats.votes = (member.stats.votes || 0) + 1;
-    }
-    // Pricing is played in the open: the leading offer is what rivals see.
-    if (room.stage === 'pricing') {
-      const leader = voteLeader(votes);
-      if (leader) applyOffer(room, team, leader.value, findMember(team, leader.firstMemberId));
-    }
-    reply({ ok: true });
-    broadcastState(room);
-  });
-
-  // ---- Confirm: the phase owner makes the leading option final.
-  socket.on('STAGE_CONFIRM', ({ roomCode, teamId }, cb) => {
-    const reply = typeof cb === 'function' ? cb : () => {};
-    const room = rooms[roomCode];
-    const team = room && room.teams[teamId];
-    if (!team || room.phase !== 'round_active' || !room.stage) return reply({ ok: false });
-    const member = actingMember(team);
-    if (!member) return reply({ ok: false });
-    if (team.ready || team.locked) return reply({ ok: false, error: 'Already confirmed.' });
-    const stage = room.stage;
-    const perm = stagePerm(stage);
-    if (perm && !canAct(team, member, perm)) {
-      const k = roleKeyFor(team, perm);
-      const h = k ? roleHolder(team, k) : null;
-      return reply({ ok: false, error: 'The ' + (k ? ROLE_INFO[k].name : 'team lead') + (h ? ' (' + h.memberName + ')' : '') + ' confirms this phase. Your vote still counts.' });
-    }
-    const votes = VOTE_STAGES.includes(stage) ? stageVotes(room, team) : {};
-    const leader = voteLeader(votes);
-    const proposer = leader && leader.firstMemberId ? findMember(team, leader.firstMemberId) : null;
-    if (stage === 'invest') {
-      if (leader) applyInvestChoice(room, team, leader.value, proposer);
-      team.ready = true;
-    } else if (stage === 'produce') {
-      applyProduceChoice(room, team, leader ? leader.value.extra : team.extraProduction || 0, proposer);
-      team.ready = true;
-    } else if (stage === 'pricing') {
-      if (leader) applyOffer(room, team, leader.value, proposer);
-      lockTeam(room, team, member);
-    } else {
-      team.ready = true;
-    }
-    reply({ ok: true });
-    broadcastState(room);
-    maybeAdvance(room);
-  });
-
-  // ---- Stage ready: the member responsible for this stage says "done".
-  socket.on('STAGE_READY', ({ roomCode, teamId }, cb) => {
-    const reply = typeof cb === 'function' ? cb : () => {};
-    const room = rooms[roomCode];
-    const team = room && room.teams[teamId];
-    if (!team || room.phase !== 'round_active' || room.stage === 'pricing') return reply({ ok: false });
-    const member = actingMember(team);
-    if (!member) return reply({ ok: false });
-    const perm = stagePerm(room.stage);
-    if (perm && !canAct(team, member, perm)) {
-      const k = roleKeyFor(team, perm);
-      return reply({ ok: false, error: 'The ' + (k ? ROLE_INFO[k].name : 'responsible member') + ' confirms this phase.' });
-    }
-    team.ready = true;
-    reply({ ok: true });
-    broadcastState(room);
-    maybeAdvance(room);
-  });
-
-  // ---- Strategy draft: any member picks; any member locks the pick in.
-  socket.on('DRAFT_PICK', ({ roomCode, teamId, strategy, lock }, cb) => {
-    const reply = typeof cb === 'function' ? cb : () => {};
-    const room = rooms[roomCode];
-    const team = room && room.teams[teamId];
-    if (!team || room.phase !== 'draft' || room.draftRevealed) return reply({ ok: false, error: 'The draft is closed.' });
-    const member = actingMember(team);
-    if (!member) return reply({ ok: false });
-    if (team.draftLocked) return reply({ ok: false, error: 'Your strategy is already locked.' });
-    if (strategy != null) {
-      if (!STRATEGIES[strategy]) return reply({ ok: false, error: 'Unknown strategy.' });
-      team.draftVotes = team.draftVotes || {};
-      const prev = team.draftVotes[member.memberId];
-      if (!prev || prev.choice !== strategy) team.draftVotes[member.memberId] = { memberId: member.memberId, memberName: member.memberName, choice: strategy, value: strategy, at: Date.now() };
-      const leader = voteLeader(team.draftVotes);
-      team.strategy = leader.choice;
-      const first = findMember(team, leader.firstMemberId);
-      team.strategyBy = first ? first.memberName : member.memberName;
-    }
-    if (lock) {
-      if (!team.strategy) return reply({ ok: false, error: 'Pick a strategy first.' });
-      team.draftLocked = true;
-    }
-    reply({ ok: true });
-    broadcastState(room);
-    maybeFinishDraft(room);
-  });
-
-  socket.on('HOST_EXTEND_TIMER', ({ roomCode, seconds }) => {
-    const room = rooms[roomCode];
-    if (!room || socket.id !== room.hostSocketId) return;
-    if (room.phase !== 'round_active' && room.phase !== 'draft') return;
-    room.timeLeft += Math.max(5, Math.min(60, Number(seconds) || 15));
-    room.lastCall = true; // don't cut it back down
-    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage || room.phase });
-    broadcastState(room);
-  });
-
-  // ---- Roles: a member claims one of the roles available for the team's
-  // current size. A role held by someone who is online can't be taken;
-  // picking a new role releases your old one. role: null = release.
-  socket.on('PICK_ROLE', ({ roomCode, teamId, role }, cb) => {
-    const reply = typeof cb === 'function' ? cb : () => {};
-    const room = rooms[roomCode];
-    const team = room && room.teams[teamId];
-    if (!team) return reply({ ok: false, error: 'Team not found.' });
-    const member = actingMember(team);
-    if (!member) return reply({ ok: false, error: 'You are not on this team.' });
-    normalizeRoles(team);
-    if (role == null) {
-      delete team.roles[member.memberId];
-    } else {
-      const keys = roleSet(team.members.length).map((r) => r.key);
-      if (!keys.includes(role)) return reply({ ok: false, error: 'That role is not available for a team of this size.' });
-      const holderId = Object.keys(team.roles).find((id) => team.roles[id] === role && id !== member.memberId);
-      const holder = holderId ? findMember(team, holderId) : null;
-      if (holder && holder.connected) return reply({ ok: false, error: holder.memberName + ' already holds that role.' });
-      if (holderId) delete team.roles[holderId]; // offline holder: role is free to take
-      team.roles[member.memberId] = role;
-    }
-    reply({ ok: true });
-    postTeamNotice(team, role == null ? `${member.memberName} stepped down from their role` : `${member.memberName} is now ${ROLE_INFO[role].name}`);
-    broadcastLobby(room);
-    broadcastState(room);
-  });
-
-  // ---- Suggestions: teammates propose a price/quantity, the captain
-  // applies or dismisses it. An applied suggestion credits its author if
-  // it's still the number that goes to Apple. ---------------------------
+  // A line in the team chat written by the game (proposals, confirmations).
   function postTeamNotice(team, text, extra) {
-    const msg = Object.assign({ id: genId('msg'), channel: 'team', kind: 'suggest', name: '', team: team.teamName, text, at: Date.now() }, extra || {});
+    const msg = Object.assign({ id: genId('msg'), channel: 'team', kind: 'notice', name: '', team: team.teamName, text, at: Date.now() }, extra || {});
     team.chatLog = team.chatLog || [];
     team.chatLog.push(msg);
     if (team.chatLog.length > 150) team.chatLog.shift();
@@ -2096,65 +2135,204 @@ io.on('connection', (socket) => {
       if (m.socketId && m.connected) io.to(m.socketId).emit('CHAT_MESSAGE', msg);
     });
   }
+  // What a captain's client sends back to TEAM_PICK when "Use" is pressed.
+  function rawFor(stage, value) {
+    if (stage === 'produce') return { extra: value.extra };
+    if (stage === 'pricing') return { price: value.price, qty: value.qty };
+    return value;
+  }
+  function captainBlocked(team) {
+    const c = actingCaptain(team);
+    return 'Only the captain' + (c ? ' (' + c.memberName + ')' : '') + ' can confirm. Your pick goes to them as a proposal.';
+  }
 
-  socket.on('TEAM_SUGGEST', ({ roomCode, teamId, price, quantity }, cb) => {
+  // ---- Pick: the captain's tap is the team's pick; anyone else's tap is a
+  // proposal (shown in the team chat with a Use button for the captain).
+  socket.on('TEAM_PICK', ({ roomCode, teamId, choice }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
-    if (!team || room.phase !== 'round_active') return reply({ ok: false, error: 'The round is not open.' });
-    if (room.stage !== 'pricing') return reply({ ok: false, error: 'Proposals open in the pricing phase.' });
-    if (team.locked) return reply({ ok: false, error: 'Your team is already locked in.' });
+    if (!team || room.phase !== 'round_active' || !DECISION_STAGES.includes(room.stage)) return reply({ ok: false, error: 'Nothing to decide right now.' });
     const member = actingMember(team);
     if (!member) return reply({ ok: false, error: 'You are not on this team.' });
-    if (canAct(team, member, 'price')) return reply({ ok: false, error: 'You hold the Sales role. Set the figures directly.' });
-    const p = Number(price), q = Number(quantity);
-    if (Number.isNaN(p) || Number.isNaN(q)) return reply({ ok: false, error: 'Enter a price and a quantity.' });
-    const s = {
-      id: genId('sug'),
-      memberId: member.memberId,
-      memberName: member.memberName,
-      price: Math.max(0, Math.min(Math.round(p), engine.calcMaxPrice(room.config.appleMaxPrice))),
-      quantity: Math.max(0, Math.min(Math.round(q), sellableUnits(room, team))),
-      status: 'open',
-      at: Date.now()
-    };
-    // one open suggestion per person: a new one replaces their last
-    team.suggestions = (team.suggestions || []).filter((x) => !(x.memberId === member.memberId && x.status === 'open'));
-    team.suggestions.push(s);
-    if (team.suggestions.length > 20) team.suggestions.shift();
-    creditChat(room, member, 'team');
-    logContribution(room, member, 'suggest', `Proposed $${s.price} × ${s.quantity}`);
-    postTeamNotice(team, `${member.memberName} proposed $${s.price} × ${s.quantity} units`, { suggestionId: s.id });
-    reply({ ok: true, suggestion: { id: s.id, price: s.price, quantity: s.quantity } });
+    if (room.stage === 'pricing' ? team.locked : team.ready) return reply({ ok: false, error: 'Your captain already confirmed this phase.' });
+    const parsed = parseChoice(room, team, room.stage, choice);
+    if (parsed.error) return reply({ ok: false, error: parsed.error });
+    const props = stageProposals(room, team);
+    const now = Date.now();
+    if (isCaptain(team, member)) {
+      team.pick = { choice: parsed.choice, value: parsed.value, memberName: member.memberName, at: now };
+      team.pickFirstAt[parsed.choice] = team.pickFirstAt[parsed.choice] || now;
+      if (room.stage === 'pricing') applyOffer(room, team, parsed.value); // on the live board at once
+      reply({ ok: true, as: 'captain', value: parsed.value, note: parsed.clamped || null });
+    } else {
+      const prev = props[member.memberId];
+      if (!prev || prev.choice !== parsed.choice) {
+        props[member.memberId] = { memberId: member.memberId, memberName: member.memberName, choice: parsed.choice, value: parsed.value, at: now };
+        member.stats.proposals += 1;
+        if (!member.lastProposalMsgAt || now - member.lastProposalMsgAt > 1500) {
+          member.lastProposalMsgAt = now;
+          postTeamNotice(team, `${member.memberName} proposes ${choiceLabel(room.stage, parsed, team, room)}`, {
+            kind: 'proposal',
+            name: member.memberName,
+            proposal: { stage: room.stage, round: room.round, choice: parsed.choice, raw: rawFor(room.stage, parsed.value), label: choiceLabel(room.stage, parsed, team, room) }
+          });
+        }
+      }
+      reply({ ok: true, as: 'proposal', value: parsed.value, note: parsed.clamped || null });
+    }
     broadcastState(room);
   });
 
-  socket.on('TEAM_SUGGEST_RESOLVE', ({ roomCode, teamId, suggestionId, action }, cb) => {
+  // ---- Confirm: only the captain. Optionally carries the final choice.
+  socket.on('STAGE_CONFIRM', ({ roomCode, teamId, choice }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
-    if (!team || room.phase !== 'round_active') return reply({ ok: false, error: 'The round is not open.' });
+    if (!team || room.phase !== 'round_active' || !room.stage) return reply({ ok: false, error: 'Nothing to confirm right now.' });
     const member = actingMember(team);
-    if (!member || !canAct(team, member, 'price')) return reply({ ok: false, error: 'Only the Sales Lead can do that.' });
-    const s = (team.suggestions || []).find((x) => x.id === suggestionId);
-    if (!s || s.status !== 'open') return reply({ ok: false, error: 'That proposal is no longer open.' });
-    if (action === 'apply') {
-      if (team.locked) return reply({ ok: false, error: 'Your team is already locked in.' });
-      team.price = Math.max(0, Math.min(s.price, engine.calcMaxPrice(room.config.appleMaxPrice)));
-      team.quantity = Math.max(0, Math.min(s.quantity, sellableUnits(room, team)));
-      // credit goes to whoever proposed it (still subject to "final at lock")
-      const author = findMember(team, s.memberId);
-      team.lastPriceEditor = author ? author.memberId : member.memberId;
-      team.lastQtyEditor = author ? author.memberId : member.memberId;
-      s.status = 'applied';
-      // other open suggestions stay open; the captain can still switch
-      postTeamNotice(team, `${member.memberName} accepted ${s.memberName}'s proposal: $${team.price} × ${team.quantity}`);
-    } else {
-      s.status = 'dismissed';
-      postTeamNotice(team, `${member.memberName} declined ${s.memberName}'s proposal`);
+    if (!member) return reply({ ok: false, error: 'You are not on this team.' });
+    const stage = room.stage;
+    if (stage === 'pricing' ? team.locked : team.ready) return reply({ ok: false, error: 'Already confirmed.' });
+    if (!isCaptain(team, member)) return reply({ ok: false, error: captainBlocked(team) });
+    if (choice != null && DECISION_STAGES.includes(stage)) {
+      const parsed = parseChoice(room, team, stage, choice);
+      if (parsed.error) return reply({ ok: false, error: parsed.error });
+      stageProposals(room, team);
+      team.pick = { choice: parsed.choice, value: parsed.value, memberName: member.memberName, at: Date.now() };
+      team.pickFirstAt[parsed.choice] = team.pickFirstAt[parsed.choice] || Date.now();
     }
+    if (stage === 'invest' && team.pick && team.pick.value !== 'none' && !engine.canAffordUpgrade(team.capital, upgradePlanCost(room, team, team.pick.value))) {
+      return reply({ ok: false, error: 'Not enough cash or credit for that any more. Pick again.' });
+    }
+    const c = commitStage(room, team, stage, member);
+    if (stage === 'pricing') lockTeam(room, team, member);
+    if (DECISION_STAGES.includes(stage)) postTeamNotice(team, `Captain ${member.memberName} confirmed: ${c ? choiceLabel(stage, c, team, room) : stage === 'pricing' ? '$' + team.price + ' for ' + team.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'No extra chips'}`, { kind: 'confirm' });
     reply({ ok: true });
     broadcastState(room);
+    maybeAdvance(room);
+  });
+  // Older clients: "ready" in the briefing = confirm.
+  socket.on('STAGE_READY', ({ roomCode, teamId }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active' || room.stage !== 'briefing') return reply({ ok: false });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false });
+    if (!isCaptain(team, member)) return reply({ ok: false, error: captainBlocked(team) });
+    team.ready = true;
+    reply({ ok: true });
+    broadcastState(room);
+    maybeAdvance(room);
+  });
+
+  // ---- Investor -------------------------------------------------------------
+  socket.on('STAKE_BUY', ({ roomCode, teamId, targetTeamId, amount }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team) return reply({ ok: false, error: 'Team not found.' });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false, error: 'You are not on this team.' });
+    if (!isInvestor(team, member)) {
+      const inv = actingInvestor(team);
+      return reply({ ok: false, error: 'Only your investor' + (inv ? ' (' + inv.memberName + ')' : '') + ' can buy stakes.' });
+    }
+    const result = buyStake(room, team, room.teams[targetTeamId], amount, member);
+    if (result.ok) postTeamNotice(team, `${member.memberName} invested ${fmtMoney(result.amount)} in ${room.teams[targetTeamId].teamName} (now ${result.pct}%)`, { kind: 'confirm' });
+    reply(result);
+    if (result.ok) broadcastState(room);
+  });
+  socket.on('INVESTOR_DONE', ({ roomCode, teamId, done }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active') return reply({ ok: false });
+    const member = actingMember(team);
+    if (!member || !isInvestor(team, member)) return reply({ ok: false, error: 'Only your investor can do that.' });
+    team.investorDone = done !== false;
+    reply({ ok: true });
+    broadcastState(room);
+    maybeAdvance(room);
+  });
+  // The captain hands the investor job to another teammate.
+  socket.on('SET_INVESTOR', ({ roomCode, teamId, pid }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team) return reply({ ok: false, error: 'Team not found.' });
+    const member = actingMember(team);
+    if (!member || (member.memberId !== team.captainId && !isCaptain(team, member))) return reply({ ok: false, error: 'Only the captain can choose the investor.' });
+    const target = team.members.find((m) => m.pid === pid);
+    if (!target) return reply({ ok: false, error: 'That player is no longer on the team.' });
+    if (target.memberId === team.captainId) return reply({ ok: false, error: 'The captain cannot also be the investor.' });
+    team.investorId = target.memberId;
+    reply({ ok: true });
+    postTeamNotice(team, `${target.memberName} is now the team's investor`, { kind: 'confirm' });
+    broadcastLobby(room);
+    broadcastState(room);
+  });
+
+  // ---- Strategy draft: the captain picks and locks; teammates propose.
+  socket.on('DRAFT_PICK', ({ roomCode, teamId, strategy, lock }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'draft' || room.draftRevealed) return reply({ ok: false, error: 'The draft is closed.' });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false, error: 'You are not on this team.' });
+    if (team.draftLocked) return reply({ ok: false, error: 'Your card is already locked.' });
+    const captain = isCaptain(team, member);
+    const now = Date.now();
+    if (strategy != null) {
+      if (!STRATEGIES[strategy]) return reply({ ok: false, error: 'Unknown card.' });
+      if (captain) {
+        team.draftPick = strategy;
+        team.strategy = strategy;
+        team.strategyBy = member.memberName;
+        team.draftPickFirstAt = team.draftPickFirstAt || {};
+        team.draftPickFirstAt[strategy] = team.draftPickFirstAt[strategy] || now;
+      } else {
+        team.draftProposals = team.draftProposals || {};
+        const prev = team.draftProposals[member.memberId];
+        if (!prev || prev.choice !== strategy) {
+          team.draftProposals[member.memberId] = { memberId: member.memberId, memberName: member.memberName, choice: strategy, value: strategy, at: now };
+          member.stats.proposals += 1;
+          if (!member.lastProposalMsgAt || now - member.lastProposalMsgAt > 1500) {
+            member.lastProposalMsgAt = now;
+            postTeamNotice(team, `${member.memberName} proposes ${STRATEGIES[strategy].name}`, {
+              kind: 'proposal',
+              name: member.memberName,
+              proposal: { stage: 'draft', round: 0, choice: strategy, raw: strategy, label: STRATEGIES[strategy].name }
+            });
+          }
+        }
+      }
+    }
+    if (lock) {
+      if (!captain) return reply({ ok: false, error: captainBlocked(team) });
+      if (!team.draftPick) return reply({ ok: false, error: 'Pick a card first.' });
+      team.draftLocked = true;
+      // credit the teammate who suggested this card first (before the captain picked it)
+      const before = (team.draftPickFirstAt || {})[team.draftPick] || Infinity;
+      const first = Object.values(team.draftProposals || {})
+        .filter((p) => p.choice === team.draftPick && p.at < before && p.memberId !== member.memberId)
+        .sort((a, b) => a.at - b.at)[0];
+      const m = first && findMember(team, first.memberId);
+      if (m) {
+        m.stats.adopted += 1;
+        logContribution(room, m, 'adopted', `Team went with your proposal: ${STRATEGIES[team.draftPick].name}`);
+      } else if (team.members.length > 1) {
+        member.stats.adopted += 1; // the captain's own call
+      }
+      member.stats.confirms += 1;
+      logContribution(room, member, 'confirm', `Locked the ${STRATEGIES[team.draftPick].name} card`);
+      postTeamNotice(team, `Captain ${member.memberName} locked ${STRATEGIES[team.draftPick].name}`, { kind: 'confirm' });
+    }
+    reply({ ok: true, as: captain ? 'captain' : 'proposal' });
+    broadcastState(room);
+    maybeFinishDraft(room);
   });
 
   socket.on('CHAT_MESSAGE', ({ roomCode, teamId, channel, text }) => {
@@ -2183,20 +2361,21 @@ io.on('connection', (socket) => {
       return;
     }
 
-    // ---- All-Teams (global) channel: HOST always allowed; a player must
-    // be their team's CURRENT leader to post - everyone on every team can
-    // still read it, per the "leader negotiates, team watches" design. ----
+    // ---- All-teams channel: anyone in the room may post (as "Team · Name"),
+    // with a short cool-down so one person can't flood it.
     let name = 'HOST';
     let actor = null;
     if (sender) {
       const member = findMemberBySocket(sender, socket.id);
-      if (!member || !canAct(sender, member, 'global')) {
-        const k = roleKeyFor(sender, 'global');
-        io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Only your ' + (k ? ROLE_INFO[k].name : 'team lead') + ' can post in the All Teams channel.' });
+      if (!member) return;
+      const now = Date.now();
+      if (member.lastGlobalAt && now - member.lastGlobalAt < 2000) {
+        io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'One message every 2 seconds in All teams.' });
         return;
       }
+      member.lastGlobalAt = now;
       name = sender.teamName;
-      actor = sender.members.length > 1 ? member.memberName : null;
+      actor = member.memberName;
       creditChat(room, member, 'global');
     } else if (socket.id !== room.hostSocketId) {
       return; // only the host may post without a team
@@ -2204,47 +2383,15 @@ io.on('connection', (socket) => {
     postGlobalMessage(room, { name, text: trimmed, kind: 'chat', teamId: sender ? sender.teamId : null, actor });
   });
 
+  // The economy and the timings are fixed (the bots and the balance are
+  // tuned for them). The host can only set room size and two switches,
+  // before the match starts.
   socket.on('HOST_UPDATE_CONFIG', ({ roomCode, config }) => {
     const room = rooms[roomCode];
-    if (!room || socket.id !== room.hostSocketId || !config) return;
-    // These two are safe to change mid-match: they're only ever read fresh
-    // at the moment they matter (round start / round resolution), so a
-    // change here takes effect on the very next thing that reads it - no
-    // more "the number changes in the box but never actually applies".
-    if (config.demandPerTeam != null) {
-      room.config.demandPerTeam = Math.max(1, Number(config.demandPerTeam) || engine.CONFIG.DEMAND_PER_TEAM);
-    }
-    if (config.roundTimerSeconds != null) {
-      room.config.roundTimerSeconds = Math.max(30, Number(config.roundTimerSeconds) || engine.CONFIG.ROUND_TIMER_SECONDS);
-    }
-    if (config.marketVolatility != null) {
-      room.config.marketVolatility = Math.min(2, Math.max(0.5, Number(config.marketVolatility) || 1));
-    }
-    if (config.sealedSeconds != null) {
-      room.config.sealedSeconds = Math.min(60, Math.max(0, Math.round(Number(config.sealedSeconds) || 0)));
-    }
+    if (!room || socket.id !== room.hostSocketId || !config || room.phase !== 'lobby') return;
     if (config.lockBonus != null) room.config.lockBonus = !!config.lockBonus;
     if (config.strategyDraft != null) room.config.strategyDraft = !!config.strategyDraft;
-    if (config.appleMaxPrice != null) {
-      room.config.appleMaxPrice = Math.min(500, Math.max(20, Math.round(Number(config.appleMaxPrice) || engine.CONFIG.APPLE_MAX_PRICE)));
-      // nobody may sit above a lowered cap
-      Object.values(room.teams).forEach((t) => {
-        if (!t.locked) t.price = Math.min(t.price, room.config.appleMaxPrice);
-      });
-    }
-    // Everything else only makes sense before teams start playing with it.
-    if (room.phase === 'lobby') {
-      if (config.weights) room.config.weights = engine.normalizeWeights(config.weights);
-      if (config.maxTeams != null) {
-        room.config.maxTeams = Math.min(8, Math.max(3, Number(config.maxTeams) || 8));
-      }
-      if (config.startingCapital != null) {
-        room.config.startingCapital = Math.max(500, Number(config.startingCapital) || engine.CONFIG.INITIAL_CAPITAL);
-      }
-      if (config.inflationRatePerRound != null) {
-        room.config.inflationRatePerRound = Math.min(0.5, Math.max(0, Number(config.inflationRatePerRound) || 0));
-      }
-    }
+    if (config.maxTeams != null) room.config.maxTeams = Math.min(8, Math.max(3, Math.round(Number(config.maxTeams)) || 8));
     broadcastLobby(room);
     broadcastState(room);
   });
@@ -2284,6 +2431,9 @@ io.on('connection', (socket) => {
     }
     delete room.teams[teamId];
     if (room.valueCandles) delete room.valueCandles[teamId];
+    Object.values(room.teams).forEach((t) => {
+      if (t.shareholders) delete t.shareholders[teamId];
+    });
     broadcastLobby(room);
     broadcastState(room);
   });
@@ -2312,6 +2462,16 @@ io.on('connection', (socket) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'lobby') return;
     if (Object.keys(room.teams).length < 3) return; // GDD 2.2: minimum 3 teams
+    // Investing is on only if every human company has two or more players.
+    room.investingEnabled = investingWouldBeOn(room);
+    postGlobalMessage(room, {
+      name: 'MARKET',
+      kind: 'system',
+      actionType: 'investing',
+      text: room.investingEnabled
+        ? `Investing is on: from round ${engine.CONFIG.STAKE.FIRST_ROUND}, each company's investor can buy stakes in companies worth more than theirs.`
+        : 'Investing is off this match: at least one company has a single player.'
+    });
     if (room.config.strategyDraft !== false) startDraft(room);
     else startRound(room);
   });
@@ -2366,6 +2526,7 @@ io.on('connection', (socket) => {
         }
         broadcastLobby(room);
         broadcastState(room);
+        maybeAdvance(room);
       } else if (meta.role === 'host' && room.hostSocketId === socket.id) {
         room.hostSocketId = null;
       } else if (meta.role === 'spectator' && room.spectatorSocketIds) {
