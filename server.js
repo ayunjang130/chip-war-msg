@@ -1,5 +1,5 @@
 // server.js
-// Chip War (MSG v2.0) - real-time multiplayer prototype server.
+// MSX (Model Semiconductor Exchange) - real-time multiplayer server.
 // Stack: Node.js + Express (static hosting) + Socket.io (real-time sync).
 // State is in-memory only, per GDD section 1 ("No external database
 // required for live gameplay matches").
@@ -420,6 +420,8 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     sealed: false,
     ready: !!team.ready,
     draftLocked: !!team.draftLocked,
+    votes: (isOwn || isPrivileged) && room && room.phase === 'round_active' && team.votesKey === room.round + ':' + room.stage ? publicVotes(room, team, team.votes) : null,
+    draftVotes: (isOwn || isPrivileged) && room && room.phase === 'draft' ? publicVotes(room, team, team.draftVotes) : null,
     strategy: isOwn || isPrivileged || (room && room.draftRevealed) ? team.strategy || null : null,
     strategyBy: isOwn || isPrivileged ? team.strategyBy || null : null,
     companyValue: isPrivileged || opts.includeValue ? Math.round(engine.calcCompanyValue(team)) : null,
@@ -724,7 +726,7 @@ function buildShockPrompt(room) {
   const teams = Object.values(room.teams);
   const avg = (fn) => (teams.length ? (teams.reduce((s, t) => s + fn(t), 0) / teams.length).toFixed(1) : '0');
   const recent = (room.shockHistory || []).slice(-5).map((s) => s.title);
-  return `You are the "market shock" generator for a classroom economics game called Chip War. ${teams.length} teams compete to sell chips to Apple over ${engine.CONFIG.ROUNDS} rounds by setting a Price and investing in Tech level (0-5) and Capacity level (0-5).
+  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} teams compete to sell chips to Apple over ${engine.CONFIG.ROUNDS} rounds by setting a Price and investing in Tech level (0-5) and Capacity level (0-5).
 
 This is round ${room.round} of ${engine.CONFIG.ROUNDS}.
 Current match snapshot: average Tech level ${avg((t) => t.techLevel)}/5, average Capacity level ${avg((t) => t.capacityLevel)}/5, average price $${avg((t) => t.price || 0)}.
@@ -840,6 +842,142 @@ function stageIs(room, stage) {
   return room.phase === 'round_active' && room.stage === stage;
 }
 // Who on a team marks it ready in each stage.
+// ---------- team voting (v13) ----------
+// In each decision phase (and in the strategy draft) every member votes
+// for one option. The option with the most votes leads; a tie goes to the
+// option that was picked first, so in a pair the first click stands until
+// the other agrees on something else. The phase owner (the position that
+// runs the phase, or the team lead covering it) confirms the leading
+// option. When time runs out, the leading option is applied anyway.
+const VOTE_STAGES = ['invest', 'produce', 'pricing'];
+function voteLeader(votes) {
+  const groups = {};
+  Object.values(votes || {}).forEach((v) => {
+    const g = groups[v.choice] || (groups[v.choice] = { choice: v.choice, value: v.value, count: 0, first: Infinity, firstMemberId: null });
+    g.count += 1;
+    if (v.at < g.first) {
+      g.first = v.at;
+      g.firstMemberId = v.memberId;
+    }
+  });
+  return Object.values(groups).sort((a, b) => b.count - a.count || a.first - b.first)[0] || null;
+}
+function stageVotes(room, team) {
+  const key = room.round + ':' + room.stage;
+  if (team.votesKey !== key) {
+    team.votesKey = key;
+    team.votes = {};
+  }
+  return team.votes;
+}
+function publicVotes(room, team, votes) {
+  const v = votes || {};
+  const leader = voteLeader(v);
+  return {
+    list: Object.values(v)
+      .sort((a, b) => a.at - b.at)
+      .map((x) => ({ memberName: x.memberName, choice: x.choice, value: x.value })),
+    leading: leader ? { choice: leader.choice, value: leader.value, count: leader.count } : null
+  };
+}
+// Turn a client's raw pick into a canonical { choice, value } for the
+// stage, clamped to what the team can actually do.
+function parseVote(room, team, stage, raw) {
+  if (stage === 'invest') {
+    const k = String(raw || '');
+    if (!['none', 'tech', 'capacity', 'both'].includes(k)) return null;
+    if ((k === 'tech' || k === 'both') && team.techLevel >= engine.CONFIG.TECH_MAX) return null;
+    if ((k === 'capacity' || k === 'both') && team.capacityLevel >= engine.CONFIG.CAPACITY_MAX) return null;
+    return { choice: k, value: k };
+  }
+  if (stage === 'produce') {
+    const n = Number(raw && typeof raw === 'object' ? raw.extra : raw);
+    if (!Number.isFinite(n)) return null;
+    const extra = Math.max(0, Math.min(Math.round(n), maxExtraProduction(room, team)));
+    return { choice: 'x:' + extra, value: { extra } };
+  }
+  if (stage === 'pricing') {
+    if (!raw || typeof raw !== 'object') return null;
+    const p = Number(raw.price);
+    if (!Number.isFinite(p)) return null;
+    const price = Math.max(1, Math.min(Math.round(p), engine.calcMaxPrice(room.config.appleMaxPrice)));
+    let qty = raw.qty === 'all' || raw.qty == null ? 'all' : Number(raw.qty);
+    if (qty !== 'all') {
+      if (!Number.isFinite(qty)) return null;
+      qty = Math.max(0, Math.min(Math.round(qty), sellableUnits(room, team)));
+    }
+    return { choice: 'p:' + price + ':' + qty, value: { price, qty } };
+  }
+  return null;
+}
+function buyUpgrade(room, team, member, kind) {
+  const isTech = kind === 'tech';
+  const level = isTech ? team.techLevel : team.capacityLevel;
+  if (level >= (isTech ? engine.CONFIG.TECH_MAX : engine.CONFIG.CAPACITY_MAX)) return false;
+  // Debt & Comeback Handling: negative capital is allowed; only the level cap gates.
+  const cost = roomUpgradeCost(room, kind, level);
+  if (isTech) team.techLevel += 1;
+  else team.capacityLevel += 1;
+  team.capital -= cost;
+  team.upgradeBook = (team.upgradeBook || 0) + cost;
+  team.totals.upgradeSpend += cost;
+  const ledgerKey = isTech ? 'techPurchasesThisRound' : 'capacityPurchasesThisRound';
+  team[ledgerKey] = team[ledgerKey] || [];
+  team[ledgerKey].push({ cost, memberId: member ? member.memberId : null });
+  const newLevel = isTech ? team.techLevel : team.capacityLevel;
+  const label = isTech ? 'Tech' : 'Capacity';
+  if (member) {
+    if (isTech) member.stats.techBuys += 1;
+    else member.stats.capBuys += 1;
+    member.stats.investSpent += cost;
+    logContribution(room, member, isTech ? 'tech_up' : 'capacity_up', `Bought ${label} Lv${newLevel} ($${cost.toLocaleString()})`);
+  }
+  postActivity(room, team, isTech ? 'tech_up' : 'capacity_up', `upgraded ${label} to Lv${newLevel}`, member);
+  touchCandle(room, team);
+  return true;
+}
+function applyInvestChoice(room, team, choice, member) {
+  if (choice === 'tech' || choice === 'both') buyUpgrade(room, team, member, 'tech');
+  if (choice === 'capacity' || choice === 'both') buyUpgrade(room, team, member, 'capacity');
+  team.extraProduction = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
+}
+function applyProduceChoice(room, team, extra, member) {
+  const before = sellableUnits(room, team);
+  const wasAll = team.quantity >= before;
+  team.extraProduction = Math.max(0, Math.min(Math.round(extra || 0), maxExtraProduction(room, team)));
+  if (member) team.lastProductionEditor = member.memberId;
+  if (wasAll) team.quantity = sellableUnits(room, team);
+  team.quantity = Math.min(team.quantity, sellableUnits(room, team));
+}
+function applyOffer(room, team, value, member) {
+  team.price = Math.max(1, Math.min(value.price, engine.calcMaxPrice(room.config.appleMaxPrice)));
+  team.quantity = value.qty === 'all' ? sellableUnits(room, team) : Math.max(0, Math.min(value.qty, sellableUnits(room, team)));
+  if (member) {
+    team.lastPriceEditor = member.memberId;
+    team.lastQtyEditor = member.memberId;
+  }
+}
+function lockTeam(room, team, member) {
+  team.locked = true;
+  team.lockOrder = ++room.lockCounter;
+  team.lockBonus = lockBonusFor(room, team.lockOrder);
+  if (member) {
+    member.stats.lockIns += 1;
+    logContribution(room, member, 'lock', `Locked in R${room.round}: $${team.price} × ${team.quantity}`);
+  }
+  postActivity(room, team, 'lock', `locked in — $${team.price} × ${team.quantity} units`, member);
+}
+// Time ran out on a hidden phase: the team's leading vote still counts.
+function autoApplyVotes(room, team, stage) {
+  if (team.ready || team.votesKey !== room.round + ':' + stage) return;
+  const leader = voteLeader(team.votes);
+  if (!leader) return;
+  const who = leader.firstMemberId ? findMember(team, leader.firstMemberId) : null;
+  if (stage === 'invest') applyInvestChoice(room, team, leader.value, who);
+  else if (stage === 'produce') applyProduceChoice(room, team, leader.value.extra, who);
+  team.ready = true;
+}
+
 function stagePerm(stage) {
   return stage === 'invest' ? 'invest' : stage === 'produce' ? 'production' : stage === 'pricing' ? 'lock' : null;
 }
@@ -894,7 +1032,11 @@ function startStageTimer(room, seconds) {
 function enterStage(room, stage) {
   room.stage = stage;
   room.sealed = null;
-  Object.values(room.teams).forEach((t) => (t.ready = false));
+  Object.values(room.teams).forEach((t) => {
+    t.ready = false;
+    t.votes = {};
+    t.votesKey = room.round + ':' + stage;
+  });
   if (stage === 'invest' || stage === 'produce') hideRivals(room);
   startStageTimer(room, stageSeconds(room, stage));
   io.to(room.code).emit('STAGE_START', { round: room.round, stage, index: STAGES.indexOf(stage), timeLeft: room.timeLeft });
@@ -909,6 +1051,7 @@ function endStage(room) {
   room.stageToken = (room.stageToken || 0) + 1; // cancels any pending advance
   const stage = room.stage;
   if (stage === 'pricing') return resolveRound(room);
+  if (stage === 'invest' || stage === 'produce') Object.values(room.teams).forEach((t) => autoApplyVotes(room, t, stage));
   room.sealed = null;
   if (stage === 'invest') {
     io.to(room.code).emit('STAGE_REVEAL', {
@@ -969,6 +1112,7 @@ function startDraft(room) {
   Object.values(room.teams).forEach((t) => {
     t.strategy = null;
     t.draftLocked = false;
+    t.draftVotes = {};
   });
   if (room.timerHandle) clearInterval(room.timerHandle);
   room.timeLeft = DRAFT_SECONDS;
@@ -1720,36 +1864,8 @@ io.on('connection', (socket) => {
       return;
     }
     if (!member) return;
-    // Debt & Comeback Handling: negative capital from aggressive investment
-    // is explicitly allowed, so the only gate here is the level cap.
-    if (kind === 'tech' && team.techLevel < engine.CONFIG.TECH_MAX) {
-      const cost = roomUpgradeCost(room, 'tech', team.techLevel);
-      team.techLevel += 1;
-      team.capital -= cost;
-      team.upgradeBook = (team.upgradeBook || 0) + cost;
-      team.totals.upgradeSpend += cost;
-      team.techPurchasesThisRound = team.techPurchasesThisRound || [];
-      team.techPurchasesThisRound.push({ cost, memberId: member.memberId });
-      member.stats.techBuys += 1;
-      member.stats.investSpent += cost;
-      logContribution(room, member, 'tech_up', `Bought Tech Lv${team.techLevel} ($${cost.toLocaleString()})`);
-      postActivity(room, team, 'tech_up', `upgraded Tech to Lv${team.techLevel}`, member);
-    } else if (kind === 'capacity' && team.capacityLevel < engine.CONFIG.CAPACITY_MAX) {
-      const cost = roomUpgradeCost(room, 'capacity', team.capacityLevel);
-      team.capacityLevel += 1;
-      team.capital -= cost;
-      team.upgradeBook = (team.upgradeBook || 0) + cost;
-      team.totals.upgradeSpend += cost;
-      team.capacityPurchasesThisRound = team.capacityPurchasesThisRound || [];
-      team.capacityPurchasesThisRound.push({ cost, memberId: member.memberId });
-      member.stats.capBuys += 1;
-      member.stats.investSpent += cost;
-      logContribution(room, member, 'capacity_up', `Bought Capacity Lv${team.capacityLevel} ($${cost.toLocaleString()})`);
-      postActivity(room, team, 'capacity_up', `upgraded Capacity to Lv${team.capacityLevel}`, member);
-    } else {
-      return;
-    }
-    touchCandle(room, team);
+    if (kind !== 'tech' && kind !== 'capacity') return;
+    if (!buyUpgrade(room, team, member, kind)) return;
     broadcastState(room);
   });
 
@@ -1806,12 +1922,7 @@ io.on('connection', (socket) => {
       io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Only the ' + ROLE_INFO[roleKeyFor(team, 'lock')].name + (h ? ' (' + h.memberName + ')' : '') + ' can lock in.' });
       return;
     }
-    team.locked = true;
-    team.lockOrder = ++room.lockCounter;
-    team.lockBonus = lockBonusFor(room, team.lockOrder);
-    member.stats.lockIns += 1;
-    logContribution(room, member, 'lock', `Locked in R${room.round}: $${team.price} × ${team.quantity}`);
-    postActivity(room, team, 'lock', `locked in — $${team.price} × ${team.quantity} units`, member);
+    lockTeam(room, team, member);
     broadcastState(room);
     maybeEarlyResolve(room);
   });
@@ -1825,6 +1936,68 @@ io.on('connection', (socket) => {
     member.roundChatPts += add;
     member.stats.chatPoints = Math.round((member.stats.chatPoints + add) * 100) / 100;
   }
+
+  // ---- Team vote: any member picks an option for the open phase.
+  socket.on('TEAM_VOTE', ({ roomCode, teamId, choice }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active' || !VOTE_STAGES.includes(room.stage)) return reply({ ok: false, error: 'Nothing to vote on right now.' });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false });
+    if (team.ready || team.locked) return reply({ ok: false, error: 'Your team already confirmed this phase.' });
+    const parsed = parseVote(room, team, room.stage, choice);
+    if (!parsed) return reply({ ok: false, error: 'That option is not available.' });
+    const votes = stageVotes(room, team);
+    const prev = votes[member.memberId];
+    if (!prev || prev.choice !== parsed.choice) {
+      votes[member.memberId] = { memberId: member.memberId, memberName: member.memberName, choice: parsed.choice, value: parsed.value, at: Date.now() };
+      member.stats.votes = (member.stats.votes || 0) + 1;
+    }
+    // Pricing is played in the open: the leading offer is what rivals see.
+    if (room.stage === 'pricing') {
+      const leader = voteLeader(votes);
+      if (leader) applyOffer(room, team, leader.value, findMember(team, leader.firstMemberId));
+    }
+    reply({ ok: true });
+    broadcastState(room);
+  });
+
+  // ---- Confirm: the phase owner makes the leading option final.
+  socket.on('STAGE_CONFIRM', ({ roomCode, teamId }, cb) => {
+    const reply = typeof cb === 'function' ? cb : () => {};
+    const room = rooms[roomCode];
+    const team = room && room.teams[teamId];
+    if (!team || room.phase !== 'round_active' || !room.stage) return reply({ ok: false });
+    const member = actingMember(team);
+    if (!member) return reply({ ok: false });
+    if (team.ready || team.locked) return reply({ ok: false, error: 'Already confirmed.' });
+    const stage = room.stage;
+    const perm = stagePerm(stage);
+    if (perm && !canAct(team, member, perm)) {
+      const k = roleKeyFor(team, perm);
+      const h = k ? roleHolder(team, k) : null;
+      return reply({ ok: false, error: 'The ' + (k ? ROLE_INFO[k].name : 'team lead') + (h ? ' (' + h.memberName + ')' : '') + ' confirms this phase. Your vote still counts.' });
+    }
+    const votes = VOTE_STAGES.includes(stage) ? stageVotes(room, team) : {};
+    const leader = voteLeader(votes);
+    const proposer = leader && leader.firstMemberId ? findMember(team, leader.firstMemberId) : null;
+    if (stage === 'invest') {
+      if (leader) applyInvestChoice(room, team, leader.value, proposer);
+      team.ready = true;
+    } else if (stage === 'produce') {
+      applyProduceChoice(room, team, leader ? leader.value.extra : team.extraProduction || 0, proposer);
+      team.ready = true;
+    } else if (stage === 'pricing') {
+      if (leader) applyOffer(room, team, leader.value, proposer);
+      lockTeam(room, team, member);
+    } else {
+      team.ready = true;
+    }
+    reply({ ok: true });
+    broadcastState(room);
+    maybeAdvance(room);
+  });
 
   // ---- Stage ready: the member responsible for this stage says "done".
   socket.on('STAGE_READY', ({ roomCode, teamId }, cb) => {
@@ -1856,8 +2029,13 @@ io.on('connection', (socket) => {
     if (team.draftLocked) return reply({ ok: false, error: 'Your strategy is already locked.' });
     if (strategy != null) {
       if (!STRATEGIES[strategy]) return reply({ ok: false, error: 'Unknown strategy.' });
-      team.strategy = strategy;
-      team.strategyBy = member.memberName;
+      team.draftVotes = team.draftVotes || {};
+      const prev = team.draftVotes[member.memberId];
+      if (!prev || prev.choice !== strategy) team.draftVotes[member.memberId] = { memberId: member.memberId, memberName: member.memberName, choice: strategy, value: strategy, at: Date.now() };
+      const leader = voteLeader(team.draftVotes);
+      team.strategy = leader.choice;
+      const first = findMember(team, leader.firstMemberId);
+      team.strategyBy = first ? first.memberName : member.memberName;
     }
     if (lock) {
       if (!team.strategy) return reply({ ok: false, error: 'Pick a strategy first.' });
@@ -2224,6 +2402,6 @@ setInterval(() => {
 }, 5 * 60 * 1000); // sweep every 5 minutes
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Chip War (MSG) server running at http://localhost:${PORT}`);
+  console.log(`MSX server running at http://localhost:${PORT}`);
   console.log(`Host dashboard:                 http://localhost:${PORT}/host`);
 });

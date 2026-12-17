@@ -1,5 +1,5 @@
 // engine.js
-// Chip War (MSG) - pure game-logic engine, zero dependencies.
+// MSX (Model Semiconductor Exchange) - pure game-logic engine, zero dependencies.
 // Every formula here is taken directly from the GDD v2.0 "Final Effective
 // Price System (v3.0)" and "Default Economic Balancing Table" sections.
 // Kept dependency-free on purpose so it can be unit-tested with plain

@@ -1,4 +1,4 @@
-# Chip War (MSG v2.0) — real-time prototype
+# MSX — Model Semiconductor Exchange
 
 A real-time multiplayer economic strategy game. Teams run chip companies,
 invest in Tech/Capacity, set price & quantity live in front of everyone else,
@@ -6,6 +6,26 @@ and compete for Apple's purchase orders across 6 rounds.
 
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
+
+## v13 — MSX name, one decision per screen, team votes
+
+**Name.** The game is now **MSX — Model Semiconductor Exchange** (named like MUN). Brand, page titles, landing, host, projector, official site, CSV file names and the AI shock prompt were renamed. `render.yaml` keeps its service name so the existing Render service is untouched.
+
+**One decision per screen.** While a phase is open, the right-hand panel shows only that phase's choice as large option buttons, plus graphs and the order board on the left. Role bars, cash rows, ticket sections and chat are tucked away. Chat opens as a drawer from the **Team chat** button.
+- Invest: Skip / Buy Tech / Buy Capacity / Buy both, each with its cost and effect.
+- Produce: Standard run / +25 / Fill normal capacity / Maximum, each with cost and chips to sell. You can also type a number.
+- Pricing: five price options (near cost, undercut, market, premium, high margin), each with margin per chip and the predicted finish and sales from the in-browser simulator. You can also type a price and quantity.
+
+The results screen shows the settlement bars and value candles. The full tables sit behind a toggle.
+
+**Team votes.** Every member taps an option, and teammates see the votes live as initials.
+- The option with the most votes leads; a tie goes to the option picked first, so in a pair the first click stands until both agree on something else.
+- The position that runs the phase presses **Confirm**: Investment or Operations for Invest, Production or Operations for Produce, the Sales Lead for Pricing, anyone for Briefing.
+- Confirming opens a check dialog showing the vote count and what will be spent.
+- During Pricing the leading option is what rivals see on the board. If time runs out, the leading vote is applied.
+- The strategy draft works the same way: everyone votes and anyone can lock in, after a confirm dialog.
+
+Server: `TEAM_VOTE`, `STAGE_CONFIRM`, `voteLeader()`, `parseVote()`, `autoApplyVotes()`. Upgrade, offer and lock logic were factored into `buyUpgrade()`, `applyOffer()` and `lockTeam()`, which the old events still use.
 
 ## v12 — professional look, preset Analyst questions
 

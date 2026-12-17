@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chip War — Market Simulator</title>
+<title>MSX — Model Semiconductor Exchange</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/fonts.css">
 <link rel="stylesheet" href="/style.css">
@@ -24,7 +24,7 @@
 
 <!-- ============ SESSION BAR (every screen except join) ============ -->
 <header class="topbar" id="session-bar" style="display:none;">
-  <div class="brand"><span class="icon-slot" data-icon="brand"></span><div><div class="brand-name">CHIP WAR</div><div class="brand-sub">Market simulator</div></div></div>
+  <div class="brand"><span class="icon-slot" data-icon="brand"></span><div><div class="brand-name">MSX</div><div class="brand-sub">Model Semiconductor Exchange</div></div></div>
   <div class="stat"><div class="k">Room</div><div class="v mono" id="bar-room" style="font-family:var(--mono); letter-spacing:.1em;">—</div></div>
   <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="hdr-round">1</span><small> / <span id="hdr-total-rounds">6</span></small></div><div class="round-track" id="round-track"></div></div>
   <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="hdr-timer">3:00</div></div>
@@ -40,10 +40,10 @@
   <div class="entry">
     <div class="entry-hero">
       <canvas id="wafer" aria-hidden="true"></canvas>
-      <div class="hero-top"><span class="icon-slot" data-icon="brand"></span><span class="brand-name">CHIP WAR</span></div>
+      <div class="hero-top"><span class="icon-slot" data-icon="brand"></span><span class="brand-name">MSX</span></div>
       <div class="hero-copy">
-        <div class="hero-kicker">Semiconductor strategy game</div>
-        <h1 class="hero-title">Chip War</h1>
+        <div class="hero-kicker">Model Semiconductor Exchange</div>
+        <h1 class="hero-title">MSX</h1>
         <p class="hero-lede">Run a semiconductor company for six rounds. Set your price in front of every rival, invest in Tech and Capacity, and win Apple's orders.</p>
         <div class="hero-legend"><span><i style="background:var(--up)"></i>Price up</span><span><i style="background:var(--down)"></i>Price down</span><span><i style="background:var(--gold)"></i>Inspection sweep</span></div>
       </div>
@@ -120,7 +120,7 @@
         </div>
 
         <div class="console-foot">
-          <span>New to Chip War? <a href="/guide/" id="link-guide" target="_blank" rel="noopener">Read the game guide</a></span>
+          <span>New to MSX? <a href="/guide/" id="link-guide" target="_blank" rel="noopener">Read the game guide</a></span>
           <span>Running the match? <a href="/host">Open the host console</a></span>
         </div>
       </div>
@@ -140,7 +140,7 @@
     </div>
     <section class="pos-select" id="pos-select" aria-labelledby="pos-title">
       <h2 class="frame-title" id="pos-title"><span>Choose your position</span></h2>
-      <p class="pos-sub" id="pos-sub">Each position runs one phase of the round. A position nobody takes is covered by the team lead.</p>
+      <p class="pos-sub" id="pos-sub">Everyone votes in every phase. Your position makes the final call for its phase.</p>
       <div class="pos-cards" id="lobby-roles"></div>
     </section>
     <div class="lobby-grid">
@@ -255,6 +255,19 @@
             <button class="btn btn-primary btn-block btn-lg" id="btn-stage-ready" type="button"><span class="icon-slot" data-icon="check"></span><span id="btn-stage-ready-label">Ready</span></button>
             <div class="sh-wait" id="sh-wait"></div>
           </div>
+          <div class="decide" id="decide">
+            <div class="dc-options" id="dc-options" role="group" aria-label="Options"></div>
+            <form class="dc-custom" id="dc-custom" hidden>
+              <span class="dc-custom-label" id="dc-custom-label">Or enter your own</span>
+              <div class="dc-custom-fields" id="dc-custom-fields"></div>
+              <button class="btn btn-sm" type="submit">Vote</button>
+            </form>
+            <div class="dc-status" id="dc-status" aria-live="polite"></div>
+            <button class="btn btn-primary btn-block btn-lg" id="dc-confirm" type="button"><span id="dc-confirm-label">Confirm</span></button>
+            <div class="dc-note" id="dc-note"></div>
+            <div class="dc-wait" id="dc-wait"></div>
+            <div class="dc-mini" id="dc-mini"></div>
+          </div>
           <div class="ticket-summary" id="ticket-summary"></div>
           <div class="ticket-section" id="ticket-invest">
             <div class="ticket-label">Investment <i class="info-tip" data-tip="Optional. Each upgrade costs 1.5× the last one. You can undo this round's purchases for a full refund until you lock in.">i</i><span class="owner-tag" id="owner-invest"></span></div>
@@ -342,7 +355,8 @@
         </div>
       </div>
 
-      <!-- comms + team -->
+      <!-- comms + team (a drawer during the phases) -->
+      <button class="chat-toggle" id="btn-chat" type="button" aria-expanded="false"><span class="icon-slot" data-icon="message"></span>Team chat<i class="chat-dot" id="chat-dot"></i></button>
       <div class="col-comms">
         <div class="panel" id="panel-comms">
           <div class="panel-head" style="padding:8px;">
@@ -400,6 +414,8 @@
       <div class="panel-head"><h3><span class="icon-slot" data-icon="award"></span>Standings: company value</h3></div>
       <div class="live-board" id="standings-board"></div>
     </div>
+    <details class="res-details">
+    <summary>Full results table and team activity</summary>
     <div class="results-grid">
       <div class="panel" id="res-table-panel">
         <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>Apple's purchases <i class="info-tip" data-tip="Apple bought from the highest Competitive Score down until its demand ran out. Unsold chips stay in stock for next round.">i</i></h3></div>
@@ -415,6 +431,7 @@
         <div class="contrib-list" id="res-contrib"></div>
       </div>
     </div>
+    </details>
     <div class="next-round-line" id="res-waiting-msg"><span class="spin"></span><span id="res-waiting-text">Next round opens automatically.</span></div>
   </div>
 </section>

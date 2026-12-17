@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Chip War — Market Simulator
+   MSX — Model Semiconductor Exchange
    Design language: a chip-fab trading console.
    - Slate-graphite base (not pure black) so long sessions on a projector
      stay readable.
@@ -1467,3 +1467,92 @@ h1{ font-weight: 650; font-stretch: 112%; letter-spacing: .02em; text-transform:
 .sh-title{ font-size: 15px; font-stretch: 108%; letter-spacing: .05em; line-height: 1.25; }
 .coach-ring{ border-width: 1px; }
 .bc-banner .pb-title{ font-size: clamp(44px, 6.5vw, 92px); }
+
+/* =====================================================================
+   v13: one decision screen per phase, team votes
+   ===================================================================== */
+.decide{ display:none; padding: 4px 16px 16px; }
+.chat-toggle{ display:none; }
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]){
+  --stage-on: 1;
+}
+/* while a phase is open: graphs + the board on the left, the decision on the right; everything else tucked away */
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) .game-layout{ grid-template-columns: minmax(0, 1.45fr) minmax(360px, 1fr); }
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) .decide{ display:block; }
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) :is(#role-bar, #ticket-summary, #ticket-invest, #ticket-prod, #ticket-offer, #btn-stage-ready, #sh-wait, .col-ticket .ticket-section, .col-ticket .panel-head){ display:none !important; }
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) .col-comms{ display:none; }
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) .chat-toggle{ display:inline-flex; }
+body.chat-open:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) .col-comms{ display:block; position: fixed; z-index: 48; right: 18px; bottom: 74px; width: min(380px, calc(100vw - 36px)); max-height: min(560px, calc(100vh - 160px)); overflow:auto; box-shadow: var(--shadow); animation: drawerIn .22s var(--ease); }
+@keyframes drawerIn{ from{ opacity: 0; transform: translateY(10px); } }
+body:is([data-stage]):not([data-stage="briefing"]) .news-strip .desc{ display:none; }
+body:is([data-stage]):not([data-stage="briefing"]) .news-strip{ padding-block: 7px; }
+.chat-toggle{ position: fixed; z-index: 49; right: 158px; bottom: 18px; align-items:center; gap: 8px; padding: 10px 14px; border-radius: 2px; background: linear-gradient(180deg, #19222d, #10171f); border: 1px solid #2d3a4b; color: var(--ink-2); font: 650 12px/1 var(--body); font-stretch: 112%; letter-spacing: .1em; text-transform: uppercase; cursor: pointer; box-shadow: var(--shadow); }
+.chat-toggle .icon{ width: 15px; height: 15px; }
+.chat-toggle:hover, body.chat-open .chat-toggle{ border-color: var(--gold); color: var(--gold-hi); }
+.chat-dot{ width: 7px; height: 7px; transform: rotate(45deg); background: var(--up); display:none; }
+.chat-dot.on{ display:block; }
+
+/* the phase card sits on top of the decision */
+.stage-hero{ border-bottom: 0; padding: 18px 16px 10px; }
+.sh-text{ font-size: 13px; }
+
+/* options: big, full-width buttons */
+.dc-options{ display:flex; flex-direction:column; gap: 8px; margin-top: 6px; }
+.dc-opt{ all: unset; box-sizing: border-box; cursor: pointer; display:flex; align-items:center; gap: 12px; width: 100%; padding: 12px 14px; background: linear-gradient(180deg, #141c26, #0f151d); border: 1px solid #2a3544; border-left: 3px solid #2a3544; transition: border-color .15s var(--ease), background .15s var(--ease); }
+.dc-opt:hover:not(:disabled){ border-color: #44536a; border-left-color: var(--gold-lo); }
+.dc-opt:focus-visible{ outline: 1px solid var(--gold-hi); outline-offset: 2px; }
+.dc-opt.mine{ border-color: var(--gold-lo); border-left-color: var(--gold); background: linear-gradient(180deg, #1c211f, #121719); }
+.dc-opt.lead{ border-left-color: var(--gold-hi); }
+.dc-opt:disabled{ cursor: default; opacity: .55; }
+.dc-opt.lead:disabled{ opacity: 1; }
+.dc-opt-main{ flex: 1; min-width: 0; display:flex; flex-direction:column; gap: 3px; }
+.dc-opt-title{ font-weight: 650; font-size: 15px; color: var(--ink); }
+.dc-opt.mine .dc-opt-title{ color: var(--gold-hi); }
+.dc-opt-sub{ font-size: 12px; color: var(--ink-dim); line-height: 1.35; }
+.dc-opt-votes{ display:flex; align-items:center; gap: 4px; flex: none; }
+.dc-opt-votes i{ font-style: normal; font-size: 10.5px; font-weight: 700; width: 24px; height: 24px; display:grid; place-items:center; border: 1px solid var(--gold-lo); color: var(--gold-hi); background: #151a17; animation: voteIn .2s var(--ease); }
+@keyframes voteIn{ from{ opacity: 0; transform: scale(.8); } }
+.dc-opt-votes b{ font-size: 10.5px; font-weight: 650; letter-spacing: .1em; text-transform: uppercase; color: var(--gold); margin-left: 6px; }
+
+.dc-custom{ display:flex; align-items:flex-end; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.dc-custom[hidden]{ display:none; }
+.dc-custom-label{ width: 100%; font-size: 11.5px; color: var(--ink-dim); letter-spacing: .04em; }
+.dc-custom-fields{ display:flex; gap: 8px; flex: 1; min-width: 0; }
+.dc-f{ display:flex; flex-direction:column; gap: 3px; flex: 1; min-width: 0; }
+.dc-f span{ font-size: 11px; color: var(--ink-dim); }
+.dc-f input{ width: 100%; min-width: 0; background: #0a0f15; border: 1px solid #2a3544; border-radius: 2px; color: var(--ink); padding: 8px 10px; font: 600 15px var(--body); font-variant-numeric: tabular-nums; }
+.dc-f input:focus{ outline: none; border-color: var(--gold); }
+.dc-custom .btn{ flex: none; }
+
+.dc-status{ margin: 14px 0 10px; font-size: 13px; color: var(--ink-2); min-height: 20px; }
+.dc-status b{ color: var(--ink); }
+#dc-confirm.not-mine{ background: transparent; border: 1px dashed var(--line); color: var(--ink-dim); box-shadow: none; opacity: 1; }
+#dc-confirm.is-done{ background: var(--ok-soft); border-color: rgba(78,159,128,.5); color: #bfe7d6; box-shadow: none; opacity: 1; }
+.dc-note{ font-size: 12px; color: var(--ink-dim); margin-top: 8px; min-height: 16px; }
+.dc-wait{ display:flex; align-items:center; flex-wrap: wrap; gap: 4px 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.dc-wait .sw-count{ font-size: 12px; color: var(--ink-dim); margin-right: 4px; }
+.dc-mini{ display:grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 12px; }
+.dc-mini span{ display:flex; flex-direction:column; gap: 2px; padding: 6px 8px; background: #0b1118; border: 1px solid var(--line-soft); }
+.dc-mini i{ font-style: normal; font-size: 10.5px; color: var(--ink-dim); letter-spacing: .04em; }
+.dc-mini b{ font-size: 13px; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 860px){
+  body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) .game-layout{ grid-template-columns: 1fr; }
+  .chat-toggle{ right: auto; left: 64px; }
+  body.chat-open:is([data-stage]) .col-comms{ left: 12px; right: 12px; width: auto; bottom: 70px; }
+  .dc-mini{ grid-template-columns: repeat(2, 1fr); }
+}
+
+.res-details{ margin: 4px 0 14px; }
+.res-details > summary{ cursor: pointer; list-style: none; display:inline-flex; align-items:center; gap: 8px; padding: 10px 14px; border: 1px solid var(--line); background: linear-gradient(180deg, #121a23, #0e141c); font-size: 12px; font-weight: 650; font-stretch: 112%; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-2); }
+.res-details > summary::-webkit-details-marker{ display:none; }
+.res-details > summary::before{ content:''; width: 7px; height: 7px; border-right: 1px solid var(--gold); border-bottom: 1px solid var(--gold); transform: rotate(-45deg); transition: transform .15s; }
+.res-details[open] > summary::before{ transform: rotate(45deg); }
+.res-details[open] > summary{ margin-bottom: 12px; border-color: var(--gold-lo); }
+.res-details > summary:hover{ color: var(--ink); border-color: var(--gold-lo); }
+.hero-title .line2{ display:block; color: var(--gold); -webkit-text-stroke: 0; font-size: .62em; letter-spacing: .12em; margin-top: .1em; }
+
+body:is([data-stage="briefing"],[data-stage="invest"],[data-stage="produce"],[data-stage="pricing"]) #screen-game .wrap{ padding-bottom: 84px; }
+.dc-opt{ padding: 10px 14px; }
+.dc-status:empty{ display:none; }
+@media (max-width: 860px){ .dc-opt{ padding: 9px 12px; } .dc-opt-title{ font-size: 14px; } }

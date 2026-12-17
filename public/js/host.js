@@ -496,7 +496,7 @@
     if (!lastHistory.length) return;
     const rows = [['round', 'marketPrice', 'appleDemandPerTeam', 'shockTitle', 'teamName', 'price', 'unitCost', 'unitsMade', 'productionCost', 'quantityOffered', 'quantitySold', 'revenue', 'profit', 'unsoldInventory', 'capital', 'techLevel', 'capacityLevel', 'companyValue', 'competitiveScore']];
     lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.demandPerTeam, h.shock ? h.shock.title : '', r.teamName, r.price, r.unitCost, r.unitsMade, r.productionCost, r.quantityOffered, r.quantitySold, r.revenue, r.profit, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.competitiveScore])));
-    downloadCSV(rows, 'chip-war-match-' + (myRoomCode || 'data') + '.csv');
+    downloadCSV(rows, 'msx-match-' + (myRoomCode || 'data') + '.csv');
   });
   // Contribution report - one row per person, ready for grading or the
   // club's point ledger.
@@ -509,7 +509,7 @@
         rows.push([t.teamName, idx + 1, t.companyValue, m.memberName, m.share, m.total, m.pricing, m.investment, m.execution, m.communication, s.finalPrice, s.finalQty, s.finalProduction || 0, s.techBuys, s.capBuys, s.investSpent, s.lockIns, s.priceEdits, s.qtyEdits, s.undos, s.teamMsgs, s.globalMsgs]);
       });
     });
-    downloadCSV(rows, 'chip-war-contribution-' + (myRoomCode || 'data') + '.csv');
+    downloadCSV(rows, 'msx-contribution-' + (myRoomCode || 'data') + '.csv');
   });
 
   // ---------- chat ----------

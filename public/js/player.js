@@ -390,7 +390,7 @@
       lobbyMyRole = myR ? myR.key : null;
       $('lobby-roles').innerHTML = roleListHtml(me, false);
       $('pos-sub').textContent = many
-        ? 'Each position runs part of the round. A position nobody takes is covered by the team lead. You can switch until the match starts.'
+        ? 'Everyone votes in every phase. Your position makes the final call for its phase. A position nobody takes is covered by the team lead.'
         : 'You run every phase yourself. Teammates who join will split the positions.';
       if (lobbyMyRole && lobbyMyRole !== before) {
         const row = document.querySelector('#lobby-roles .pos-card[data-role-key="' + lobbyMyRole + '"]');
@@ -1153,7 +1153,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'chip-war-match-' + (myRoomCode || 'data') + '.csv';
+    a.download = 'msx-match-' + (myRoomCode || 'data') + '.csv';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -1494,7 +1494,10 @@
     renderGameOver(payload);
     routeScreen('game_over');
   });
-  socket.on('CHAT_MESSAGE', routeChatMessage);
+  socket.on('CHAT_MESSAGE', (m) => {
+    routeChatMessage(m);
+    if (!document.body.classList.contains('chat-open') && document.body.dataset.stage && m && m.channel === 'team') $('chat-dot').classList.add('on');
+  });
   socket.on('CHAT_BLOCKED', ({ reason }) => appendBlockedNotice(reason || 'Message blocked.'));
   socket.on('MARKET_SEALED', () => {
     Sound.tick();
@@ -1550,31 +1553,31 @@
     briefing: {
       name: 'Briefing',
       title: 'Read the market',
-      you: "Read this round's market news above, then check last round's prices on the order board. Agree a plan in the team chat and press Ready.",
+      you: "Read this round's news and check the order board. Press Ready when your team is set.",
       banner: 'Read the news and agree a plan',
       ready: 'Ready'
     },
     invest: {
       name: 'Invest',
-      title: 'Buy upgrades, or skip',
-      you: 'Technology makes Apple treat your price as cheaper. Capacity lets you make more chips at normal cost. Rivals see your choice only when this phase ends.',
-      crew: 'decides the upgrades. Tell them what you think in the team chat.',
+      title: 'Upgrade the fab?',
+      you: 'Vote below. Rivals see your choice only when this phase ends.',
+      crew: 'confirms the team vote. Rivals see the result only when this phase ends.',
       banner: 'Tech or Capacity? Choices stay hidden until the phase ends',
       ready: 'Done investing'
     },
     produce: {
       name: 'Produce',
-      title: 'Plan production',
-      you: '50 chips are made automatically. Add more with + if you expect to sell them. Gold past the dashed line costs 1.5x (overtime).',
-      crew: 'plans production. Tell them how many chips you expect to sell.',
+      title: 'How many chips?',
+      you: '50 chips are made automatically. Vote on how many extra to make.',
+      crew: 'confirms the team vote. 50 chips are made automatically.',
       banner: 'How many chips will you make? Hidden until the phase ends',
       ready: 'Production set'
     },
     pricing: {
       name: 'Pricing',
-      title: 'Set your price and lock in',
-      you: 'Set a quantity and a unit price, then lock in. The first companies to lock in earn bonus points. In the last seconds the board is sealed.',
-      crew: 'sets the price and locks in. Propose your numbers below.',
+      title: 'Set your price',
+      you: 'Vote on a price. The leading option shows on the board live. In the last seconds the board is sealed.',
+      crew: 'locks in the team vote. The leading option shows on the board live.',
       banner: 'Price, quantity, lock in. Early locks score a bonus',
       ready: null
     }
@@ -1634,6 +1637,7 @@
       teams.map((t) => '<span class="sw-chip' + (t.ready ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + (t.ready ? ': ready' : ': deciding') + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('') +
       '</div>';
     renderTicketSummary(stage, me);
+    renderDecide(payload, me);
     updateStageBar(lastTimeLeft);
   }
   function renderTicketSummary(stage, me) {
@@ -1743,6 +1747,257 @@
     if (el) el.hidden = true;
   }
 
+
+  // ---------- one decision screen per phase (v13) ----------
+  // Each phase shows only the choice to make. Every teammate votes; the
+  // option with the most votes leads (a tie goes to the first pick); the
+  // position that runs the phase confirms. Graphs stay on screen.
+  const STAGE_PERM_V = { briefing: null, invest: 'invest', produce: 'production', pricing: 'lock' };
+  function optionCost(me, n) {
+    const normalLeft = Math.max(0, (me.standardCapacity || 0) - (me.producedThisRound || 0));
+    const normal = Math.min(n, normalLeft);
+    return Math.round(normal * me.unitCost + (n - normal) * me.unitCost * 1.5);
+  }
+  function decideOptions(stage, me, st) {
+    if (stage === 'invest') {
+      const tc = me.nextTechCost, cc = me.nextCapacityCost;
+      const opts = [{ key: 'none', choice: 'none', title: 'Skip', sub: 'Keep the cash for later rounds' }];
+      if (tc != null) opts.push({ key: 'tech', choice: 'tech', title: 'Buy Tech → Lv' + (me.techLevel + 1), sub: money(tc) + ' · Apple sees your price 8% cheaper · +$2 per chip' });
+      if (cc != null) opts.push({ key: 'capacity', choice: 'capacity', title: 'Buy Capacity → Lv' + (me.capacityLevel + 1), sub: money(cc) + ' · +50 normal-cost chips · −$1 per chip' });
+      if (tc != null && cc != null) opts.push({ key: 'both', choice: 'both', title: 'Buy both', sub: money(tc + cc) + ' in total' });
+      return opts;
+    }
+    if (stage === 'produce') {
+      const maxE = me.maxExtraProduction || 0;
+      const normalLeft = Math.max(0, (me.standardCapacity || 0) - (me.producedThisRound || 0));
+      const set = new Map();
+      const add = (n, title) => {
+        n = Math.max(0, Math.min(Math.round(n), maxE));
+        if (!set.has(n)) set.set(n, title);
+      };
+      add(0, 'Standard run only');
+      [25, 50, 100].forEach((n) => n < Math.min(maxE, normalLeft || maxE) && add(n, '+' + n + ' chips'));
+      if (normalLeft > 0) add(Math.min(normalLeft, maxE), 'Fill normal capacity');
+      if (maxE > normalLeft) add(maxE, 'Maximum (with overtime)');
+      return Array.from(set.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([n, title]) => ({
+          key: 'x:' + n,
+          choice: { extra: n },
+          title: n === 0 ? title : title === '+' + n + ' chips' ? title : title + ' (+' + n + ')',
+          sub: (n ? money(optionCost(me, n)) + ' · ' : 'No extra cost · ') + (me.inventory + n) + ' chips to sell'
+        }));
+    }
+    if (stage === 'pricing') {
+      const M = st.marketPrice > 0 ? st.marketPrice : 50;
+      const C = me.unitCost || 0;
+      const maxP = st.maxPrice || 90;
+      const floor = Math.max(1, Math.ceil(C) + 1);
+      const cands = [
+        ['Undercut', Math.round(M * 0.9)],
+        ['Market price', Math.round(M)],
+        ['Premium', Math.round(M * 1.1)],
+        ['High margin', Math.round(M * 1.22)],
+        ['Near cost', Math.ceil(C * 1.25)]
+      ];
+      const seen = new Map();
+      cands.forEach(([label, p]) => {
+        p = Math.max(floor, Math.min(p, maxP));
+        if (!seen.has(p)) seen.set(p, label);
+      });
+      const sellable = me.sellable != null ? me.sellable : me.inventory;
+      return Array.from(seen.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([p, label]) => {
+          let est = '';
+          try {
+            const o = Analyst.outcome(st, myTeamId, { [myTeamId]: { price: p, offerAll: true } });
+            if (o) est = ' · est. #' + o.rank + ', sells ' + o.sold + '/' + sellable;
+          } catch (e) {}
+          return { key: 'p:' + p + ':all', choice: { price: p, qty: 'all' }, title: '$' + p + ' · ' + label, sub: 'Margin ' + (p - C >= 0 ? '+' : '−') + money2(Math.abs(p - C)) + ' per chip' + est };
+        });
+    }
+    return [];
+  }
+  function voteLabel(stage, value) {
+    if (stage === 'invest') return { none: 'Skip', tech: 'Buy Tech', capacity: 'Buy Capacity', both: 'Buy both' }[value] || value;
+    if (stage === 'produce') return value.extra ? '+' + value.extra + ' chips' : 'Standard run only';
+    if (stage === 'pricing') return '$' + value.price + ' × ' + (value.qty === 'all' ? 'all' : value.qty);
+    return '';
+  }
+  let decideStage = null;
+  function renderDecide(payload, me) {
+    const stage = payload.phase === 'round_active' ? payload.stage : null;
+    if (!stage) return;
+    const perm = STAGE_PERM_V[stage];
+    const canConfirm = !perm || can(perm);
+    const owner = perm ? roleFor(me, perm) : null;
+    const done = stage === 'pricing' ? !!me.locked : !!me.ready;
+    const votes = (me.votes && me.votes.list) || [];
+    const leading = me.votes && me.votes.leading;
+    const myVote = votes.find((v) => v.memberName === myMemberName);
+    const teamSize = (me.members || []).length;
+    // options: presets, plus any custom value a teammate voted for
+    const opts = decideOptions(stage, me, payload);
+    votes.forEach((v) => {
+      if (!opts.some((o) => o.key === v.choice)) opts.push({ key: v.choice, choice: v.value, title: voteLabel(stage, v.value), sub: 'Entered by ' + v.memberName, custom: true });
+    });
+    $('dc-options').innerHTML = opts
+      .map((o) => {
+        const vs = votes.filter((v) => v.choice === o.key);
+        const lead = leading && leading.choice === o.key;
+        const mine = myVote && myVote.choice === o.key;
+        return (
+          '<button type="button" class="dc-opt' + (lead ? ' lead' : '') + (mine ? ' mine' : '') + (o.custom ? ' custom' : '') + '" data-key="' + escapeHtml(o.key) + '"' + (done ? ' disabled' : '') + ' aria-pressed="' + (mine ? 'true' : 'false') + '">' +
+          '<span class="dc-opt-main"><span class="dc-opt-title">' + escapeHtml(o.title) + '</span><span class="dc-opt-sub">' + escapeHtml(o.sub || '') + '</span></span>' +
+          '<span class="dc-opt-votes">' + (vs.length ? vs.map((v) => '<i title="' + escapeHtml(v.memberName) + '">' + escapeHtml(initials(v.memberName)) + '</i>').join('') : '') + (lead && teamSize > 1 ? '<b>Leading</b>' : '') + '</span>' +
+          '</button>'
+        );
+      })
+      .join('');
+    $('dc-options').hidden = !opts.length;
+    decideStage = stage;
+    window.__decideOpts = opts;
+    // custom entry for numbers
+    const custom = $('dc-custom');
+    const wantCustom = (stage === 'produce' || stage === 'pricing') && !done;
+    custom.hidden = !wantCustom;
+    if (wantCustom && custom.dataset.stage !== stage + payload.round) {
+      custom.dataset.stage = stage + payload.round;
+      if (stage === 'produce') {
+        $('dc-custom-label').textContent = 'Or enter extra chips';
+        $('dc-custom-fields').innerHTML = '<label class="dc-f"><span>Extra</span><input id="dc-in-extra" type="number" min="0" max="' + (me.maxExtraProduction || 0) + '" step="5" inputmode="numeric" placeholder="0"></label>';
+      } else {
+        $('dc-custom-label').textContent = 'Or enter your own price';
+        $('dc-custom-fields').innerHTML =
+          '<label class="dc-f"><span>Price $</span><input id="dc-in-price" type="number" min="1" max="' + (payload.maxPrice || 90) + '" step="1" inputmode="numeric" placeholder="' + me.price + '"></label>' +
+          '<label class="dc-f"><span>Quantity</span><input id="dc-in-qty" type="number" min="0" step="1" inputmode="numeric" placeholder="All"></label>';
+      }
+    }
+    // status line
+    const voted = votes.length;
+    let status = '';
+    if (stage === 'briefing') status = '';
+    else if (done) status = 'Confirmed: <b>' + escapeHtml(leading ? voteLabel(stage, leading.value) : stage === 'pricing' ? '$' + me.price + ' × ' + me.quantity : stage === 'invest' ? 'Skip' : 'Standard run only') + '</b>';
+    else if (!voted) status = teamSize > 1 ? 'No votes yet. Tap an option to vote; your team sees it live.' : 'Tap an option.';
+    else if (teamSize > 1) status = '<b>' + voted + '</b> of ' + teamSize + ' voted · Leading: <b>' + escapeHtml(voteLabel(stage, leading.value)) + '</b>' + (leading.count > 1 ? ' (' + leading.count + ' votes)' : '');
+    else status = 'Your pick: <b>' + escapeHtml(voteLabel(stage, leading.value)) + '</b>';
+    $('dc-status').innerHTML = status;
+    // confirm button
+    const btn = $('dc-confirm');
+    const ownerName = owner ? owner.name + (owner.actingName ? ' (' + owner.actingName + ')' : '') : 'Team lead';
+    btn.classList.toggle('not-mine', !canConfirm && !done);
+    btn.classList.toggle('is-done', done);
+    if (done) {
+      btn.disabled = true;
+      $('dc-confirm-label').textContent = stage === 'pricing' ? 'Locked in' : 'Confirmed';
+    } else if (!canConfirm) {
+      btn.disabled = true;
+      $('dc-confirm-label').textContent = ownerName + ' confirms';
+    } else {
+      btn.disabled = false;
+      const pick = leading ? voteLabel(stage, leading.value) : null;
+      $('dc-confirm-label').textContent =
+        stage === 'briefing' ? 'Ready' : stage === 'pricing' ? 'Lock in ' + (pick || '$' + me.price + ' × ' + me.quantity) : 'Confirm: ' + (pick || (stage === 'invest' ? 'Skip' : 'Standard run only'));
+    }
+    $('dc-note').textContent = done
+      ? ''
+      : !canConfirm
+        ? 'Your vote counts. ' + ownerName + ' makes it final.'
+        : stage === 'pricing'
+          ? (payload.lockBonus !== false ? 'The first three companies to lock in earn +3 / +2 / +1 score.' : '')
+          : teamSize > 1 && stage !== 'briefing'
+            ? 'You make it final for the team. Check the votes first.'
+            : '';
+    // who is ready across the market
+    const teams = payload.teams || [];
+    const readyN = teams.filter((t) => t.ready).length;
+    $('dc-wait').innerHTML =
+      '<span class="sw-count"><b>' + readyN + '</b>/' + teams.length + ' ' + (stage === 'pricing' ? 'locked in' : 'ready') + '</span>' +
+      teams.map((t) => '<span class="sw-chip' + (t.ready ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('');
+    $('dc-mini').innerHTML =
+      '<span><i>Cash</i><b>' + (me.capital != null ? money(me.capital) : '—') + '</b></span>' +
+      '<span><i>Chips</i><b>' + (me.inventory + (me.extraProduction || 0)) + '</b></span>' +
+      '<span><i>Tech · Cap</i><b>' + me.techLevel + ' · ' + me.capacityLevel + '</b></span>' +
+      '<span><i>Unit cost</i><b>' + money2(me.unitCost || 0) + '</b></span>';
+  }
+  function initials(name) {
+    const parts = String(name || '?').trim().split(/\s+/);
+    return (parts[0][0] + (parts[1] ? parts[1][0] : parts[0][1] || '')).toUpperCase();
+  }
+  function sendVote(choice) {
+    socket.emit('TEAM_VOTE', { roomCode: myRoomCode, teamId: myTeamId, choice }, (res) => {
+      if (res && !res.ok) {
+        if (res.error) appendBlockedNotice(res.error);
+        Sound.error();
+      } else Sound.click();
+    });
+  }
+  $('dc-options').addEventListener('click', (e) => {
+    const b = e.target.closest('.dc-opt');
+    if (!b || b.disabled) return;
+    const o = (window.__decideOpts || []).find((x) => x.key === b.dataset.key);
+    if (o) sendVote(o.choice);
+  });
+  $('dc-custom').addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (decideStage === 'produce') {
+      const n = Number($('dc-in-extra').value);
+      if (!Number.isFinite(n) || $('dc-in-extra').value === '') return;
+      sendVote({ extra: n });
+      $('dc-in-extra').value = '';
+    } else if (decideStage === 'pricing') {
+      const p = Number($('dc-in-price').value);
+      if (!Number.isFinite(p) || $('dc-in-price').value === '') return;
+      const qv = $('dc-in-qty').value;
+      sendVote({ price: p, qty: qv === '' ? 'all' : Number(qv) });
+      $('dc-in-price').value = '';
+      $('dc-in-qty').value = '';
+    }
+  });
+  $('dc-confirm').addEventListener('click', () => {
+    const st = lastState;
+    const me = st && st.teams.find((t) => t.teamId === myTeamId);
+    if (!me) return;
+    const stage = st.stage;
+    const go = () => {
+      $('dc-confirm').disabled = true;
+      socket.emit('STAGE_CONFIRM', { roomCode: myRoomCode, teamId: myTeamId }, (res) => {
+        if (!res || !res.ok) {
+          $('dc-confirm').disabled = false;
+          if (res && res.error) appendBlockedNotice(res.error);
+          Sound.error();
+        } else Sound.lockIn();
+      });
+    };
+    if (stage === 'briefing') return go();
+    const leading = me.votes && me.votes.leading;
+    const votes = (me.votes && me.votes.list) || [];
+    const teamSize = (me.members || []).length;
+    const pick = leading ? voteLabel(stage, leading.value) : stage === 'pricing' ? '$' + me.price + ' × ' + me.quantity : stage === 'invest' ? 'Skip' : 'Standard run only';
+    const tally = teamSize > 1 ? (leading ? leading.count + ' of ' + teamSize + ' votes. ' : 'Nobody has voted. ') : '';
+    let msg = '';
+    if (stage === 'invest') {
+      const v = leading ? leading.value : 'none';
+      const cost = (v === 'tech' || v === 'both' ? me.nextTechCost || 0 : 0) + (v === 'capacity' || v === 'both' ? me.nextCapacityCost || 0 : 0);
+      msg = tally + (cost ? 'This spends ' + money(cost) + ' and cannot be undone.' : 'No upgrades this round.');
+    } else if (stage === 'produce') {
+      const n = leading ? leading.value.extra : me.extraProduction || 0;
+      msg = tally + (n ? 'Making ' + n + ' extra chips costs about ' + money(optionCost(me, n)) + ', paid when the round ends.' : 'Only the automatic 50-chip run this round.');
+    } else {
+      const unsure = votes.length && teamSize > 1 && leading && leading.count < teamSize ? ' Not everyone agrees yet.' : '';
+      msg = tally + 'Your offer becomes final for this round.' + unsure;
+    }
+    showConfirm(stage === 'pricing' ? 'Lock in ' + pick + '?' : 'Confirm: ' + pick + '?', msg, stage === 'pricing' ? 'Lock in' : 'Confirm', go, { neutral: true });
+  });
+  // team chat as a drawer during the phases
+  $('btn-chat').addEventListener('click', () => {
+    const open = !document.body.classList.contains('chat-open');
+    document.body.classList.toggle('chat-open', open);
+    $('btn-chat').setAttribute('aria-expanded', open ? 'true' : 'false');
+    if (open) $('chat-dot').classList.remove('on');
+  });
+
   // ---------- strategy draft ----------
   const STRAT_KEYS = ['cost', 'innovator', 'scale'];
   let draftStrategies = null;
@@ -1780,7 +2035,8 @@
       c.classList.toggle('dim', !!me.draftLocked && !picked);
       c.disabled = !!me.draftLocked;
       c.setAttribute('aria-pressed', picked ? 'true' : 'false');
-      c.querySelector('.sc-by').textContent = picked && me.strategyBy ? (me.draftLocked ? 'Locked in' : 'Picked by ' + (me.strategyBy === myMemberName ? 'you' : me.strategyBy)) : '';
+      const dv = ((me.draftVotes && me.draftVotes.list) || []).filter((v) => v.choice === k);
+      c.querySelector('.sc-by').textContent = me.draftLocked && picked ? 'Locked in' : dv.length ? (picked && (me.members || []).length > 1 ? 'Leading · ' : '') + dv.map((v) => (v.memberName === myMemberName ? 'You' : v.memberName)).join(', ') : '';
     });
     const lockBtn = $('btn-draft-lock');
     lockBtn.disabled = !me.strategy || !!me.draftLocked;
@@ -1790,7 +2046,7 @@
       : me.draftLocked
         ? 'Locked. Waiting for the other companies.'
         : (me.members || []).length > 1
-          ? 'Anyone on your team can pick. Talk it over in your group first.'
+          ? 'Everyone votes. The most-picked card leads (a tie goes to the first pick). Anyone can lock it in.'
           : 'No pick by the deadline means a random strategy.';
     // your team, with position emblems
     $('draft-lineup').innerHTML = (me.members || [])
@@ -1825,13 +2081,21 @@
     });
   });
   $('btn-draft-lock').addEventListener('click', () => {
-    $('btn-draft-lock').disabled = true;
-    socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, lock: true }, (res) => {
-      if (res && !res.ok) {
-        $('btn-draft-lock').disabled = false;
-        Sound.error();
-      } else Sound.lockIn();
-    });
+    const me = lastState && lastState.teams.find((t) => t.teamId === myTeamId);
+    if (!me || !me.strategy || !draftStrategies) return;
+    const v = (me.draftVotes && me.draftVotes.list) || [];
+    const lead = me.draftVotes && me.draftVotes.leading;
+    const n = (me.members || []).length;
+    const msg = (n > 1 ? (lead ? lead.count : 0) + ' of ' + n + ' teammates picked it. ' : '') + 'Your strategy cannot be changed after this.';
+    showConfirm('Lock in ' + draftStrategies[me.strategy].name + '?', msg, 'Lock in', () => {
+      $('btn-draft-lock').disabled = true;
+      socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, lock: true }, (res) => {
+        if (res && !res.ok) {
+          $('btn-draft-lock').disabled = false;
+          Sound.error();
+        } else Sound.lockIn();
+      });
+    }, { neutral: true });
   });
   function updateDraftTimer(t) {
     const el = $('draft-timer');

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Chip War — Host Console</title>
+<title>MSX — Host Console</title>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/fonts.css">
 <link rel="stylesheet" href="/style.css">
@@ -20,7 +20,7 @@
 <button class="sound-toggle" id="btn-sound-toggle" type="button" aria-label="Toggle sound"><span class="icon-slot" data-icon="volume"></span></button>
 
 <header class="topbar" id="session-bar" style="display:none;">
-  <div class="brand"><span class="icon-slot" data-icon="brand"></span><div><div class="brand-name">CHIP WAR</div><div class="brand-sub">Host console</div></div></div>
+  <div class="brand"><span class="icon-slot" data-icon="brand"></span><div><div class="brand-name">MSX</div><div class="brand-sub">Host console</div></div></div>
   <div class="stat"><div class="k">Room</div><div class="v" id="bar-room" style="font-family:var(--mono); letter-spacing:.1em; color:var(--gold);">—</div></div>
   <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="live-round">1</span><small> / 6</small></div><div class="round-track" id="round-track"></div></div>
   <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="live-timer">3:00</div></div>
@@ -43,8 +43,9 @@
   <div class="entry">
     <div class="entry-hero">
       <canvas id="wafer" aria-hidden="true"></canvas>
-      <div class="hero-top"><span class="icon-slot" data-icon="brand"></span><span class="brand-name">CHIP WAR</span></div>
+      <div class="hero-top"><span class="icon-slot" data-icon="brand"></span><span class="brand-name">MSX</span></div>
       <div class="hero-copy">
+        <div class="hero-kicker">Model Semiconductor Exchange</div>
         <h1 class="hero-title">Host<span class="line2">Console</span></h1>
         <p class="hero-lede">Open a market, let 3 to 8 companies list, then run six rounds of live pricing for Apple's orders.</p>
       </div>

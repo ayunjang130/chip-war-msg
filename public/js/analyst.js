@@ -1,5 +1,5 @@
 // analyst.js
-// "MSG Analyst" - the in-game assistant. Runs 100% in the browser: no API
+// "MSX Analyst" - the in-game assistant. Runs 100% in the browser: no API
 // key, no external AI service, nothing leaves the page. It has two halves:
 //
 //  1. A simulator: a line-for-line port of engine.js's purchase algorithm
@@ -145,7 +145,7 @@
     {
       id: 'undo',
       keys: ['undo', 'cancel upgrade', 'refund', '취소', '환불', '되돌'],
-      en: '<p>Yes, during the <b>Invest phase</b>: any Tech/Capacity purchase made this round can be undone for a full refund until the phase closes. After that, and for earlier rounds, purchases are permanent.</p>',
+      en: '<p>Before confirming, yes: votes can change as often as you like, and nothing is bought until the phase owner confirms (you get one last check). Once confirmed, upgrades are permanent.</p>',
     },
     {
       id: 'cap',
@@ -180,7 +180,7 @@
     {
       id: 'team_rule',
       keys: ['leader', 'captain', 'role', 'roles', 'sales lead', 'investment lead', 'production lead', 'intelligence', 'suggest', 'propose', 'teammate', 'all teams channel', 'chat', '리더', '팀장', '제안', '팀원', '채팅', '전체 채널'],
-      en: '<p>Up to 4 people share one company and each member picks a <b>role</b>. The roles depend on team size: 1 = Chief Executive (everything); 2 = Sales Lead + Operations Lead; 3 = Sales Lead + Investment Lead + Production Lead; 4 = those three + Market Intelligence. The <b>Sales Lead</b> sets price and quantity and locks in; Investment buys upgrades; Production schedules output; Market Intelligence speaks in All Teams (with fewer than 4 members, the Sales Lead does). A role nobody picked, or whose holder is offline, is covered by the team lead. Anyone without pricing rights can <b>Propose</b> figures to the Sales Lead.</p>',
+      en: '<p>Up to 4 people share one company and each member picks a <b>position</b>: 1 member = Chief Executive; 2 = Sales Lead + Operations Lead; 3 = Sales Lead + Investment Lead + Production Lead; 4 = those three + Market Intelligence.</p><p><b>Everyone votes</b> in every phase. The option with the most votes leads; a tie goes to the option picked first. The position that runs the phase confirms: Investment (or Operations) for Invest, Production (or Operations) for Produce, the Sales Lead for Pricing. A position nobody took, or whose holder is offline, is covered by the team lead. If time runs out, the leading vote is used.</p>',
     },
     {
       id: 'sealed_rule',
@@ -224,13 +224,13 @@
     fab.className = 'analyst-fab';
     fab.type = 'button';
     fab.innerHTML = '<span class="orb">' + Icons.spark + '</span>Analyst<span class="ping"></span>';
-    fab.setAttribute('aria-label', 'Open the MSG Analyst');
+    fab.setAttribute('aria-label', 'Open the MSX Analyst');
     const panel = document.createElement('div');
     panel.className = 'analyst-panel';
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', 'MSG Analyst');
+    panel.setAttribute('aria-label', 'MSX Analyst');
     panel.innerHTML =
-      '<div class="analyst-head"><span class="orb">' + Icons.spark + '</span><div><div class="t">MSG Analyst</div><div class="s"></div></div><button class="btn btn-ghost btn-sm close" type="button" aria-label="Close">' + Icons.close + '</button></div>' +
+      '<div class="analyst-head"><span class="orb">' + Icons.spark + '</span><div><div class="t">MSX Analyst</div><div class="s"></div></div><button class="btn btn-ghost btn-sm close" type="button" aria-label="Close">' + Icons.close + '</button></div>' +
       '<div class="analyst-log" aria-live="polite"></div>' +
       '<div class="a-ask"><div class="a-ask-label"></div><div class="a-chips"></div></div>';
     document.body.appendChild(fab);
@@ -255,7 +255,7 @@
       if (ph === 'game_over') return ['After the match', [['How the winner is decided', 'kb:goal'], ['Contribution points', 'kb:contrib_rule']]];
       const stage = st.stage;
       if (stage === 'briefing') return ['Briefing', [['Brief me', 'brief'], ['What does this news mean?', 'shock'], ['Rivals', 'rivals'], ['What happens this round?', 'kb:phases_rule']]];
-      if (stage === 'invest') return ['Invest phase', [['Should we buy Tech?', 'tech'], ['Should we buy Capacity?', 'capacity'], ['What does Tech do?', 'kb:tech_rule'], ['Can we undo?', 'kb:undo']]];
+      if (stage === 'invest') return ['Invest phase', [['Should we buy Tech?', 'tech'], ['Should we buy Capacity?', 'capacity'], ['What does Tech do?', 'kb:tech_rule'], ['How does voting work?', 'kb:team_rule']]];
       if (stage === 'produce') return ['Produce phase', [['How many should we make?', 'production'], ['What does a chip cost us?', 'kb:cost_rule'], ['What if we don\'t sell them?', 'kb:unsold']]];
       return ['Pricing phase', [['Best price for us', 'price'], ['Rivals', 'rivals'], ['How Apple ranks us', 'kb:score'], ['Early-lock bonus', 'kb:lockbonus_rule'], ['Sealed board', 'kb:sealed_rule']]];
     }
@@ -708,5 +708,10 @@
     return { open, close, update };
   }
 
-  global.Analyst = { mount, simulate: resolve, effectivePrice, demandPerTeam };
+  // What-if for one team: { rank, sold, revenue, ... } with overrides
+  // e.g. { [myId]: { price: 52, offerAll: true } }.
+  function outcome(state, myId, overrides) {
+    return simMine(state, myId, overrides).me;
+  }
+  global.Analyst = { mount, simulate: resolve, effectivePrice, demandPerTeam, outcome };
 })(window);
