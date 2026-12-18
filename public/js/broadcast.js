@@ -341,7 +341,7 @@
   }
 
   // Same rule as the players' chart: a price is drawn only after it has
-  // held for 4 seconds (or the team locks in), so typing doesn't spike.
+  // held for 2 seconds (or the team locks in), so typing doesn't spike.
   const priceSettler = typeof Candles !== 'undefined' ? Candles.settler(Candles.SETTLE_MS) : null;
   function sampleIntraday(teams) {
     teams.forEach((t) => {
@@ -502,7 +502,8 @@
   }
 
   function renderBar() {
-    $('bc-round').textContent = state.round || '—';
+    $('bc-round').textContent = state.practice ? 'Practice' : state.round || '—';
+    $('bc-round-of').hidden = !!state.practice;
     $('bc-mp').textContent = state.marketPrice ? '$' + Math.round(state.marketPrice) : '—';
     $('bc-demand').textContent = state.totalDemand != null && phase !== 'lobby' ? state.totalDemand.toLocaleString() + ' chips' : '—';
     const pill = $('bc-phase');
@@ -641,7 +642,7 @@
       Object.keys(intraday).forEach((k) => delete intraday[k]);
       if (priceSettler && priceSettler.reset) priceSettler.reset();
     }
-    const kicker = 'Round ' + p.round + ' · Phase ' + (p.index + 1) + ' of 4';
+    const kicker = (state && state.practice ? 'Practice round' : 'Round ' + p.round) + ' · Phase ' + (p.index + 1) + ' of 4';
     if ($('bc-results-overlay').classList.contains('active')) pendingStage = [kicker, p.stage];
     else bcBanner(kicker, p.stage);
     render();
@@ -680,11 +681,13 @@
   onRoom('ROUND_START', (p) => {
     $('bc-results-overlay').classList.remove('active');
     pendingStage = null;
-    bcBanner('Round ' + p.round + ' · Phase 1 of 4', 'briefing');
+    bcBanner((p.practice ? 'Practice round' : 'Round ' + p.round) + ' · Phase 1 of 4', 'briefing');
   });
+  // practice over: start the real match from a clean screen
+  onRoom('PRACTICE_OVER', () => location.reload());
 
   onRoom('ROUND_STARTING', ({ round }) => {
-    $('bc-round').textContent = round;
+    $('bc-round').textContent = round || 'Practice';
     $('bc-shock-title').textContent = 'Reading the news…';
   });
 
@@ -710,12 +713,12 @@
       );
     });
     showOverlay(
-      'Market closed',
-      'Round ' + payload.round + ' results',
+      payload.practice ? 'Practice round' : 'Market closed',
+      payload.practice ? 'Practice results (not counted)' : 'Round ' + payload.round + ' results',
       ['', 'Company', 'Price', 'Sold · share', 'Profit', 'Worth'],
       rows,
-      payload.isFinalRound ? 'Final standings next.' : 'Candles update when this closes. Round ' + (payload.round + 1) + ' opens shortly.',
-      payload.isFinalRound ? 0 : 11000
+      payload.practice ? 'Next, every company resets to the start and the real game begins.' : payload.isFinalRound ? 'Final standings next.' : 'Candles update when this closes. Round ' + (payload.round + 1) + ' opens shortly.',
+      payload.isFinalRound || payload.practice ? 0 : 11000
     );
   });
   onRoom('GAME_OVER', (payload) => {

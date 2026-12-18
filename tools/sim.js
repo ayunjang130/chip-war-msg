@@ -26,6 +26,7 @@ function newTeam(id, policy, personality) {
     personality: personality || 'balanced',
     capital: C.INITIAL_CAPITAL,
     inventory: 0,
+    lots: [],
     techLevel: 0,
     capacityLevel: 0,
     upgradeBook: 0,
@@ -35,6 +36,7 @@ function newTeam(id, policy, personality) {
     lastProfit: 0,
     profits: [],
     shareholders: {},
+    holderSince: {},
     strategy: null,
     interestPaid: 0,
     soldTotal: 0,
@@ -42,13 +44,19 @@ function newTeam(id, policy, personality) {
   };
 }
 
+// Production figures (tunable here for balance work: CAP_BASE, CAP_STEP).
+const CAP_BASE = process.env.CAP_BASE != null ? Number(process.env.CAP_BASE) : C.STANDARD_CAPACITY_BASE;
+const CAP_STEP = process.env.CAP_STEP != null ? Number(process.env.CAP_STEP) : C.PRODUCTION_PER_LEVEL;
+function stdCap(c, m) {
+  return Math.round(CAP_BASE + Math.max(0, Math.min(c, C.CAPACITY_MAX)) * CAP_STEP * (Number.isFinite(m) ? m : 1));
+}
 function costAtFactory(shock) {
   const um = engine.getUnitCostMultiplier(shock);
   const pm = engine.getCapacityProdMultiplier(shock);
   return (t, c) => ({
     unitCost: engine.calcUnitCost(t, c, um),
-    standardCapacity: engine.calcStandardCapacity(c, pm),
-    maxProduction: engine.calcMaxProduction(c, pm)
+    standardCapacity: stdCap(c, pm),
+    maxProduction: Math.floor(stdCap(c, pm) * C.MAX_PRODUCTION_MULTIPLIER)
   });
 }
 
@@ -56,30 +64,38 @@ function upgradeCost(shock, kind, level) {
   return Math.max(1, Math.round(engine.calcUpgradeCost(kind, level) * engine.getCostMultiplier(shock, kind)));
 }
 
+// What a team sees (mirrors server.botView). Before the fab runs, the
+// automatic 50 counts as already there, which is how the bots plan.
 function viewFor(state, team, extra) {
   const { round, shock, params, base, mp } = state;
   const costAt = costAtFactory(shock);
   const mine = costAt(team.techLevel, team.capacityLevel);
+  const made = !!team.made;
+  const MIN = C.MIN_PRODUCTION;
+  const plan = engine.sellPlan(team, null);
+  const units = plan.reduce((s, x) => s + x.units, 0);
+  const priceFactor = made && units ? plan.reduce((s, x) => s + x.units * engine.batchPrice(1000, team.techLevel, x.tech, params), 0) / units / 1000 : 1;
   return {
     round,
     totalRounds: C.ROUNDS,
     params,
     baseDemandPerTeam: base,
-    maxPrice: C.APPLE_MAX_PRICE,
+    maxPrice: engine.calcPriceCeiling(team.techLevel, params),
     marketPrice: mp,
     personality: team.personality,
     costAt,
     me: {
       teamId: team.teamId,
       capital: team.capital,
-      inventory: team.inventory,
+      inventory: made ? team.inventory : team.inventory + MIN,
       techLevel: team.techLevel,
       capacityLevel: team.capacityLevel,
       unitCost: mine.unitCost,
       standardCapacity: mine.standardCapacity,
       maxProduction: mine.maxProduction,
-      producedThisRound: team.producedThisRound || 0,
-      sellable: team.inventory + (team.extra || 0),
+      producedThisRound: made ? team.made : MIN,
+      priceFactor,
+      sellable: made ? team.inventory : team.inventory + MIN + (team.extra || 0),
       expectedSales: team.lastSold || base,
       price: team.lastPrice,
       nextTechCost: team.techLevel < C.TECH_MAX ? upgradeCost(shock, 'tech', team.techLevel) : null,
@@ -90,11 +106,12 @@ function viewFor(state, team, extra) {
       .map((t) => ({
         teamId: t.teamId,
         price: t.locked ? t.price : t.lastPrice,
+        maxPrice: engine.calcPriceCeiling(t.techLevel, params),
         quantity: t.locked ? t.offer : undefined,
-        sellable: extra && extra.revealed ? t.inventory + (t.extra || 0) : undefined,
-        inventory: t.inventory,
+        sellable: extra && extra.revealed ? t.inventory : undefined,
+        inventory: t.made ? t.inventory : t.inventory + MIN,
         lastSold: t.lastSold,
-        lastMade: t.made,
+        lastMade: t.lastMade,
         techLevel: t.techLevel,
         capacityLevel: t.capacityLevel,
         lockBonus: t.locked ? t.lockBonus : 0,
@@ -107,16 +124,18 @@ function viewFor(state, team, extra) {
 const SCRIPTED = {
   // prices at last market price, offers all, never upgrades, makes 70 chips
   naive: { upgrades: () => 'none', extra: () => 20, price: (s) => Math.round(s.mp || 50) },
-  // always the walk-away price
-  maxprice: { upgrades: () => 'none', extra: () => 0, price: () => C.APPLE_MAX_PRICE },
+  // always Apple's ceiling for its chips
+  maxprice: { upgrades: () => 'none', extra: () => 0, price: (s, t, v) => v.maxPrice },
   // dumps at $12
   dumper: { upgrades: () => 'none', extra: (s, t, v) => v.me.maxProduction - 50, price: () => 12 },
   // buys Tech every round while credit allows, prices +20% over market
-  techrush: { upgrades: () => 'tech', extra: () => 20, price: (s) => Math.min(90, Math.round((s.mp || 50) * 1.2)) },
+  techrush: { upgrades: () => 'tech', extra: () => 20, price: (s, t, v) => Math.min(v.maxPrice, Math.round((s.mp || 50) * 1.2)) },
   // buys Capacity every round, makes max at normal cost, undercuts 10%
   caprush: { upgrades: () => 'capacity', extra: (s, t, v) => Math.max(0, v.me.standardCapacity - 50), price: (s) => Math.round((s.mp || 50) * 0.9) },
   // overproduces to the hard limit every round at market price
-  flood: { upgrades: () => 'none', extra: (s, t, v) => v.me.maxProduction - 50, price: (s) => Math.round(s.mp || 50) }
+  flood: { upgrades: () => 'none', extra: (s, t, v) => v.me.maxProduction - 50, price: (s) => Math.round(s.mp || 50) },
+  // hoards: makes the maximum early, sells only its newest batch at a premium
+  hoarder: { upgrades: () => 'tech', extra: (s, t, v) => v.me.maxProduction - 50, price: (s, t, v) => Math.min(v.maxPrice, Math.round((s.mp || 50) * 1.15)), sellNewestOnly: true }
 };
 
 function applyUpgrade(state, team, choice) {
@@ -135,9 +154,14 @@ function applyUpgrade(state, team, choice) {
   if (choice === 'capacity' || choice === 'both') doOne('capacity');
 }
 
+function recentProfit(t) {
+  return t.profits.length ? t.profits.slice(-2).reduce((s, p) => s + p, 0) / Math.min(2, t.profits.length) : 0;
+}
+
 function playMatch(cfg) {
   const teams = cfg.teams.map((t, i) => newTeam('T' + i, t.policy || 'bot', t.personality));
   const state = { teams, round: 0, mp: 0, history: [], stakesOn: !!cfg.stakes };
+  const MARKET = C.STAKE.MARKET_HOLDER;
   // draft
   teams.forEach((t, i) => {
     const card = (cfg.teams[i].card) || (t.policy === 'bot' ? bots.decideDraft({ personality: t.personality }) : 'cost');
@@ -160,29 +184,24 @@ function playMatch(cfg) {
     state.params = engine.marketParams(state.shock);
     state.base = engine.getEffectiveDemandPerTeam(C.DEMAND_PER_TEAM, state.shock);
     const costAt = costAtFactory(state.shock);
-    // interest, automatic run
+    // interest; the fab runs later, after the upgrades
     teams.forEach((t) => {
       const interest = engine.calcInterest(t.capital);
       t.capital -= interest;
       t.interestPaid += interest;
-      const s = costAt(t.techLevel, t.capacityLevel);
-      const run = engine.calcProductionCost(C.MIN_PRODUCTION, 0, s.standardCapacity, s.unitCost);
-      t.capital -= run.cost;
-      t.inventory += C.MIN_PRODUCTION;
-      t.producedThisRound = C.MIN_PRODUCTION;
-      t.roundCost = run.cost;
+      t.made = 0;
       t.extra = 0;
       t.locked = false;
       t.lockBonus = 0;
       t.startValue = engine.calcWorth(t, teams);
     });
-    // invest
-    teams.forEach((t) => {
+    // invest: everyone decides on what they saw at the start of the phase
+    const choices = teams.map((t) => {
       const v = viewFor(state, t);
-      const choice = t.policy === 'bot' ? bots.decideUpgrades(v).choice : SCRIPTED[t.policy].upgrades(state, t, v);
-      applyUpgrade(state, t, choice);
+      return t.policy === 'bot' ? bots.decideUpgrades(v).choice : SCRIPTED[t.policy].upgrades(state, t, v);
     });
-    // stakes
+    teams.forEach((t, i) => applyUpgrade(state, t, choices[i]));
+    // stakes: buy, then sell / buy back (bots only)
     if (state.stakesOn && round >= C.STAKE.FIRST_ROUND) {
       teams.forEach((t) => {
         if (t.policy !== 'bot') return;
@@ -194,7 +213,7 @@ function playMatch(cfg) {
             opValue: engine.calcFullValue(x, teams),
             valuation: engine.stakeValuation(x, teams),
             maxAmount: engine.maxStakeAmount(x, t.teamId, teams),
-            recentProfit: x.profits.length ? x.profits.slice(-2).reduce((s, p) => s + p, 0) / Math.min(2, x.profits.length) : 0
+            recentProfit: recentProfit(x)
           }));
         bots.decideStakes(v).forEach((d) => {
           const target = teams.find((x) => x.teamId === d.teamId);
@@ -203,18 +222,58 @@ function playMatch(cfg) {
           if (amount < C.STAKE.MIN_AMOUNT) return;
           const q = engine.quoteStake(target, t.teamId, amount, teams);
           target.shareholders[t.teamId] = (target.shareholders[t.teamId] || 0) + q.shares;
+          target.holderSince[t.teamId] = round;
           target.capital += amount;
           t.capital -= amount;
           t.staked = (t.staked || 0) + amount;
         });
+        if (process.env.NO_EXITS) return;
+        v.holdings = teams
+          .filter((x) => x !== t && (x.shareholders[t.teamId] || 0) > 0)
+          .map((x) => ({ teamId: x.teamId, value: engine.stakeValue(x, t.teamId, teams), recentProfit: recentProfit(x), opValue: engine.calcFullValue(x, teams), locked: x.holderSince[t.teamId] === round }));
+        bots.decideStakeSales(v).forEach((d) => {
+          const target = teams.find((x) => x.teamId === d.teamId);
+          const q = engine.stakeSaleQuote(target, t.teamId, target.shareholders[t.teamId], teams);
+          if (q.payout <= 0) return;
+          delete target.shareholders[t.teamId];
+          target.shareholders[MARKET] = (target.shareholders[MARKET] || 0) + q.shares;
+          t.capital += q.payout;
+          t.sold = (t.sold || 0) + q.payout;
+        });
+        v.me.opValue = engine.calcFullValue(t, teams);
+        v.me.recentProfit = recentProfit(t);
+        v.me.capital = t.capital;
+        v.owners = Object.keys(t.shareholders)
+          .filter((id) => (t.shareholders[id] || 0) > 0)
+          .map((id) => ({ holderId: id, fraction: engine.holderFraction(t, id), cost: engine.buybackQuote(t, id, t.shareholders[id], teams).cost, locked: id !== MARKET && t.holderSince[id] === round }));
+        bots.decideBuybacks(v).forEach((d) => {
+          const q = engine.buybackQuote(t, d.holderId, t.shareholders[d.holderId], teams);
+          if (t.capital < q.cost) return;
+          delete t.shareholders[d.holderId];
+          t.capital -= q.cost;
+          const h = teams.find((x) => x.teamId === d.holderId);
+          if (h) h.capital += q.cost;
+          t.boughtBack = (t.boughtBack || 0) + q.cost;
+        });
       });
     }
-    // produce
-    teams.forEach((t) => {
+    // produce: everyone plans on the same snapshot, then every fab runs
+    const extras = teams.map((t) => {
       const v = viewFor(state, t);
-      const maxE = Math.max(0, v.me.maxProduction - t.producedThisRound);
+      const maxE = Math.max(0, v.me.maxProduction - C.MIN_PRODUCTION);
       const e = t.policy === 'bot' ? bots.decideProduction(v).extra : SCRIPTED[t.policy].extra(state, t, v);
-      t.extra = Math.max(0, Math.min(maxE, Math.round(e)));
+      return Math.max(0, Math.min(maxE, Math.round(e)));
+    });
+    teams.forEach((t, i) => {
+      const s = costAt(t.techLevel, t.capacityLevel);
+      const units = C.MIN_PRODUCTION + extras[i];
+      const run = engine.calcProductionCost(units, 0, s.standardCapacity, s.unitCost);
+      t.capital -= run.cost;
+      engine.addLot(t, t.techLevel, units, { salvage: engine.calcSalvageValue(t.techLevel, t.capacityLevel), unitCost: run.cost / units, round });
+      t.extra = extras[i];
+      t.made = units;
+      t.roundCost = run.cost;
+      t.lastMade = units;
     });
     // pricing: random order, each sees earlier lock-ins
     const order = teams.slice().sort(() => Math.random() - 0.5);
@@ -224,49 +283,48 @@ function playMatch(cfg) {
       lockN += 1;
       const bonus = C.LOCK_ORDER_BONUS[lockN - 1] || 0;
       v.expectedLockBonus = bonus;
-      const sellable = t.inventory + t.extra;
-      v.me.sellable = sellable;
+      v.me.sellable = t.inventory;
       const price = t.policy === 'bot' ? bots.decidePrice(v).price : SCRIPTED[t.policy].price(state, t, v);
-      t.price = Math.max(1, Math.min(C.APPLE_MAX_PRICE, Math.round(price)));
-      t.offer = sellable;
+      t.price = Math.max(1, Math.min(v.maxPrice, Math.round(price)));
+      t.sell = t.policy !== 'bot' && SCRIPTED[t.policy].sellNewestOnly ? Object.fromEntries(t.lots.map((l) => [l.tech, l.tech === t.techLevel ? 'all' : 0])) : null;
+      t.offer = engine.offeredUnits(t, t.sell);
       t.locked = true;
       t.lockBonus = bonus;
       t.lockOrder = lockN;
     });
-    // resolve
-    teams.forEach((t) => {
-      const s = costAt(t.techLevel, t.capacityLevel);
-      const q = engine.calcProductionCost(t.extra, t.producedThisRound, s.standardCapacity, s.unitCost);
-      t.capital -= q.cost;
-      t.roundCost += q.cost;
-      t.inventory += t.extra;
-      t.made = t.producedThisRound + t.extra;
+    // resolve: Apple's order, then each team sells from its batches
+    const plans = {};
+    const entries = teams.map((t) => {
+      plans[t.teamId] = engine.sellPlan(t, t.sell);
+      return { teamId: t.teamId, price: t.price, quantity: t.offer, techLevel: t.techLevel, lockBonus: t.lockBonus, lockOrder: t.lockOrder };
     });
-    const entries = teams.map((t) => ({ teamId: t.teamId, price: t.price, quantity: Math.min(t.offer, t.inventory), techLevel: t.techLevel, lockBonus: t.lockBonus, lockOrder: t.lockOrder }));
-    const d = engine.calcDemandPerTeam(state.base, entries, state.params);
-    const res = engine.resolveApplePurchase({ teams: entries, demandPerTeam: d, params: state.params });
+    const out = engine.marketOutcome({ teams: entries, baseDemandPerTeam: state.base, params: state.params });
+    const res = out.results;
+    let revenueAll = 0;
     res.forEach((r) => {
       const t = teams.find((x) => x.teamId === r.teamId);
-      t.inventory -= r.purchased;
-      t.capital += r.revenue;
+      const sale = engine.sellFromLots(t, engine.splitSale(plans[t.teamId], r.purchased), r.price, state.params);
+      t.capital += sale.revenue;
+      revenueAll += sale.revenue;
       t.lastSold = r.purchased;
       t.lastPrice = r.price;
       t.soldTotal += r.purchased;
-      t.revenueTotal += r.revenue;
-      t.lastProfit = r.revenue - t.roundCost;
+      t.revenueTotal += sale.revenue;
+      t.lastProfit = sale.revenue - t.roundCost;
       t.profits.push(t.lastProfit);
     });
-    state.mp = engine.calcMarketPrice(res, state.mp);
+    const soldAll = res.reduce((s, r) => s + r.purchased, 0);
+    state.mp = soldAll > 0 ? Math.round((revenueAll / soldAll) * 100) / 100 : engine.calcMarketPrice(res, state.mp);
     state.history.push({
       round,
       mp: state.mp,
-      demand: d * teams.length,
-      sold: res.reduce((s, r) => s + r.purchased, 0),
+      demand: out.totalDemand,
+      sold: soldAll,
       offered: entries.reduce((s, e) => s + e.quantity, 0),
       prices: teams.map((t) => t.price),
       shock: state.shock.title,
       worth: teams.map((t) => Math.round(engine.calcWorth(t, teams))),
-      detail: teams.map((t) => ({ id: t.teamId, extra: t.extra, offer: Math.min(t.offer, t.inventory + (res.find((r) => r.teamId === t.teamId).purchased)), sold: t.lastSold, price: t.price, inv: t.inventory, tech: t.techLevel, cap: t.capacityLevel, cash: Math.round(t.capital) }))
+      detail: teams.map((t) => ({ id: t.teamId, extra: t.extra, offer: t.offer, sold: t.lastSold, price: t.price, inv: t.inventory, tech: t.techLevel, cap: t.capacityLevel, cash: Math.round(t.capital), made: t.made }))
     });
   }
   const final = teams.map((t) => ({
@@ -282,6 +340,8 @@ function playMatch(cfg) {
     capital: t.capital,
     sold: t.soldTotal,
     staked: t.staked || 0,
+    stakeSales: t.sold || 0,
+    boughtBack: t.boughtBack || 0,
     interest: t.interestPaid
   }));
   return { final, history: state.history };
@@ -361,6 +421,9 @@ function reportMarket(label, games) {
   const cap = mean(games.flatMap((g) => g.final.map((f) => f.cap)));
   const inv = mean(games.flatMap((g) => g.final.map((f) => f.inventory)));
   console.log('  end levels: Tech ' + tech.toFixed(2) + '  Capacity ' + cap.toFixed(2) + '  unsold chips ' + inv.toFixed(0));
+  const det = games.flatMap((g) => g.history.flatMap((h) => h.detail));
+  const capHit = det.filter((d) => d.made > stdCap(d.cap, 1)).length / Math.max(1, det.length);
+  console.log('  sold per company per round ' + mean(det.map((d) => d.sold)).toFixed(1) + ' | made beyond normal capacity (overtime) in ' + (capHit * 100).toFixed(0) + '% of company-rounds');
 }
 
 function winShare(games, key) {
@@ -424,6 +487,8 @@ if (which === 'stakes' || which === 'all') {
   reportMarket('stakes ON', g1);
   const inv = g1.flatMap((x) => x.final).filter((f) => f.staked > 0);
   console.log('  teams that bought stakes: ' + ((inv.length / (g1.length * TEAMS)) * 100).toFixed(0) + '% · avg staked $' + mean(inv.map((f) => f.staked)).toFixed(0));
+  const fin = g1.flatMap((x) => x.final);
+  console.log('  stake sales: ' + ((fin.filter((f) => f.stakeSales > 0).length / fin.length) * 100).toFixed(0) + '% of teams · buy-backs: ' + ((fin.filter((f) => f.boughtBack > 0).length / fin.length) * 100).toFixed(0) + '% of teams');
 }
 console.log('\n(' + ((Date.now() - t0) / 1000).toFixed(1) + 's)');
 

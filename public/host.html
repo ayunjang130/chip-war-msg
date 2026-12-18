@@ -24,7 +24,7 @@
 <header class="topbar" id="session-bar" style="display:none;">
   <div class="brand"><span class="icon-slot" data-icon="brand"></span><div><div class="brand-name">MSX</div><div class="brand-sub">Host console</div></div></div>
   <div class="stat"><div class="k">Room</div><div class="v" id="bar-room" style="font-family:var(--mono); letter-spacing:.1em; color:var(--gold);">—</div></div>
-  <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="live-round">1</span><small> / 6</small></div><div class="round-track" id="round-track"></div></div>
+  <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="live-round">1</span><small id="live-round-of"> / 6</small></div><div class="round-track" id="round-track"></div></div>
   <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="live-timer">3:00</div></div>
   <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price</div><div class="v">$<span id="live-mp">—</span></div></div>
   <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple demand</div><div class="v" id="live-demand">—</div></div>
@@ -101,13 +101,18 @@
             </div>
           </div>
         </div>
-        <button class="btn btn-go btn-block btn-lg" id="btn-start-game" style="margin-top:14px;" disabled><span class="icon-slot" data-icon="bell"></span>Ring the opening bell</button>
+        <button class="btn btn-go btn-block btn-lg" id="btn-start-game" style="margin-top:14px;" disabled><span class="icon-slot" data-icon="bell"></span><span id="btn-start-label">Ring the opening bell</span></button>
         <div class="error-text" id="start-error" style="text-align:center;"></div>
       </div>
 
       <div class="panel">
         <div class="panel-head"><h3>Match settings</h3><span class="hint-text" id="config-saved-hint" style="margin:0;"></span></div>
         <div class="panel-body">
+          <fieldset class="mode-pick" id="mode-pick">
+            <legend>How to start</legend>
+            <label class="mode-opt"><input type="radio" name="game-mode" value="play" checked><span><b>Play</b><small>Straight into the 6 rounds.</small></span></label>
+            <label class="mode-opt"><input type="radio" name="game-mode" value="practice"><span><b>Practice first</b><small>One guided practice round (about 4 minutes) that doesn’t count, then the 6 rounds.</small></span></label>
+          </fieldset>
           <div class="field"><label for="cfg-maxteams">Max teams</label><input id="cfg-maxteams" type="text" inputmode="numeric" maxlength="1" value="8"><div class="hint-text">3 to 8 companies.</div></div>
           <div class="field">
             <label class="check-label" for="cfg-draft"><input id="cfg-draft" type="checkbox" checked> Strategy draft <i class="info-tip" data-tip="Before round 1, every company picks a card at the same time: Cash Reserve (+$1,100), Innovator (Tech 1) or Mass Producer (Capacity 1 + $100). The captain locks it in. 40 seconds.">i</i></label>
@@ -160,8 +165,8 @@
     <div class="host-grid">
       <div>
         <div class="panel" id="live-results-card" style="display:none; margin-bottom:14px; border-color:rgba(200,164,92,.4);">
-          <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Round <span id="res-round">1</span> results</h3>
-            <button class="btn btn-go btn-sm" id="btn-next-round" type="button"><span class="icon-slot" data-icon="play"></span>Start next round now</button></div>
+          <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span><span id="res-round-label">Round <span id="res-round">1</span> results</span></h3>
+            <button class="btn btn-go btn-sm" id="btn-next-round" type="button"><span class="icon-slot" data-icon="play"></span><span id="btn-next-round-label">Start next round now</span></button></div>
           <div style="overflow-x:auto;">
             <table class="host-table">
               <thead><tr><th>Company</th><th>Price</th><th>Deal</th><th>Share</th><th>Sold</th><th>Revenue</th><th>Profit</th><th>Unsold</th><th>Worth</th></tr></thead>

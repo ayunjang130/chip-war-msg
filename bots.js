@@ -20,7 +20,9 @@
 //    rounds left, plus the half that stays on the books, minus the cost and
 //    any loan interest. It buys only when that clearly pays.
 //  - Stakes: buys into a company whose expected growth beats the 20% premium
-//    by a margin, using only spare cash.
+//    by a margin, using only spare cash. Sells a stake (10% fee) when that
+//    company looks set to shrink by more than the fee; buys its own shares
+//    back (at today's share price) only when its own growth clearly beats it.
 // Personalities (tech / capacity / balanced) only nudge these sums.
 'use strict';
 const engine = require('./engine');
@@ -149,16 +151,17 @@ function outcomeFor(view, players) {
 // with weights). Returns { price, value, sold }.
 function bestResponse(view, players, i, boards, step) {
   const me = players[i];
-  const maxP = view.maxPrice || C.APPLE_MAX_PRICE;
+  const maxP = me.maxPrice || view.maxPrice || C.APPLE_MAX_PRICE;
   const lo = Math.max(1, Math.ceil(holdValue(view, me.unitCost)) + 1);
   const hold = holdSchedule(view, me.unitCost, me.expectedSales);
+  const pf = me.priceFactor || 1; // older batches sell below the asked price
   const evalAt = (p) => {
     let value = 0;
     let sold = 0;
     boards.forEach((b) => {
       const ps = b.players.map((x, j) => (j === i ? { ...x, price: p } : x));
       const s = (outcomeFor(view, ps).find((r) => r.teamId === me.teamId) || { purchased: 0 }).purchased;
-      value += b.weight * (p * s + hold(me.quantity - s));
+      value += b.weight * (p * pf * s + hold(me.quantity - s));
       sold += b.weight * s;
     });
     return { price: p, value, sold };
@@ -184,17 +187,18 @@ function bestResponse(view, players, i, boards, step) {
 function valueOn(view, board, i, hold) {
   const me = board[i];
   const s = (outcomeFor(view, board).find((r) => r.teamId === me.teamId) || { purchased: 0 }).purchased;
-  return { value: me.price * s + hold(me.quantity - s), sold: s };
+  return { value: me.price * (me.priceFactor || 1) * s + hold(me.quantity - s), sold: s };
 }
 function decidePrice(view) {
   const me = view.me;
   const maxP = view.maxPrice || C.APPLE_MAX_PRICE;
   const players = [
-    { teamId: me.teamId, price: me.price || view.marketPrice || C.DEMAND_REFERENCE_PRICE, quantity: me.sellable, techLevel: me.techLevel, lockBonus: view.expectedLockBonus || 0, unitCost: me.unitCost, expectedSales: me.expectedSales, locked: false }
+    { teamId: me.teamId, price: Math.min(maxP, me.price || view.marketPrice || C.DEMAND_REFERENCE_PRICE), quantity: me.sellable, techLevel: me.techLevel, lockBonus: view.expectedLockBonus || 0, unitCost: me.unitCost, expectedSales: me.expectedSales, locked: false, maxPrice: maxP, priceFactor: me.priceFactor || 1 }
   ].concat(
     view.rivals.map((r) => ({
       teamId: r.teamId,
-      price: Math.min(maxP, r.price > 0 ? r.price : view.marketPrice || C.DEMAND_REFERENCE_PRICE),
+      maxPrice: r.maxPrice || maxP,
+      price: Math.min(r.maxPrice || maxP, r.price > 0 ? r.price : view.marketPrice || C.DEMAND_REFERENCE_PRICE),
       quantity: r.quantity != null ? r.quantity : r.sellable != null ? r.sellable : Math.max(C.MIN_PRODUCTION, r.inventory || 0),
       techLevel: r.techLevel,
       lockBonus: r.lockBonus || 0,
@@ -358,4 +362,43 @@ function decideStakes(view) {
   return out;
 }
 
-module.exports = { equilibriumPlans, decideDraft, decideUpgrades, decideProduction, decidePrice, decideStakes, planRound, clearing, rivalSupply, bestResponse, holdValue, holdSchedule };
+/**
+ * Selling stakes. view.holdings: [{ teamId, value, recentProfit, opValue,
+ * locked }]. Sells all of a stake whose company looks set to lose more
+ * than the 10% fee by the end (never in the last round: the fee is a sure
+ * loss and the stake counts at full value anyway).
+ */
+function decideStakeSales(view) {
+  const roundsLeft = Math.max(0, view.totalRounds - view.round + 1);
+  if (roundsLeft <= 1) return [];
+  return (view.holdings || [])
+    .filter((h) => !h.locked && h.value > 0)
+    .filter((h) => (h.recentProfit * roundsLeft * 0.8) / Math.max(1000, h.opValue) < -C.STAKE.EXIT_FEE)
+    .map((h) => ({ teamId: h.teamId, pct: 'all' }));
+}
+/**
+ * Buying own shares back. view.owners: [{ holderId, fraction, cost,
+ * locked }]; view.me.opValue = own company value, view.me.recentProfit.
+ * Buys an owner out only when what that slice should be worth at the end
+ * beats today's share price by 10%, with cash to spare.
+ */
+function decideBuybacks(view) {
+  const me = view.me;
+  const roundsLeft = Math.max(0, view.totalRounds - view.round + 1);
+  if (roundsLeft <= 1) return [];
+  const endValue = Math.max(0, me.opValue || 0) + Math.max(0, me.recentProfit || 0) * roundsLeft * 0.8;
+  let spare = Math.max(0, me.capital - 1500 - (view.plannedUpgradeSpend || 0));
+  const out = [];
+  (view.owners || [])
+    .filter((o) => !o.locked && o.cost > 0 && o.fraction * endValue > o.cost * 1.1)
+    .sort((a, b) => b.fraction - a.fraction)
+    .forEach((o) => {
+      if (o.cost <= spare) {
+        out.push({ holderId: o.holderId, pct: 'all' });
+        spare -= o.cost;
+      }
+    });
+  return out;
+}
+
+module.exports = { equilibriumPlans, decideDraft, decideUpgrades, decideProduction, decidePrice, decideStakes, decideStakeSales, decideBuybacks, planRound, clearing, rivalSupply, bestResponse, holdValue, holdSchedule };

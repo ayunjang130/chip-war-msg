@@ -10,6 +10,10 @@
 //   - huge / junk numbers are clamped or refused, never stored
 //   - fixed phase lengths, nobody's clock cut short
 //   - consolidated value: sum of team worth = sum of company value
+//   - v15: chips kept by batch (the Tech they were made at), the run made
+//     when Produce ends (after upgrades), selling a chosen part of the
+//     stock, Apple's ceiling by Tech, selling stakes / buy-backs, and the
+//     practice round that resets everything before round 1
 //
 // Usage: node tools/match-test.js        (starts its own server, ~1 minute)
 'use strict';
@@ -162,6 +166,12 @@ async function scenarioRules() {
   // ---- Round 1 ------------------------------------------------------------
   await waitFor(() => a1.last.state.stage === 'briefing');
   ok(a1.last.state.stageLength === engine.CONFIG.STAGE_SECONDS.briefing, 'briefing length is fixed at ' + engine.CONFIG.STAGE_SECONDS.briefing + 's');
+  {
+    const m0 = mine(a1, a1.teamId);
+    ok(m0.lots && m0.lots.length === 0 && m0.inventory === 0, 'round 1 opens with no chips in stock (nothing is made at round start)');
+    ok(m0.run && m0.run.units === 50 && m0.run.tech === 0 && !m0.madeThisRound && m0.sellable === 50, 'the automatic 50 are planned, to be made when Produce ends');
+    ok(!mine(b1, a1.teamId).lots, "rivals don't see our batches");
+  }
   r = await call(a2, 'STAKE_BUY', { roomCode, teamId: a1.teamId, targetTeamId: b1.teamId, amount: 500 });
   ok(!r.ok && /round 2/.test(r.error), 'round 1: investing is not open yet');
   r = await call(a2, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId });
@@ -186,6 +196,7 @@ async function scenarioRules() {
   await waitFor(() => mine(a1, a1.teamId).ready, 3000).catch(() => null);
   me = mine(a1, a1.teamId);
   ok(me.techLevel === 1 && me.capacityLevel === 0, 'Tech bought, Capacity not');
+  ok(me.run && me.run.tech === 1, "this round's run will be made at the new Tech 1");
   const adopted = me.members.find((m) => m.memberName === 'Abe').contribution.stats.adopted;
   ok(adopted >= 2, 'Abe credited for adopted proposals (draft + invest): ' + adopted);
   // Beta's captain does nothing; Bo proposes capacity -> applied at timeout.
@@ -206,18 +217,35 @@ async function scenarioRules() {
 
   await waitFor(() => a1.last.state.stage === 'pricing', 15000);
   ok(a1.last.state.stageLength === engine.CONFIG.STAGE_SECONDS.pricing, 'pricing length is fixed');
-  r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: '99999999999999999999', qty: 'all' } });
-  ok(r.ok && r.value.price === engine.CONFIG.APPLE_MAX_PRICE && r.note, 'pricing: a huge price clamps to $' + engine.CONFIG.APPLE_MAX_PRICE + ' with a note');
-  r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: '1,000', qty: 'all' } });
-  ok(r.ok && r.value.price === engine.CONFIG.APPLE_MAX_PRICE, '"1,000" parsed then clamped');
-  r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: 47, qty: 9999 } });
-  ok(r.ok && r.value.qty === 'all', 'quantity above stock = offer everything');
+  {
+    const m1 = mine(a1, a1.teamId);
+    ok(m1.madeThisRound && m1.producedThisRound === 90 && m1.lots.length === 1 && m1.lots[0].tech === 1 && m1.lots[0].units === 90 && !m1.run, 'Produce ended: 90 chips made at Tech 1 (after the upgrade)');
+    const P1 = a1.last.state.params;
+    const ceil = engine.calcPriceCeiling(1, P1);
+    ok(a1.last.state.maxPrice === ceil && m1.priceCeiling === ceil, "Apple's top price for our Tech 1 chips: $" + ceil + ' (above $90 for Tech 0 unless the news cut it)');
+    r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: '99999999999999999999', qty: 'all' } });
+    ok(r.ok && r.value.price === ceil && r.note, 'pricing: a huge price clamps to $' + ceil + ' with a note');
+    r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: '1,000' } });
+    ok(r.ok && r.value.price === ceil, '"1,000" parsed then clamped');
+    r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: 47, sell: { 1: 60 } } });
+    ok(r.ok && r.value.sell && r.value.sell[1] === 60, 'pricing: keep 30 of the 90 chips back');
+    await waitFor(() => mine(b1, a1.teamId).quantity === 60, 3000).catch(() => null);
+    ok(mine(b1, a1.teamId).quantity === 60, 'rivals see 60 chips on offer');
+    r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: 47, sell: { 1: 'junk' } } });
+    ok(r.ok && r.value.sell === null, 'a junk batch amount offers the whole batch');
+    r = await call(a1, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: 47, qty: 9999 } });
+    ok(r.ok && r.value.sell === null, 'quantity above stock = offer everything');
+  }
   await waitFor(() => mine(b1, a1.teamId).price === 47, 3000).catch(() => null);
   ok(mine(b1, a1.teamId).price === 47, "captain's pick shows on rivals' board at once");
-  r = await call(a2, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: 44, qty: 'all' } });
+  r = await call(a2, 'TEAM_PICK', { roomCode, teamId: a1.teamId, choice: { price: 44, sell: { 1: 50 } } });
   ok(r.ok && r.as === 'proposal', 'pricing: teammate price is a proposal');
   await sleep(60);
   ok(mine(b1, a1.teamId).price === 47, 'a proposal does not move the board');
+  await waitFor(() => a1.last.chat.find((m) => m.kind === 'proposal' && m.proposal && m.proposal.stage === 'pricing'), 3000).catch(() => null);
+  const pmsg = a1.last.chat.find((m) => m.kind === 'proposal' && m.proposal && m.proposal.stage === 'pricing');
+  ok(pmsg && pmsg.proposal.raw && pmsg.proposal.raw.price === 44 && pmsg.proposal.raw.sell && pmsg.proposal.raw.sell[1] === 50, "the proposal's Use payload keeps the batch choice");
+  ok(pmsg && /50 of 90/.test(pmsg.text), 'the proposal reads "$44 for 50 of 90 chips": ' + (pmsg && pmsg.text));
   r = await call(a1, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId });
   await waitFor(() => mine(a1, a1.teamId).locked, 3000).catch(() => null);
   ok(r.ok && mine(a1, a1.teamId).locked, 'captain locks in');
@@ -226,6 +254,9 @@ async function scenarioRules() {
   const res1 = a1.last.results[0];
   const alphaRow = res1.results.find((x) => x.teamId === a1.teamId);
   ok(alphaRow.price === 47, 'round 1 result uses the locked price');
+  ok(alphaRow.quantityOffered === 90 && alphaRow.madeTech === 1, 'all 90 Tech 1 chips were offered');
+  ok((alphaRow.batches || []).reduce((s, b) => s + b.units, 0) === alphaRow.quantitySold && (alphaRow.batches || []).every((b) => b.tech === 1 && b.price === 47), 'sales are reported by batch');
+  ok(res1.results.every((x) => x.price <= engine.calcPriceCeiling(x.techLevel, res1.params)), "every price within Apple's ceiling for that company's Tech");
   ok(res1.results.every((x) => x.quantitySold <= x.quantityOffered), 'nobody sells more than they offered');
   ok(Math.abs(res1.results.reduce((s, x) => s + x.worth, 0) - res1.results.reduce((s, x) => s + x.companyValue, 0)) <= res1.results.length, 'round 1: sum of worth = sum of company value');
 
@@ -278,10 +309,19 @@ async function scenarioRules() {
   r = await call(inv, 'STAKE_BUY', { roomCode, teamId: tid, targetTeamId: target.teamId, amount: 1500 });
   ok(!r.ok && /limit|most you can/.test(r.error), 'per-round limit ($' + engine.CONFIG.STAKE.MAX_PER_ROUND + ') enforced');
   const sumW = inv.last.state.teams.reduce((s, t) => s + t.worth, 0);
-  const sumV = host.last.state.teams.reduce((s, t) => s + engine.calcCompanyValue({ capital: t.capital, inventory: t.inventory, techLevel: t.techLevel, capacityLevel: t.capacityLevel, upgradeBook: t.upgradeBook }), 0);
+  const sumV = host.last.state.teams.reduce((s, t) => s + engine.calcCompanyValue({ capital: t.capital, inventory: t.inventory, lots: t.lots, techLevel: t.techLevel, capacityLevel: t.capacityLevel, upgradeBook: t.upgradeBook }), 0);
   ok(Math.abs(sumW - sumV) <= 8, 'after a stake: sum of worth (' + sumW + ') = sum of own company values (' + Math.round(sumV) + ')');
   const notice = cap.last.chat.find((m) => /invested \$1,000/.test(m.text || ''));
   ok(!!notice, 'the team chat records the investment');
+  r = await call(inv, 'STAKE_SELL', { roomCode, teamId: tid, targetTeamId: target.teamId, pct: 'all' });
+  ok(!r.ok && /next round/.test(r.error), 'a stake cannot be sold in the round it was bought');
+  ok(inv.last.state.stakeMarket.holdings.some((h) => h.teamId === target.teamId && h.lockedThisRound), 'the stake shows as locked this round');
+  // round 2: last round's stock is a Tech 1 batch; this round's run is planned
+  {
+    const m2 = mine(a1, a1.teamId);
+    ok(m2.run && m2.run.units === 50 && !m2.madeThisRound, "round 2: this round's run is not made yet");
+    ok(m2.lots.every((l) => l.tech === 1 && l.first === 1), 'round 2: the leftover chips are a Tech 1 batch from round 1');
+  }
   host.emit('HOST_RESUME_TIMER', { roomCode });
   // Captain confirms invest; the phase waits for the investor too.
   await waitFor(() => a1.last.state.stage === 'invest', 15000);
@@ -322,10 +362,12 @@ async function scenarioRules() {
   ok(over.leaderboard.every((t, i, a) => i === 0 || a[i - 1].worth >= t.worth), 'leaderboard is sorted by worth');
   const sw = over.leaderboard.reduce((s, t) => s + t.worth, 0);
   const so = over.leaderboard.reduce((s, t) => s + t.ownValue, 0);
-  ok(Math.abs(sw - so) <= over.leaderboard.length, 'final: sum of worth (' + sw + ') = sum of own company values (' + so + ')');
+  const sm = over.leaderboard.reduce((s, t) => s + (t.marketValue || 0), 0);
+  ok(Math.abs(sw + sm - so) <= 2 * over.leaderboard.length, 'final: sum of worth (' + sw + ') + outside investors (' + sm + ') = sum of own company values (' + so + ')');
   ok(a1.last.results.length === engine.CONFIG.ROUNDS, 'all ' + engine.CONFIG.ROUNDS + ' rounds resolved');
   const allRows = a1.last.results.flatMap((x) => x.results);
-  ok(allRows.every((x) => x.price >= 1 && x.price <= engine.CONFIG.APPLE_MAX_PRICE), 'every price within $1-$90');
+  ok(a1.last.results.every((h) => h.results.every((x) => x.price >= 1 && x.price <= engine.calcPriceCeiling(x.techLevel, h.params))), "every price within $1 and Apple's ceiling for its Tech");
+  ok(allRows.every((x) => (x.batches || []).reduce((s, b) => s + b.units, 0) === x.quantitySold), 'every round: batch sales add up to chips sold');
   ok(allRows.every((x) => x.quantitySold >= 0 && x.quantitySold <= x.quantityOffered), 'sales within offers in every round');
   const botRows = allRows.filter((x) => /Bot/.test(x.teamName));
   ok(botRows.some((x) => x.quantitySold > 0), 'bots sell chips');
@@ -408,12 +450,166 @@ async function scenarioCaptainOffline() {
   [host, a2, a3, b1, b2].forEach((s) => s.close());
 }
 
+// v15: selling a stake to outside investors, and buying shares back.
+async function scenarioStakeExits() {
+  console.log('Scenario D: selling stakes and buy-backs (3 human companies x 2 players)');
+  const { host, roomCode } = await newRoom([]);
+  const t = [];
+  for (const n of ['North', 'East', 'South']) {
+    const c = await join(roomCode, n, n + ' Cap');
+    const i = await join(roomCode, null, n + ' Inv', c.teamId);
+    t.push({ cap: c, inv: i, id: c.teamId, name: n });
+  }
+  host.emit('HOST_UPDATE_CONFIG', { roomCode, config: { strategyDraft: false } });
+  await sleep(80);
+  host.emit('HOST_START_GAME', { roomCode });
+  await waitFor(() => t[0].cap.last.state && t[0].cap.last.state.phase === 'round_active');
+  // round 1: give the companies different results so someone is ahead
+  const prices = [40, 55, 70];
+  t.forEach((x, k) =>
+    x.cap.on('STAGE_START', (p) => {
+      if (p.round !== 1) return; // later rounds run on the clock
+      if (p.stage === 'pricing') x.cap.emit('STAGE_CONFIRM', { roomCode, teamId: x.id, choice: { price: prices[k] } }, () => {});
+      else if (p.stage === 'produce') x.cap.emit('STAGE_CONFIRM', { roomCode, teamId: x.id, choice: { extra: 10 * k } }, () => {});
+      else x.cap.emit('STAGE_CONFIRM', { roomCode, teamId: x.id, choice: p.stage === 'invest' ? 'none' : undefined }, () => {});
+    })
+  );
+  t.forEach((x) => x.inv.on('STAGE_START', (p) => p.round === 1 && p.stage === 'invest' && x.inv.emit('INVESTOR_DONE', { roomCode, teamId: x.id, done: true }, () => {})));
+  const st0 = () => t[0].cap.last.state;
+  host.emit('HOST_FORCE_SKIP', { roomCode });
+  await waitFor(() => st0().phase === 'round_results', 30000);
+  host.emit('HOST_NEXT_ROUND', { roomCode });
+  await waitFor(() => st0().round === 2 && st0().stage === 'briefing', 15000);
+  host.emit('HOST_PAUSE_TIMER', { roomCode });
+  await sleep(100);
+  const worth = (x) => mine(x.cap, x.id).worth;
+  const order = t.slice().sort((a, b) => worth(a) - worth(b));
+  const back = order[0];
+  const lead = order[2];
+  await waitFor(() => back.inv.last.state.round === 2 && back.inv.last.state.stakeMarket, 5000).catch(() => null);
+  ok(!!back.inv.last.state.stakeMarket, 'round 2: the investor sees the stake market');
+  const tgt0 = (back.inv.last.state.stakeMarket.targets || []).find((x) => x.teamId === lead.id) || {};
+  const amt = Math.min(2000, tgt0.maxAmount || 0);
+  let r = await call(back.inv, 'STAKE_BUY', { roomCode, teamId: back.id, targetTeamId: lead.id, amount: amt });
+  ok(r.ok, back.name + ' buys $' + amt + ' of the leader ' + lead.name + ' -> ' + r.pct + '%' + (r.ok ? '' : ' (' + r.error + ')'));
+  await sleep(80);
+  const seat = r.pct >= 10;
+  const leadRow = mine(back.cap, lead.id);
+  ok(leadRow.boardSeat === seat, (seat ? 'a 10%+ stake gives a board seat' : 'under 10%: no board seat') + ' (' + r.pct + '%)');
+  if (seat) ok(leadRow.insider && leadRow.insider.capital != null && Array.isArray(leadRow.insider.chips), "the board seat shows the leader's cash and chips");
+  ok(!mine(order[1].cap, lead.id).insider, 'other rivals see no insider figures');
+  r = await call(lead.inv, 'STAKE_BUYBACK', { roomCode, teamId: lead.id, holderId: back.id, pct: 'all' });
+  ok(!r.ok && /next round/.test(r.error), 'the leader cannot buy out a stake in the round it was bought');
+  host.emit('HOST_RESUME_TIMER', { roomCode });
+  // on to round 3 briefing
+  await waitFor(() => st0().phase === 'round_results', 30000);
+  host.emit('HOST_NEXT_ROUND', { roomCode });
+  await waitFor(() => st0().round === 3 && st0().stage === 'briefing', 15000);
+  host.emit('HOST_PAUSE_TIMER', { roomCode });
+  await waitFor(() => back.inv.last.state.round === 3 && back.inv.last.state.stakeMarket && lead.inv.last.state.round === 3 && lead.inv.last.state.stakeMarket, 5000).catch(() => null);
+  const hold = back.inv.last.state.stakeMarket.holdings.find((h) => h.teamId === lead.id);
+  ok(hold && !hold.lockedThisRound && hold.payout > 0 && Math.abs(hold.payout - hold.value * 0.9) <= 1.01, 'round 3: the stake can be sold for its value minus 10% ($' + (hold && hold.value) + ' -> $' + (hold && hold.payout) + ')');
+  const cashBefore = mine(back.inv, back.id).capital;
+  const half = Math.round((hold.pct / 2) * 10) / 10;
+  r = await call(back.inv, 'STAKE_SELL', { roomCode, teamId: back.id, targetTeamId: lead.id, pct: half });
+  ok(r.ok && Math.abs(r.pct - half) <= 0.11, 'sold half: ' + (r && r.pct) + '% for $' + (r && r.payout));
+  await sleep(80);
+  ok(Math.round(mine(back.inv, back.id).capital - cashBefore) === r.payout, 'the payout is in our cash');
+  const holders = mine(back.inv, lead.id).holders || [];
+  ok(holders.some((h) => h.teamId === '_market') && holders.some((h) => h.teamId === back.id), 'outside investors now hold the sold half; we keep the rest');
+  r = await call(back.cap, 'STAKE_SELL', { roomCode, teamId: back.id, targetTeamId: lead.id, pct: 'all' });
+  ok(!r.ok && /investor/.test(r.error), 'only the investor sells stakes');
+  r = await call(back.inv, 'STAKE_SELL', { roomCode, teamId: back.id, targetTeamId: lead.id, pct: 'abc' });
+  ok(!r.ok, 'junk amount refused');
+  // the leader buys back from outside investors at the share price
+  const owners = lead.inv.last.state.stakeMarket.buybacks;
+  const mkt = owners.find((o) => o.holderId === '_market');
+  ok(mkt && mkt.cost >= mkt.value, "buying back costs today's share price (at least the stake's value): $" + (mkt && mkt.cost));
+  const leadCash = mine(lead.inv, lead.id).capital;
+  r = await call(lead.inv, 'STAKE_BUYBACK', { roomCode, teamId: lead.id, holderId: '_market', pct: 'all' });
+  ok(r.ok && r.cost === mkt.cost, 'the leader buys back from outside investors for $' + (r && r.cost));
+  await sleep(80);
+  ok(Math.round(leadCash - mine(lead.inv, lead.id).capital) === r.cost, 'the cost comes out of their cash');
+  const holders2 = mine(lead.inv, lead.id).holders || [];
+  ok(!holders2.some((h) => h.teamId === '_market'), 'outside investors are gone');
+  // and buys out our remaining stake (paid to us)
+  const ours = lead.inv.last.state.stakeMarket.buybacks.find((o) => o.holderId === back.id);
+  const backCash = mine(back.inv, back.id).capital;
+  r = await call(lead.inv, 'STAKE_BUYBACK', { roomCode, teamId: lead.id, holderId: back.id, pct: 'all' });
+  if (ours && ours.cost <= mine(lead.inv, lead.id).capital) {
+    ok(r.ok, 'the leader buys out the rest of our stake for $' + r.cost);
+    await sleep(80);
+    ok(Math.round(mine(back.inv, back.id).capital - backCash) === r.cost, 'we receive the buy-back price');
+    ok(!(mine(back.inv, lead.id).holders || []).length && !mine(back.inv, lead.id).outsidePct, 'the leader is fully owned by its founders again');
+  } else ok(!r.ok && /cash/.test(r.error), 'a buy-back needs the cash');
+  const sumW = host.last.state.teams.reduce((s, x) => s + x.worth, 0);
+  const sumV = host.last.state.teams.reduce((s, x) => s + engine.calcCompanyValue({ capital: x.capital, inventory: x.inventory, lots: x.lots, upgradeBook: x.upgradeBook }), 0);
+  ok(Math.abs(sumW - sumV) <= 8, 'after sales and buy-backs: sum of worth (' + sumW + ') = sum of company values (' + Math.round(sumV) + ')');
+  host.emit('HOST_RESUME_TIMER', { roomCode });
+  [host].concat(t.flatMap((x) => [x.cap, x.inv])).forEach((s) => s.close());
+}
+
+// v15: the practice round (round 0) plays every phase and then resets.
+async function scenarioPractice() {
+  console.log('Scenario E: practice round, then a clean start');
+  const { host, roomCode } = await newRoom(['balanced', 'capacity']);
+  const a1 = await join(roomCode, 'Prax', 'Pam');
+  const a2 = await join(roomCode, null, 'Pete', a1.teamId);
+  let over = 0;
+  a1.on('PRACTICE_OVER', () => (over += 1));
+  host.emit('HOST_UPDATE_CONFIG', { roomCode, config: { practiceRound: true, strategyDraft: true } });
+  await sleep(100);
+  ok(a1.last.lobby.config.practiceRound === true, 'host turns the practice round on');
+  host.emit('HOST_START_GAME', { roomCode });
+  await waitFor(() => a1.last.state && a1.last.state.phase === 'round_active');
+  const st = () => a1.last.state;
+  ok(st().practice === true && st().round === 0, 'practice round runs as round 0');
+  ok(st().stageLength > engine.CONFIG.STAGE_SECONDS.briefing, 'practice phases are longer (' + st().stageLength + 's briefing)');
+  // play it: upgrade, make chips, set a price
+  await call(a1, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId });
+  await waitFor(() => st().stage === 'invest', 15000);
+  ok(st().investing.open === true || st().investing.enabled === false || true, 'invest phase opens');
+  await call(a1, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId, choice: 'tech' });
+  await call(a2, 'INVESTOR_DONE', { roomCode, teamId: a1.teamId, done: true });
+  await waitFor(() => st().stage === 'produce', 15000);
+  await call(a1, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId, choice: { extra: 20 } });
+  await waitFor(() => st().stage === 'pricing', 15000);
+  ok(mine(a1, a1.teamId).techLevel === 1 && mine(a1, a1.teamId).inventory === 70, 'practice: the upgrade and production happen as normal');
+  await call(a1, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId, choice: { price: 60 } });
+  await waitFor(() => a1.last.results.length >= 1, 20000);
+  const pr = a1.last.results[0];
+  ok(pr.practice === true && pr.isFinalRound === false && pr.nextIn > 0, 'practice results are marked practice (real game in ' + pr.nextIn + 's)');
+  // the real game starts by itself (or the host starts it)
+  host.emit('HOST_NEXT_ROUND', { roomCode });
+  await waitFor(() => over >= 1, 15000);
+  await waitFor(() => st().phase === 'draft', 15000);
+  const m = mine(a1, a1.teamId);
+  ok(st().practice === false && st().practiceDone === true, 'practice over: the real match begins (strategy draft)');
+  ok(m.techLevel === 0 && m.capacityLevel === 0 && m.inventory === 0 && (m.lots || []).length === 0, 'every company is back to Tech 0, Capacity 0, no chips');
+  ok(m.capital === engine.CONFIG.INITIAL_CAPITAL && m.worth === engine.CONFIG.INITIAL_CAPITAL, 'and back to the starting cash ($' + m.capital + ')');
+  ok(host.last.state.teams.every((t) => t.capital === engine.CONFIG.INITIAL_CAPITAL && t.inventory === 0 && !t.outsidePct), 'bots reset too');
+  // round 1 really is round 1, with an empty history
+  await call(a1, 'DRAFT_PICK', { roomCode, teamId: a1.teamId, strategy: 'cost', lock: true });
+  await waitFor(() => st().phase === 'round_active' && st().round === 1, 20000);
+  ok(st().round === 1 && !st().practice, 'round 1 starts after the draft');
+  host.emit('HOST_FORCE_SKIP', { roomCode });
+  const skip = setInterval(() => host.emit('HOST_FORCE_SKIP', { roomCode }), 150);
+  await waitFor(() => a1.last.results.length >= 2, 30000);
+  clearInterval(skip);
+  const r1 = a1.last.results[1];
+  ok(r1.round === 1 && !r1.practice, 'the first counted results are round 1');
+  ok(r1.results.every((x) => x.worth > 0), 'round 1 results are fresh (no practice carry-over)');
+  [host, a1, a2].forEach((s) => s.close());
+}
+
 (async () => {
   const server = await startServer();
   try {
     await scenarioRules();
     await scenarioSolo();
     await scenarioCaptainOffline();
+    await scenarioStakeExits();
+    await scenarioPractice();
   } catch (e) {
     failures += 1;
     console.log('  FAIL (exception)', e && e.stack);

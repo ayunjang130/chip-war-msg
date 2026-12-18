@@ -12,12 +12,15 @@
 //   - nobody ever receives an event from a room they are not in
 //   - seats: never more than 4 per team, one socket per seat
 //   - every match reaches the final standings, worth adds up
+//   - v15: students also hold chips back by batch, sell stakes and buy
+//     shares back; the second room plays a practice round first
 //
 // Usage: node tools/load-test.js         (MSX_TIME_SCALE=0.25 by default)
 'use strict';
 const path = require('path');
 const { spawn } = require('child_process');
 const { io } = require('socket.io-client');
+const engine = require(path.join(__dirname, '..', 'engine'));
 
 const PORT = 4100 + Math.floor(Math.random() * 400);
 const URL = 'http://localhost:' + PORT;
@@ -379,9 +382,19 @@ async function fullClass() {
           continue;
         }
         if (stage === 'briefing' || stage === 'invest') {
-          if (st.amInvestor && st.stakeMarket && st.stakeMarket.open && rand() < 0.35) {
-            const t = pick(st.stakeMarket.targets);
-            call(d, 'STAKE_BUY', { roomCode: d.room, teamId: d.teamId, targetTeamId: t.teamId, amount: pick([50, 100, 500, 1000, 2500, 1e9, 'abc']) });
+          const m = st.stakeMarket;
+          if (st.amInvestor && m && m.open && rand() < 0.35) {
+            const r2 = rand();
+            if (r2 < 0.2 && (m.holdings || []).length) {
+              const h = pick(m.holdings);
+              call(d, 'STAKE_SELL', { roomCode: d.room, teamId: d.teamId, targetTeamId: h.teamId, pct: pick(['all', h.pct / 2, 0, -3, 'abc', 1e9]) });
+            } else if (r2 < 0.35 && (m.buybacks || []).length) {
+              const o = pick(m.buybacks);
+              call(d, 'STAKE_BUYBACK', { roomCode: d.room, teamId: d.teamId, holderId: pick([o.holderId, o.holderId, 'nobody', 42]), pct: pick(['all', 5, 'x']) });
+            } else {
+              const t = pick(m.targets);
+              call(d, 'STAKE_BUY', { roomCode: d.room, teamId: d.teamId, targetTeamId: t.teamId, amount: pick([50, 100, 500, 1000, 2500, 1e9, 'abc']) });
+            }
             if (rand() < 0.3) d.emit('INVESTOR_DONE', { roomCode: d.room, teamId: d.teamId, done: true }, () => {});
             continue;
           }
@@ -395,7 +408,9 @@ async function fullClass() {
             ? pick(['none', 'tech', 'capacity', 'both'])
             : stage === 'produce'
               ? { extra: pick([0, 20, 40, 60, 999999, '30', -4]) }
-              : { price: pick([40, 45, 48, 50, 55, 60, 999999, '52']), qty: pick(['all', 'all', 30, 100000]) };
+              : rand() < 0.5
+                ? { price: pick([40, 45, 48, 50, 55, 60, 999999, '52']), qty: pick(['all', 'all', 30, 100000]) }
+                : { price: pick([44, 52, 61, 95, 120]), sell: (me.lots || []).reduce((o, l) => ((o[l.tech] = pick(['all', 0, Math.floor(l.units / 2), l.units + 50, 'junk'])), o), {}) };
         if (rand() < 0.65) call(d, 'TEAM_PICK', { roomCode: d.room, teamId: d.teamId, choice });
         else if (st.amCaptain && rand() < 0.5) {
           const r = await call(d, 'STAGE_CONFIRM', { roomCode: d.room, teamId: d.teamId });
@@ -447,7 +462,7 @@ async function fullClass() {
   })();
 
   host.emit('HOST_START_GAME', { roomCode: code });
-  host2.emit('HOST_UPDATE_CONFIG', { roomCode: code2, config: { strategyDraft: false } });
+  host2.emit('HOST_UPDATE_CONFIG', { roomCode: code2, config: { strategyDraft: false, practiceRound: true } });
   host2.emit('HOST_START_GAME', { roomCode: code2 });
   stats.t0 = Date.now();
   stats.stateMsgs = 0;
@@ -464,6 +479,7 @@ async function fullClass() {
   setTimeout(() => host.emit('HOST_FORCE_SKIP', { roomCode: code }), 14000);
   try {
     await waitFor(() => host.last.over, 600000, 200);
+    await waitFor(() => host2.last.over, 240000, 200); // the room with a practice round runs one round longer
   } catch (e) {
     problems.push('match did not finish: ' + e.message + ' (phase ' + (host.last.state && host.last.state.phase) + ', round ' + (host.last.state && host.last.state.round) + ')');
   }
@@ -479,9 +495,16 @@ async function fullClass() {
     ok(over.leaderboard.length === TEAMS, 'final standings list all ' + TEAMS + ' companies');
     const sw = over.leaderboard.reduce((s, t) => s + t.worth, 0);
     const so = over.leaderboard.reduce((s, t) => s + t.ownValue, 0);
-    ok(Math.abs(sw - so) <= over.leaderboard.length, 'worth adds up to company value (' + sw + ' vs ' + so + ')');
+    const sm = over.leaderboard.reduce((s, t) => s + (t.marketValue || 0), 0);
+    ok(Math.abs(sw + sm - so) <= 2 * over.leaderboard.length, 'worth + outside investors\' part adds up to company value (' + sw + ' + ' + sm + ' vs ' + so + ')');
     ok(over.leaderboard.every((t, i, a) => i === 0 || a[i - 1].worth >= t.worth), 'ranked by worth');
+    const rows = (over.history || []).flatMap((h) => h.results.map((x) => ({ x, h })));
+    ok(rows.length > 0 && rows.every(({ x, h }) => x.price <= engine.calcPriceCeiling(x.techLevel, h.params)), "every price within Apple's ceiling for its Tech");
+    ok(rows.every(({ x }) => (x.batches || []).reduce((s, b) => s + b.units, 0) === x.quantitySold), 'batch sales add up to chips sold, every round');
   }
+  const over2 = host2.last.over;
+  ok(!!over2, 'the second room (practice round first) also finishes');
+  if (over2) ok((over2.history || []).length === 6 && over2.history.every((h) => !h.practice) && over2.history[0].round === 1, 'its practice round is not in the history (6 counted rounds)');
   const hs = host.last.state;
   if (hs) {
     ok(hs.teams.every((t) => t.members.length <= 4), 'never more than 4 seats in a company');

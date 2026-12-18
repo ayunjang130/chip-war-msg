@@ -342,7 +342,7 @@
   //   const s = settler(4000);
   //   s.observe(id, price, { final, ignore }) -> { value, changed, at }
   //   s.get(id) -> last settled value (or null)
-  const SETTLE_MS = 4000;
+  const SETTLE_MS = 2000;
   function settler(holdMs) {
     const hold = holdMs == null ? SETTLE_MS : holdMs;
     let st = {};
@@ -369,6 +369,18 @@
       },
       get(id) {
         return st[id] ? st[id].settled : null;
+      },
+      // ms until the next waiting price is due to show (null if none)
+      nextDue() {
+        const now = Date.now();
+        let best = null;
+        Object.keys(st).forEach((id) => {
+          const s = st[id];
+          if (s.pending === s.settled) return;
+          const d = Math.max(0, s.since + hold - now);
+          if (best == null || d < best) best = d;
+        });
+        return best;
       },
       reset() {
         st = {};

@@ -207,12 +207,23 @@
 
   function applyConfigToInputs(config) {
     if (!config) return;
+    document.querySelectorAll('input[name="game-mode"]').forEach((r) => (r.checked = r.value === (config.practiceRound ? 'practice' : 'play')));
+    $('btn-start-label').textContent = config.practiceRound ? 'Start the practice round' : 'Ring the opening bell';
     if (document.activeElement !== $('cfg-maxteams')) $('cfg-maxteams').value = config.maxTeams;
     $('cfg-lockbonus').checked = config.lockBonus !== false;
     $('cfg-draft').checked = config.strategyDraft !== false;
     $('team-max').textContent = config.maxTeams;
   }
   $('cfg-maxteams').addEventListener('input', (e) => (e.target.value = e.target.value.replace(/[^\d]/g, '').slice(0, 1)));
+  // the start mode saves at once (it changes what the start button does)
+  document.querySelectorAll('input[name="game-mode"]').forEach((r) =>
+    r.addEventListener('change', () => {
+      const practiceRound = r.value === 'practice' && r.checked;
+      $('btn-start-label').textContent = practiceRound ? 'Start the practice round' : 'Ring the opening bell';
+      hostAct('HOST_UPDATE_CONFIG', { config: { practiceRound } });
+      flash('config-saved-hint', practiceRound ? 'Practice round on' : 'Practice round off');
+    })
+  );
   function flash(id, text) {
     $(id).textContent = text;
     setTimeout(() => ($(id).textContent = ''), 2200);
@@ -221,7 +232,8 @@
     const n = Number($('cfg-maxteams').value);
     const maxTeams = Number.isFinite(n) && n > 0 ? Math.max(3, Math.min(8, Math.round(n))) : 8;
     $('cfg-maxteams').value = maxTeams;
-    hostAct('HOST_UPDATE_CONFIG', { config: { maxTeams, lockBonus: $('cfg-lockbonus').checked, strategyDraft: $('cfg-draft').checked } });
+    const practiceRound = !!document.querySelector('input[name="game-mode"][value="practice"]:checked');
+    hostAct('HOST_UPDATE_CONFIG', { config: { maxTeams, practiceRound, lockBonus: $('cfg-lockbonus').checked, strategyDraft: $('cfg-draft').checked } });
     flash('config-saved-hint', n !== maxTeams ? 'Saved (max teams is 3 to 8)' : 'Saved');
   });
 
@@ -334,7 +346,8 @@
     setHTML($('round-track'), html);
   }
   function renderLiveTable(payload) {
-    $('live-round').textContent = payload.round;
+    $('live-round').textContent = payload.practice ? 'Practice' : payload.round;
+    $('live-round-of').hidden = !!payload.practice;
     renderRoundTrack(payload.round, payload.phase);
     $('live-mp').textContent = payload.marketPrice ? Math.round(payload.marketPrice) : '—';
     if (payload.totalDemand != null) $('live-demand').textContent = Number(payload.totalDemand).toLocaleString('en-US');
@@ -358,7 +371,7 @@
           ? '<span class="ready-tag' + (t.ready ? ' on' : '') + '">' + (t.ready ? 'Ready' : 'Deciding') + '</span>' + props
           : (t.lockBonus ? '<span class="lock-bonus">' + t.lockBonus + '%</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span>' + props) + '</td>' +
         '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? money2(t.unitCost) : '—') + '</td>' +
-        '<td>' + (t.producedThisRound || 0) + (t.extraProduction ? ' + ' + t.extraProduction : '') + '</td>' +
+        '<td>' + (t.madeThisRound ? (t.producedThisRound || 0) + ' made' : '50' + (t.extraProduction ? ' + ' + t.extraProduction : '') + '<span class="muted"> planned</span>') + '</td>' +
         '<td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
         '<td class="' + (t.capital < 0 ? 'profit-neg' : '') + '">' + (t.capital != null ? money(t.capital) : '—') + '</td>' +
         '<td title="Company ' + money(t.companyValue) + (t.outsidePct ? ', ' + t.outsidePct + '% owned by investors' : '') + '">' + money(t.worth) + '</td>' +
@@ -430,9 +443,14 @@
 
   function renderRoundResults(payload) {
     Sound.results();
-    $('res-round').textContent = payload.round;
-    $('next-round-hint').textContent = payload.isFinalRound ? 'That was the last round. Final standings are coming up.' : 'Otherwise the next round starts by itself in about 20 seconds.';
+    $('res-round-label').innerHTML = payload.practice ? 'Practice round results <span class="muted">(not counted)</span>' : 'Round <span id="res-round">' + payload.round + '</span> results';
+    $('next-round-hint').textContent = payload.practice
+      ? 'Next, every company resets to the start and the real game begins by itself in about ' + (payload.nextIn || 30) + ' seconds.'
+      : payload.isFinalRound
+        ? 'That was the last round. Final standings are coming up.'
+        : 'Otherwise the next round starts by itself in about 20 seconds.';
     $('btn-next-round').style.display = payload.isFinalRound ? 'none' : '';
+    $('btn-next-round-label').textContent = payload.practice ? 'Start the real game now' : 'Start next round now';
     const body = $('live-results-body');
     body.innerHTML = '';
     payload.results.forEach((r, i) => {
@@ -726,6 +744,11 @@
   onRoom('ROUND_RESULT', (payload) => {
     renderRoundResults(payload);
     routeScreen('round_results');
+  });
+  onRoom('PRACTICE_OVER', () => {
+    lastHistory = [];
+    lastCandles = null;
+    lastLockByTeam = {};
   });
   onRoom('GAME_OVER', (payload) => {
     renderGameOver(payload);

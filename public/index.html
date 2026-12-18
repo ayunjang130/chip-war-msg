@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta name="google-site-verification" content="Hb3k9fILxcki8wjbJ0ERbAe5ZuOpg2hgu39dzsWBI0E" />
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>MSX — Model Semiconductor Exchange</title>
@@ -32,7 +31,7 @@
   <div class="stat"><div class="k">Room</div><div class="v mono" id="bar-room" style="font-family:var(--mono); letter-spacing:.1em;">—</div></div>
   <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="hdr-round">1</span><small> / <span id="hdr-total-rounds">6</span></small></div><div class="round-track" id="round-track"></div></div>
   <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="hdr-timer">3:00</div></div>
-  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price <i class="info-tip" data-tip="The average price Apple actually paid last round, weighted by units sold. Apple never pays more than its max price (the Cap shown under your price).">i</i></div><div class="v">$<span id="hdr-mp">—</span></div></div>
+  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price <i class="info-tip" data-tip="The average price Apple actually paid per chip last round. Apple's top price depends on a chip's Tech: $90 for Tech 0, about 10% more for each Tech level, and the news can move it.">i</i></div><div class="v">$<span id="hdr-mp">—</span></div></div>
   <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple demand <i class="info-tip" id="tip-demand" data-tip="Apple buys this many chips in total this round from one shared pool, best-scoring sellers first. It moves live: the cheaper the average price on the board, the more Apple buys.">i</i></div><div class="v" id="hdr-demand">—</div></div>
   <div class="spacer"></div>
   <div class="stat" style="border-left:1px solid var(--line-soft);"><div class="k"><span class="icon-slot" data-icon="users"></span><span id="bar-me-name">—</span></div><div class="v" id="hdr-me">—</div></div>
@@ -228,6 +227,7 @@
       <div class="st-step" data-stage="settlement"><span class="st-n">5</span><span class="st-l">Settlement</span></div>
       <div class="st-bar"><span id="st-bar-fill"></span></div>
     </nav>
+    <div class="practice-strip" id="practice-strip" hidden></div>
     <div id="shock-loading" class="shock-loading" style="display:none;"><span class="spin"></span>Reading this round's market news…</div>
     <div id="shock-banner" class="news-strip">
       <div class="category-tag" id="shock-tag">MARKET</div>
@@ -241,7 +241,7 @@
       <div class="col-market">
         <div class="panel" id="panel-live">
           <div class="panel-head">
-            <h3><span class="icon-slot" data-icon="trending"></span>Live price action <i class="info-tip" data-tip="Each company's price through the Pricing phase. Red if it rose, blue if it fell. A new price shows once it has held for 4 seconds, or at once when the company locks in.">i</i></h3>
+            <h3><span class="icon-slot" data-icon="trending"></span>Live price action <i class="info-tip" data-tip="Each company's price through the Pricing phase. Red if it rose, blue if it fell. A new price shows once it has held for 2 seconds, or at once when the company locks in.">i</i></h3>
             <span class="live-badge"><span class="dot"></span>Live</span>
           </div>
           <div class="live-board" id="live-board"></div>
@@ -271,6 +271,7 @@
           <div class="pos-strip" id="pos-strip"></div>
           <div class="stake-panel" id="stake-panel" hidden></div>
           <div class="decide" id="decide">
+            <div class="inv-panel" id="inv-panel" hidden aria-label="Your chips"></div>
             <div class="dc-options" id="dc-options" role="group" aria-label="Options"></div>
             <form class="dc-custom" id="dc-custom" novalidate hidden>
               <span class="dc-custom-label" id="dc-custom-label">Or enter your own</span>
@@ -334,6 +335,8 @@
         <div><div class="k">Team worth</div><div class="v" id="res-my-worth">—</div></div>
       </div>
     </div>
+    <div class="practice-strip" id="res-practice" hidden></div>
+    <p class="res-batches" id="res-batches" hidden></p>
     <div class="news-strip" id="res-shock-banner">
       <div class="category-tag" id="res-shock-tag">MARKET</div>
       <div class="title" id="res-shock-title">—</div>

@@ -7,6 +7,45 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v15 — chips by batch, Apple's top price by Tech, more ways to invest, practice round
+
+**The bug that started it.** Chips made at Tech 1 and chips made after an upgrade were one pool, sold at today's Tech premium. A cross-check of everything that touches chips, prices or upgrades found more of the same kind:
+
+1. Older chips sold at the new Tech's price (stock was one pool).
+2. Every upgrade revalued the chips in stock: Tech up made unsold chips worth more, Capacity up made them worth less.
+3. The automatic 50 chips were made at the start of the round, at the old Tech and cost, and then sold at the new Tech's price after an upgrade in the same round.
+4. Apple's flat $90 limit squeezed high-Tech chips: a Tech 5 chip at $90 was a $60 deal, so a Tech 5 team had no room to charge for its quality.
+5. The price presets ignored Tech: "Market price" for a Tech 5 team was the Tech 0 going rate, so it undersold.
+6. "Market price" was a plain average of offers; it is now what Apple actually paid per chip.
+7. Capacity never added volume that mattered: 100 chips at normal cost at Capacity 0 against about 78 sold a round, so nobody ever used overtime (0% of company-rounds).
+8. Found by the new tests before release: buying out another company's stake crashed the request; using a teammate's pricing proposal dropped its batch choice; the round-credit and draft lists drew one update late (and could show "undefined").
+
+**Chips by batch.** `team.lots = [{ tech, units, salvage, cost, first, last }]`. A chip keeps the Tech it was made at, and its value for worth (half its normal making cost then). The whole run (automatic 50 + extra) is made when the Produce phase ends, after this round's upgrades, and paid then. In Pricing each player sees **Your chips**: one row per batch with − / + / All / Keep; the price is for chips of your current Tech, and an older batch goes at the same deal for Apple (price × its Tech value ÷ yours), so Apple sees one offer per company. When Apple buys less than is offered, it takes the same share of every batch. Results list what each batch sold for.
+
+**Apple's top price by Tech.** One deal limit for everyone: a $90 deal, so the sticker limit is $90 × (1 + 10% × Tech): $90, $99, $108, $117, $126, $135. Five news events move it for a round (Budget Slack, Rush Order and Emergency Restock up to +25%; Chip Glut and Apple's Value Push down to −15%). The game shows the limit for your chips; prices above it are clamped with a note.
+
+**Capacity.** 60 chips at normal cost at Capacity 0, +30 per level (was 100, +50), most output 1.5× that, overtime at 1.5× cost. Tech is the margin plan, Capacity the volume plan.
+
+**Investing.** From the round after buying, an investor can **sell** a stake to outside investors for its value now minus a 10% fee. A company can **buy back** its shares from any owner at today's share price (what a new investor would pay; never less than the stake's value), with cash. Owning 10% or more gives a **board seat**: that company's cash, chips and live plans in the hidden phases (not its sealed final price). Team worths plus what outside investors hold always equal total company value. Bots sell stakes in companies that stopped growing and buy back when it pays.
+
+**Practice round.** The host picks **Play** or **Practice first**. Practice is round 0: longer phases (45/55/50/65 s), calm news, the guide on (even if switched off), stakes open. Results are marked practice; then every company resets (cash, chips, upgrades, stakes, history; chat kept) and the real match starts with the draft or round 1. After a practice round, round 1 uses the short guide.
+
+**Also.** A new price shows on the live charts after holding 2 s (was 4). All sounds redone with Web Audio (soft attacks, FM bells and mallets, filtered-noise clicks, a short room reverb on a compressed bus; no square or sawtooth waves), measured offline for level and for small speakers. The Analyst knows batches, the ceiling and the new stake moves.
+
+**Balance (simulated, 400 matches each unless noted).**
+
+| | v15 |
+|---|---|
+| Market price by round | $50.5–51.0, sell-through 86–87% |
+| Overtime used | 1–2% of company-rounds (was 0%) |
+| Last after round 2 finishes top-2: stakes off / on | 27% / 35% |
+| Rank after round 2 vs final (Spearman): stakes off / on | 0.31 / 0.16 |
+| Strategy cards win share (fair 25%) | Cash Reserve 22%, Innovator 25%, Mass Producer 28% |
+| Bot styles, 1,200 matches (fair 25%) | capacity-minded 30% (v14.1: 28%), balanced 24.5%, tech-minded 21%; mean worth within 0.5% |
+| Scripted exploits vs bots | max price, dumping, Tech rush, flooding, hoarding: 0–1% wins |
+
+**Tests.** `tools/engine-tests.js` 45,578 checks (ceiling, batches, split fuzz, stake exits and the value identity); `tools/match-test.js` 130 checks including selling stakes, buy-backs and the practice reset; `tools/load-test.js` 66 checks with 32 players (now also batch offers, stake sales and buy-backs with junk input, and a practice-round room): server 3.7% of one core, about the same data per device as v14.1.
+
 ## v14.1 — stable with a full class (32 players, each on their own device)
 
 **What was wrong (all reproduced in tests before fixing).**

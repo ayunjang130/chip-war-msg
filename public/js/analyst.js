@@ -26,18 +26,19 @@
   // ------------------------------------------------------------------
   const KB = {
     goal: '<p>The team with the highest <b>team worth</b> after round 6 wins.</p><ul><li>Your company: cash + unsold chips at half their making cost + half of what you paid for upgrades.</li><li>Plus the value of any stakes you hold in other companies.</li><li>Minus the slice outside investors own of yours.</li></ul><p>Debt counts against you, and costs 5% interest a round.</p>',
-    phases: '<p>Every round has four phases, each with a fixed clock:</p><ul><li><b>Briefing</b> (30s): read the news; investors may buy stakes.</li><li><b>Invest</b> (40s): Tech or Capacity upgrades. Hidden until the phase ends.</li><li><b>Produce</b> (35s): 50 chips are made automatically; choose extra. Hidden until the phase ends.</li><li><b>Pricing</b> (50s): set your price in the open, then lock in. The last 15 seconds are sealed.</li></ul><p>A phase ends early only when every company has confirmed it.</p>',
+    phases: '<p>Every round has four phases, each with a fixed clock:</p><ul><li><b>Briefing</b> (30s): read the news; investors may buy stakes.</li><li><b>Invest</b> (40s): Tech or Capacity upgrades. Hidden until the phase ends.</li><li><b>Produce</b> (35s): choose how many extra chips to make on top of the automatic 50. Your fab makes them all when this phase ends. Hidden until then.</li><li><b>Pricing</b> (50s): set your price in the open, then lock in. The last 15 seconds are sealed.</li></ul><p>A phase ends early only when every company has confirmed it.</p>',
     team: '<ul><li><b>Captain</b> (whoever created the team): confirms every decision. If they go offline, the next player online stands in.</li><li><b>Investor</b> (the second player, or whoever the captain names): from round 2, buys stakes in companies ahead. Only when every company has 2+ players.</li><li><b>Everyone</b>: tap options to propose them; they show up in the team chat with a Use button for the captain.</li></ul><p>If time runs out, the captain\u2019s pick counts; with no pick, the most-proposed option.</p>',
-    draft: '<ul><li><b>Cash Reserve</b>: +$1,100. Flexible: upgrade later, survive a bad round, or buy stakes.</li><li><b>Innovator</b>: start at Tech 1. Apple values your chips 10% more from round one; each chip costs $2 more.</li><li><b>Mass Producer</b>: start at Capacity 1 + $100. Chips $1 cheaper and 50 more at normal cost.</li></ul><p>In thousands of simulated matches each card wins about as often as the others. Pick the one that suits your plan.</p>',
-    split: '<p>Apple orders about 70 chips per company (the news can change that), more when prices on the board are low and fewer when they are high.</p><p>It splits the order by <b>deal</b>: your price, made cheaper in Apple\u2019s eyes by Tech (10% of value per level) and by an early lock-in (3%, 2%, 1%). A better deal wins a bigger slice, but nobody takes everything: 10% cheaper wins roughly a third more.</p><p>A company that runs out of chips passes the rest of its slice to the others. Apple never pays more than $90.</p>',
-    tech: '<p>Each Tech level makes Apple value your chip 10% more (the news can change that), so the same price is a better deal. But each chip costs $2 more to make.</p><p>Tech pays when you sell a lot at a good price. It does not help the chips you fail to sell.</p>',
-    capacity: '<p>Each Capacity level: every chip costs $1 less to make, and you can make 50 more chips a round at normal cost (beyond that, overtime costs 1.5\u00d7, up to 1.5\u00d7 your normal output).</p><p>Capacity pays when you make and sell many chips.</p>',
-    cost: '<p>A chip costs $15 to make, +$2 per Tech level, -$1 per Capacity level (the news can move this). The automatic 50 chips are paid at the start of each round. Extra chips are paid when the round ends; past your normal capacity they cost 1.5\u00d7.</p>',
-    unsold: '<p>Unsold chips stay in stock for next round. For team worth they count at <b>half</b> of what they cost to make, so making far more than you can sell loses money.</p>',
+    draft: '<ul><li><b>Cash Reserve</b>: +$1,100. Flexible: upgrade later, survive a bad round, or buy stakes.</li><li><b>Innovator</b>: start at Tech 1. Apple values your chips 10% more from round one; each chip costs $2 more.</li><li><b>Mass Producer</b>: start at Capacity 1 + $100. Chips $1 cheaper and 30 more a round at normal cost.</li></ul><p>In thousands of simulated matches each card wins about as often as the others. Pick the one that suits your plan.</p>',
+    split: '<p>Apple orders about 70 chips per company (the news can change that), more when prices on the board are low and fewer when they are high.</p><p>It splits the order by <b>deal</b>: your price, made cheaper in Apple\u2019s eyes by Tech (10% of value per level) and by an early lock-in (3%, 2%, 1%). A better deal wins a bigger slice, but nobody takes everything: 10% cheaper wins roughly a third more.</p><p>A company that runs out of chips passes the rest of its slice to the others.</p><p>Apple has a top price, and it depends on the chip: <b>$90 for Tech 0</b>, about 10% more per Tech level ($99, $108, $117, $126, $135 for Tech 5). The news can move it. It is the same deal limit for everyone: the most Apple pays for a chip, valued by its Tech.</p>',
+    tech: '<p>Each Tech level makes Apple value the chips you make <b>from now on</b> 10% more (the news can change that), so the same deal is worth a higher price, and Apple\u2019s top price rises with it. Each chip costs $2 more to make.</p><p>Chips already in stock keep the Tech they were made at. Tech pays when you keep selling a lot at a good price.</p>',
+    capacity: '<p>At Capacity 0 your fab makes up to <b>60 chips</b> a round at normal cost. Each Capacity level adds <b>30 more</b> at normal cost and makes every chip $1 cheaper. Beyond normal output, overtime chips cost 1.5\u00d7, up to 1.5\u00d7 your normal output.</p><p>Capacity pays when you make and sell many chips: it is the volume plan, Tech is the margin plan.</p>',
+    cost: '<p>A chip costs $15 to make, +$2 per Tech level, -$1 per Capacity level (the news can move this). Your fab makes this round\u2019s chips (the automatic 50 plus any extra) when the Produce phase ends, after upgrades, and pays for them then. Past your normal capacity they cost 1.5\u00d7.</p>',
+    unsold: '<p>Unsold chips stay in stock for next round, each batch keeping the Tech it was made at. For team worth they count at <b>half</b> of what they cost to make, so making far more than you can sell loses money.</p><p>In Pricing you choose which batches to offer. Your price is for your newest chips; older ones go at the same value for Apple, so for less.</p>',
+    batches: '<p>Your chips are kept by batch, by the Tech they were made at (see <b>Your chips</b> on your screen).</p><ul><li>Your price is for chips of your current Tech. An older batch is offered at the same deal for Apple: price \u00d7 its Tech value \u00f7 yours. A Tech 1 chip next to your Tech 3 price of $72 goes for about $66.</li><li>If Apple buys less than you offer, it takes the same share of every batch you offer.</li><li>Use \u2212 and + to keep a batch back for later.</li></ul>',
     debt: '<p>You can spend into debt for upgrades, down to -$3,000 cash. Debt costs 5% interest at the start of each round, and counts against team worth.</p>',
     lockbonus: '<p>The first three companies to lock in get a better deal in Apple\u2019s eyes: 3%, 2% and 1%. Locking early also shows your price to everyone who has not locked yet, so they can react.</p>',
     sealed: '<p>In the last 15 seconds of Pricing the board is sealed: rivals\u2019 figures freeze, and changes made now stay hidden until the results.</p>',
-    stakes: '<p>From round 2, a company\u2019s investor can buy new shares in any company worth more than theirs, in the Briefing and Invest phases.</p><ul><li>The cash goes <b>into</b> that company: they can spend it.</li><li>Your stake\u2019s value counts toward your team worth until the end; stakes cannot be sold.</li><li>The price is the company\u2019s value plus twice its last profit, plus 20%: you pay for growth, so a stake pays off only if they keep growing.</li><li>Limits: $100 to $2,000 a round per investor; one investor may own up to 25%; outsiders together up to 49%.</li></ul>',
+    stakes: '<p>From round 2, a company\u2019s investor can buy new shares in any company worth more than theirs, in the Briefing and Invest phases.</p><ul><li>The cash goes <b>into</b> that company: they can spend it. Your stake\u2019s value counts toward your team worth.</li><li>The price is the company\u2019s value plus twice its last profit, plus 20%: you pay for growth, so a stake pays off only if they keep growing.</li><li><b>Sell</b>: from the round after you buy, you can sell a stake to outside investors for what it is worth now, minus a 10% fee.</li><li><b>Buy back</b>: a company can buy its own shares back from any owner at today\u2019s share price (what a new investor would pay), with its cash.</li><li><b>Board seat</b>: own 10% or more of a company and you see its cash, chips and plans as they make them (not its sealed final price).</li><li>Limits: $100 to $2,000 a round per investor; one investor may own up to 25%; outsiders together up to 49%.</li></ul>',
     contrib: '<p>Credit points: an idea the team went with (3), a captain\u2019s confirmation (1), buying a stake that round (3), and chatting (a little, capped per round). They show who drove the decisions; they don\u2019t change the score.</p>'
   };
 
@@ -73,47 +74,76 @@
   function salvage(me) {
     return E.calcSalvageValue(me.techLevel, me.capacityLevel);
   }
+  function techFactor(st, t) {
+    const tp = st && st.params && st.params.techPremium != null ? st.params.techPremium : 0.1;
+    return 1 + tp * (t || 0);
+  }
+  // The batches on offer now: [{ tech, units, salvage }] (your sell plan)
+  function offeredLots(me) {
+    const lots = me.lots || [];
+    if (!lots.length) return [{ tech: me.techLevel, units: me.sellable != null ? me.sellable : me.inventory, salvage: salvage(me) }];
+    return lots.map((l) => ({ tech: l.tech, units: me.sell && me.sell[l.tech] != null ? Math.min(l.units, me.sell[l.tech]) : l.units, salvage: l.salvage })).filter((l) => l.units > 0);
+  }
+  // The going rate for a standard (Tech 0) chip on the board now.
+  function marketDeal(st) {
+    const rivals = st.teams.filter((t) => t.teamId !== st.myTeamId && t.price > 0);
+    if (!rivals.length) return st.marketPrice > 0 ? st.marketPrice : 50;
+    return rivals.reduce((s, t) => s + t.price / techFactor(st, t.techLevel), 0) / rivals.length;
+  }
 
   // Price scan: what each price would bring if rivals stay as shown.
   function priceScan(st) {
     const me = meOf(st);
-    const sell = me.sellable != null ? me.sellable : me.inventory;
+    const lots = offeredLots(me);
+    const sell = lots.reduce((s, l) => s + l.units, 0);
+    // older batches go at the same deal, so the average price a chip brings
+    // is price x (offered-weighted Tech value / yours)
+    const fT = techFactor(st, me.techLevel);
+    const avgF = sell ? lots.reduce((s, l) => s + l.units * techFactor(st, l.tech), 0) / sell / fT : 1;
+    const sv = sell ? lots.reduce((s, l) => s + l.units * l.salvage, 0) / sell : salvage(me);
     const lo = Math.max(1, Math.ceil(me.unitCost || 1));
     const hi = st.maxPrice || 90;
-    const keep = st.round >= (st.totalRounds || 6) ? salvage(me) : Math.max(salvage(me), Math.min((me.unitCost || 15) * 0.7, 25));
+    const keep = st.round >= (st.totalRounds || 6) ? sv : Math.max(sv, Math.min((me.unitCost || 15) * 0.7, 25));
     const rows = [];
     for (let p = lo; p <= hi; p += 1) {
-      const r = previewFor(st, { [me.teamId]: { price: p, offerAll: true } })[me.teamId];
+      const r = previewFor(st, { [me.teamId]: { price: p, sellable: sell, offerAll: true } })[me.teamId];
       if (!r) continue;
-      const value = p * r.predictedSold + keep * (sell - r.predictedSold);
-      rows.push({ p, sold: r.predictedSold, share: r.share, revenue: p * r.predictedSold, value });
+      const revenue = Math.round(p * avgF * r.predictedSold);
+      const value = revenue + keep * (sell - r.predictedSold);
+      rows.push({ p, sold: r.predictedSold, share: r.share, revenue, value });
     }
     rows.sort((a, b) => b.value - a.value);
-    return { rows, sell, keep };
+    return { rows, sell, keep, older: avgF < 0.999 };
   }
   // Production: expected sales for each extra amount, rivals assumed to bring
   // what they had plus last round's extra run.
   function productionScan(st) {
     const me = meOf(st);
-    const price = Math.round(st.marketPrice > 0 ? st.marketPrice : 50);
+    const AUTO = (C && C.MIN_PRODUCTION) || 50;
+    // price near the market's going rate for a chip of your Tech
+    const price = Math.min(st.maxPrice || 90, Math.round(marketDeal(st) * techFactor(st, me.techLevel)));
     const maxE = me.maxExtraProduction || 0;
     const steps = [];
     for (let x = 0; x <= maxE; x += Math.max(10, Math.round(maxE / 8 / 10) * 10 || 10)) steps.push(x);
     if (steps[steps.length - 1] !== maxE) steps.push(maxE);
-    const normalLeft = Math.max(0, (me.standardCapacity || 0) - (me.producedThisRound || 0));
+    // the run (automatic 50 + extra) is made when Produce ends
+    const made = !!me.madeThisRound;
+    const normalLeft = Math.max(0, (me.standardCapacity || 0) - (made ? me.producedThisRound || 0 : AUTO));
     const cost = (x) => Math.min(x, normalLeft) * me.unitCost + Math.max(0, x - normalLeft) * me.unitCost * 1.5;
     const sv = salvage(me);
+    const base = me.sellable != null ? me.sellable : (me.inventory || 0) + (made ? 0 : AUTO);
     const overrides = {};
     st.teams.forEach((t) => {
       if (t.teamId === me.teamId) return;
-      const lastExtra = Math.max(0, (t.lastMade || 50) - 50);
-      overrides[t.teamId] = { sellable: (t.inventory || 0) + lastExtra, offerAll: true };
+      const lastExtra = Math.max(0, (t.lastMade || AUTO) - AUTO);
+      const rivalBase = t.sellable != null ? t.sellable : (t.inventory || 0) + AUTO;
+      overrides[t.teamId] = { sellable: rivalBase + lastExtra, offerAll: true };
     });
     const out = steps.map((x) => {
-      const o = Object.assign({}, overrides, { [me.teamId]: { sellable: me.inventory + x, price, offerAll: true } });
+      const o = Object.assign({}, overrides, { [me.teamId]: { sellable: base + x, price, offerAll: true } });
       const r = previewFor(st, o)[me.teamId] || { predictedSold: 0 };
-      const unsold = me.inventory + x - r.predictedSold;
-      return { x, sold: r.predictedSold, profit: price * r.predictedSold - cost(x) + unsold * sv - me.inventory * sv };
+      const unsold = base + x - r.predictedSold;
+      return { x, sold: r.predictedSold, profit: price * r.predictedSold - cost(x) + unsold * sv - base * sv };
     });
     const best = out.slice().sort((a, b) => b.profit - a.profit)[0];
     return { out, best, price };
@@ -133,13 +163,15 @@
     if (kind === 'tech') {
       const premium = (st.params && st.params.techPremium) || 0.1;
       const t = me.techLevel || 0;
-      const priceLift = price * ((1 + premium * (t + 1)) / (1 + premium * t) - 1);
+      const cap = E.calcPriceCeiling ? E.calcPriceCeiling(t + 1, st.params || {}) : Infinity;
+      const priceLift = Math.max(0, Math.min(price * (1 + premium * (t + 1)) / (1 + premium * t), cap) - price);
       gain = sold * priceLift - made * 2;
       how = 'Apple would pay about <b>' + money(priceLift) + '</b> more a chip for the same slice (' + sold + ' chips), while every chip you make costs $2 more.';
     } else {
-      const overtimeNow = Math.max(0, made - (me.standardCapacity || 100));
-      gain = made * 1 + Math.min(overtimeNow, 50) * (me.unitCost || 15) * 0.5;
-      how = 'Every chip gets $1 cheaper (about ' + made + ' a round)' + (overtimeNow ? ', and ' + Math.min(overtimeNow, 50) + ' overtime chips move to normal cost' : '') + '.';
+      const step = (C && C.PRODUCTION_PER_LEVEL) || 30;
+      const overtimeNow = Math.max(0, made - (me.standardCapacity || 60));
+      gain = made * 1 + Math.min(overtimeNow, step) * (me.unitCost || 15) * 0.5;
+      how = 'Every chip gets $1 cheaper (about ' + made + ' a round), and you can make ' + step + ' more at normal cost' + (overtimeNow ? ': ' + Math.min(overtimeNow, step) + ' of last round\u2019s overtime chips would have been normal cost' : '') + '.';
     }
     const n = roundsLeft(st);
     const total = gain * n + cost * 0.5 - cost - Math.max(0, cost - Math.max(0, me.capital)) * 0.05 * n;
@@ -190,8 +222,8 @@
       const stage = st.stage;
       if (stage === 'briefing') return ['Briefing', [['Brief me', 'brief'], ['What does this news change?', 'shock'], ['Who is ahead?', 'rivals']].concat(inv ? [['How do stakes work?', 'kb:stakes']] : [])];
       if (stage === 'invest') return ['Invest phase', [['Should we buy Tech?', 'tech'], ['Should we buy Capacity?', 'capacity'], ['What does Tech do?', 'kb:tech'], ['Debt and interest', 'kb:debt']].concat(inv ? [['How do stakes work?', 'kb:stakes']] : [])];
-      if (stage === 'produce') return ['Produce phase', [['How many should we make?', 'production'], ['What does a chip cost us?', 'kb:cost'], ['What if we don\u2019t sell them?', 'kb:unsold']]];
-      return ['Pricing phase', [['Best price for us', 'price'], ['Who is ahead?', 'rivals'], ['How Apple splits its order', 'kb:split'], ['Early lock-in', 'kb:lockbonus'], ['Sealed board', 'kb:sealed']]];
+      if (stage === 'produce') return ['Produce phase', [['How many should we make?', 'production'], ['What does a chip cost us?', 'kb:cost'], ['What does Capacity do?', 'kb:capacity'], ['What if we don\u2019t sell them?', 'kb:unsold']]];
+      return ['Pricing phase', [['Best price for us', 'price'], ['Old and new chips', 'kb:batches'], ['How Apple splits its order', 'kb:split'], ['Early lock-in', 'kb:lockbonus'], ['Sealed board', 'kb:sealed']]];
     }
     function renderChips(st) {
       const set = chipSet(st);
@@ -279,7 +311,8 @@
         const rank = ranked.findIndex((t) => t.teamId === me.teamId) + 1;
         const lead = ranked[0];
         let html = '<p>Round <b>' + st.round + '</b> of ' + (st.totalRounds || 6) + '. Your team worth is <b>' + money(me.worth) + '</b>, #' + rank + ' of ' + ranked.length + (lead && lead.teamId !== me.teamId ? ' (leader ' + esc(lead.teamName) + ' at ' + money(lead.worth) + ')' : ' - you lead') + '.</p>';
-        html += '<p>Cash ' + money(me.capital) + (me.capital < 0 ? ' (5% interest a round on the debt)' : '') + ' · ' + (me.sellable != null ? me.sellable : me.inventory) + ' chips · Tech ' + me.techLevel + ' · Capacity ' + me.capacityLevel + ' · a chip costs you ' + money(me.unitCost) + '.</p>';
+        const stock = (me.lots || []).map((l) => 'T' + l.tech + ' \u00d7' + l.units).join(', ');
+        html += '<p>Cash ' + money(me.capital) + (me.capital < 0 ? ' (5% interest a round on the debt)' : '') + ' · chips in stock: ' + (stock || 'none') + (me.run ? ' (+' + me.run.units + ' Tech ' + me.run.tech + ' made when Produce ends)' : '') + ' · Tech ' + me.techLevel + ' · Capacity ' + me.capacityLevel + ' · a chip costs you ' + money(me.unitCost) + ' · Apple pays at most $' + (st.maxPrice || 90) + ' for your chips this round.</p>';
         if (st.shock) html += '<p>News: <b>' + esc(st.shock.title) + '</b>. ' + esc(st.shock.impact || '') + '</p>';
         if (st.investing && st.investing.enabled && st.investing.open && st.stakeMarket) {
           const n = st.stakeMarket.targets.filter((t) => t.ahead).length;
@@ -330,7 +363,7 @@
         const top = r.rows.slice(0, 3);
         const fmt = (o) => '<tr><td>$' + o.p + '</td><td>' + o.sold + '/' + r.sell + '</td><td>' + Math.round(o.share * 100) + '%</td><td>' + money(o.revenue) + '</td></tr>';
         return '<p>If rivals keep the prices on the board now' + (st.sealed ? ' (sealed: their last visible figures)' : '') + ':</p><table class="a-table"><thead><tr><th>Price</th><th>Sells</th><th>Slice</th><th>Revenue</th></tr></thead><tbody>' + top.map(fmt).join('') + '</tbody></table>' +
-          '<p>Best: <b>$' + top[0].p + '</b>. That counts unsold chips at ' + money(r.keep) + ' each (kept for next round). Rivals who haven\u2019t locked can still move.</p>';
+          '<p>Best: <b>$' + top[0].p + '</b>. That counts unsold chips at ' + money(r.keep) + ' each (kept for next round)' + (r.older ? '; revenue includes your older batches at their lower price' : '') + '. Apple pays at most $' + (st.maxPrice || 90) + ' for your Tech ' + me.techLevel + ' chips. Rivals who haven\u2019t locked can still move.</p>';
       }
       if (intent === 'why') {
         const h = st && st.history && st.history[st.history.length - 1];

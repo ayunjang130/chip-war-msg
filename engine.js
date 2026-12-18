@@ -4,7 +4,7 @@
 // (served at /js/engine.js as window.MSXEngine), so the Analyst, the option
 // estimates and the server all use exactly the same math.
 //
-// ECONOMIC MODEL (v14)
+// ECONOMIC MODEL (v15)
 // --------------------
 // Every round Apple buys chips from all companies.
 //
@@ -19,10 +19,21 @@
 //     bigger the slice, but nobody takes everything just for being cheapest.
 //     A company that cannot fill its slice sells everything it offered and the
 //     rest of its slice goes to the others.
+//     Apple's ceiling is a value cap: at most $90 for a standard chip, 10%
+//     more per Tech level (news can move it). Above it Apple does not buy.
+//  2b. Chip batches. A chip keeps the Tech it was made with: unsold chips
+//     wait in batches, and an upgrade makes only NEW chips better. The price
+//     a company sets is for chips of its current Tech; an older batch is
+//     offered at the same value for Apple (priced down by its Tech gap), and
+//     Apple takes the same share of every batch put up for sale.
 //  3. Costs. A chip costs 15 + 2 x Tech - 1 x Capacity to make (advanced chips
 //     are harder to make; a bigger fab is more efficient). The fab makes 50
 //     chips every round automatically (its running cost). Extra chips cost the
-//     unit cost up to the fab's standard capacity, 1.5x beyond it (overtime).
+//     unit cost up to the fab's standard capacity (60 + 30 per Capacity
+//     level), 1.5x beyond it (overtime), and no fab makes more than 1.5x its
+//     standard capacity.
+//     The round's chips are made at the end of the Produce phase, after that
+//     round's upgrades.
 //  4. Upgrades are one-off investments that pay back over the remaining
 //     rounds. Tech: charge more for the same slice. Capacity: cheaper chips and
 //     more of them without overtime. Half of what was paid stays on the books.
@@ -30,8 +41,11 @@
 //     credit line down to -$3,000.
 //  6. Stakes (optional): a company may buy new shares in another company at
 //     that company's value + 20%. A stake rises and falls with that company.
+//     From the next round it can be sold to outside investors (value - 10%),
+//     the company can buy it back at today's share price, and 10%+ gives a
+//     board seat (see that company's plans as it makes them).
 //
-//  Company value = cash + unsold chips x half their making cost
+//  Company value = cash + each unsold batch x half what it cost to make
 //                  + 50% of upgrade spend.
 //  Team worth    = your share of your own company + your stakes in others.
 //  The highest team worth after the last round wins.
@@ -56,8 +70,11 @@
     INITIAL_CAPACITY: 0,
 
     // ---- production ------------------------------------------------------
-    STANDARD_CAPACITY_BASE: 100, // normal-cost output at Capacity 0
-    PRODUCTION_PER_LEVEL: 50, // + normal-cost output per Capacity level
+    // v15: a fab at Capacity 0 makes 60 chips at normal cost (90 at most with
+    // overtime). A company sells ~75 a round, so volume needs Capacity
+    // (before, 100/150 at Capacity 0 meant the extra output never mattered).
+    STANDARD_CAPACITY_BASE: 60, // normal-cost output at Capacity 0
+    PRODUCTION_PER_LEVEL: 30, // + normal-cost output per Capacity level
     MIN_PRODUCTION: 50, // made and paid automatically every round
     MAX_PRODUCTION_MULTIPLIER: 1.5, // hard limit = standard capacity x 1.5
     OVERTIME_MULTIPLIER: 1.5, // chips beyond standard capacity cost 1.5x
@@ -74,7 +91,10 @@
     DEMAND_ELASTICITY: 0.8, // order size reacts to the price level
     DEMAND_MIN_FACTOR: 0.4,
     DEMAND_MAX_FACTOR: 1.6,
-    APPLE_MAX_PRICE: 90, // Apple's walk-away price per chip
+    // Apple's ceiling, as a deal price: it pays at most this for a standard
+    // (Tech 0) chip, and 10% more per Tech level, the same value cap for
+    // everyone. News can move it (rush order up, chip glut down).
+    APPLE_MAX_PRICE: 90,
     // Early lock-in: Apple counts the first three companies' deal price this
     // many percent lower (rewards committing instead of waiting to undercut).
     LOCK_ORDER_BONUS: Object.freeze([3, 2, 1]),
@@ -104,7 +124,13 @@
       FOUNDER_SHARES: 1000,
       MIN_AMOUNT: 100,
       MAX_PER_ROUND: 2000, // a company may invest at most this much per round
-      FIRST_ROUND: 2 // investing opens in round 2
+      FIRST_ROUND: 2, // investing opens in round 2
+      EXIT_FEE: 0.1, // selling a stake to outside investors: its value - 10%
+      // A company buying its shares back pays today's share price (what a new
+      // investor would pay: value + earnings + 20%), so an investor is never
+      // bought out below what their stake could fetch.
+      BOARD_SEAT: 0.1, // 10%+ of a company: see its plans live
+      MARKET_HOLDER: '_market' // shares sold to outside investors (no team)
     }),
 
     MAX_MEMBERS_PER_TEAM: 4,
@@ -151,9 +177,6 @@
     const max = kind === 'tech' ? CONFIG.TECH_MAX : CONFIG.CAPACITY_MAX;
     return Math.round(base * Math.pow(CONFIG.UPGRADE_COST_GROWTH, lvl(currentLevel, max)));
   }
-  function calcMaxPrice() {
-    return CONFIG.APPLE_MAX_PRICE;
-  }
 
   // ---- Apple's order ---------------------------------------------------------
   // This round's market parameters after the news (shock).
@@ -161,11 +184,31 @@
     const e = (shock && shock.effects) || {};
     return {
       techPremium: CONFIG.TECH_PREMIUM * (Number(e.techPremiumMultiplier) || 1),
-      shareElasticity: CONFIG.SHARE_ELASTICITY * (Number(e.priceSensitivityMultiplier) || 1)
+      shareElasticity: CONFIG.SHARE_ELASTICITY * (Number(e.priceSensitivityMultiplier) || 1),
+      // Apple's ceiling as a deal price (see calcPriceCeiling)
+      maxDeal: Math.round(CONFIG.APPLE_MAX_PRICE * (Number(e.priceCeilingMultiplier) || 1) * 100) / 100
     };
   }
   function paramsOr(params) {
     return params && params.techPremium != null ? params : marketParams(null);
+  }
+  function maxDealOf(params) {
+    const p = paramsOr(params);
+    return p.maxDeal > 0 ? p.maxDeal : CONFIG.APPLE_MAX_PRICE;
+  }
+  // Apple's ceiling for a chip of this Tech, in whole dollars: the same value
+  // cap for everyone, so a better chip may ask proportionally more
+  // ($90 at Tech 0, $135 at Tech 5 in a normal round).
+  function calcPriceCeiling(techLevel, params) {
+    const p = paramsOr(params);
+    return Math.floor(maxDealOf(p) * (1 + p.techPremium * lvl(techLevel, CONFIG.TECH_MAX)) + 1e-9);
+  }
+  // Kept for older callers: the ceiling for a Tech level (Tech 0 by default).
+  function calcMaxPrice(techLevel, params) {
+    return calcPriceCeiling(techLevel || 0, params);
+  }
+  function withinCeiling(price, techLevel, params) {
+    return price > 0 && price <= calcPriceCeiling(techLevel, params);
   }
   // The price Apple compares: price per unit of performance, minus the
   // early-lock edge (lockBonus is in percent: 3 = 3%).
@@ -190,7 +233,7 @@
   // deal prices among companies offering chips (no early-lock edge).
   function priceIndexOf(entries, params) {
     const p = paramsOr(params);
-    const live = (entries || []).filter((e) => (e.quantity || 0) > 0 && e.price > 0 && e.price <= CONFIG.APPLE_MAX_PRICE);
+    const live = (entries || []).filter((e) => (e.quantity || 0) > 0 && withinCeiling(e.price, e.techLevel, p));
     if (!live.length) {
       const all = (entries || []).filter((e) => e.price > 0);
       return all.length ? all.reduce((s, e) => s + e.price, 0) / all.length : 0;
@@ -224,7 +267,7 @@
     const rows = teams.map((t) => {
       const quantity = Math.max(0, Math.floor(Number(t.quantity) || 0));
       const price = Number(t.price) || 0;
-      const eligible = quantity > 0 && price > 0 && price <= CONFIG.APPLE_MAX_PRICE;
+      const eligible = quantity > 0 && withinCeiling(price, t.techLevel, p);
       const effPrice = calcEffectivePrice(price, t.techLevel, p, t.lockBonus);
       return { ...t, price, quantity, effPrice, attraction: eligible ? calcAttraction(effPrice, p) : 0, purchased: 0 };
     });
@@ -283,7 +326,7 @@
   function supplyCurve(entries, params) {
     const p = paramsOr(params);
     return (entries || [])
-      .filter((e) => (e.quantity || 0) > 0 && e.price > 0 && e.price <= CONFIG.APPLE_MAX_PRICE)
+      .filter((e) => (e.quantity || 0) > 0 && withinCeiling(e.price, e.techLevel, p))
       .map((e) => ({ eff: calcEffectivePrice(e.price, e.techLevel, p, 0), q: Math.floor(e.quantity) }))
       .filter((s) => s.q > 0)
       .sort((a, b) => a.eff - b.eff);
@@ -344,13 +387,112 @@
     return Math.round((results.reduce((s, r) => s + r.price * r.purchased, 0) / sold) * 100) / 100;
   }
 
+  // ---- chip batches -----------------------------------------------------------
+  // Unsold chips wait in batches, one per Tech level they were made at:
+  //   team.lots = [{ tech, units, salvage, cost, first, last }]   (best first)
+  // salvage = what one chip of the batch counts for (half its normal making
+  // cost when it was made), cost = what was paid per chip (for display),
+  // first/last = rounds it was made in. team.inventory is kept = total units.
+  function lotUnits(team) {
+    return (team && team.lots ? team.lots : []).reduce((s, l) => s + l.units, 0);
+  }
+  function syncInventory(team) {
+    team.inventory = lotUnits(team);
+    return team.inventory;
+  }
+  function addLot(team, techLevel, units, opts) {
+    const n = Math.max(0, Math.floor(Number(units) || 0));
+    if (!n) return;
+    const o = opts || {};
+    const tech = lvl(techLevel, CONFIG.TECH_MAX);
+    const salvage = Number.isFinite(o.salvage) ? o.salvage : calcSalvageValue(tech, o.capacityLevel || 0);
+    const cost = Number.isFinite(o.unitCost) ? o.unitCost : salvage / CONFIG.INVENTORY_SALVAGE_RATE;
+    team.lots = team.lots || [];
+    const lot = team.lots.find((l) => l.tech === tech);
+    if (lot) {
+      const total = lot.units + n;
+      lot.salvage = (lot.salvage * lot.units + salvage * n) / total;
+      lot.cost = (lot.cost * lot.units + cost * n) / total;
+      lot.units = total;
+      if (o.round != null) lot.last = o.round;
+    } else {
+      team.lots.push({ tech, units: n, salvage, cost, first: o.round != null ? o.round : null, last: o.round != null ? o.round : null });
+    }
+    team.lots.sort((a, b) => b.tech - a.tech);
+    syncInventory(team);
+  }
+  // How many chips of each batch go up for sale. sell: null = everything,
+  // else { [tech]: 'all' | n } (a batch not mentioned is offered in full).
+  function sellPlan(team, sell) {
+    return (team && team.lots ? team.lots : []).map((l) => {
+      const raw = sell && Object.prototype.hasOwnProperty.call(sell, l.tech) ? sell[l.tech] : 'all';
+      const n = raw === 'all' ? l.units : Math.max(0, Math.min(l.units, Math.floor(Number(raw) || 0)));
+      return { tech: l.tech, units: n, of: l.units };
+    });
+  }
+  function offeredUnits(team, sell) {
+    return sellPlan(team, sell).reduce((s, x) => s + x.units, 0);
+  }
+  // The price of a batch when the company asks `price` for chips of its
+  // current Tech: the same value for money, so Apple sees one deal.
+  function batchPrice(price, teamTech, lotTech, params) {
+    const p = paramsOr(params);
+    const k = (1 + p.techPremium * lvl(lotTech, CONFIG.TECH_MAX)) / (1 + p.techPremium * lvl(teamTech, CONFIG.TECH_MAX));
+    return Math.round((Number(price) || 0) * k * 100) / 100;
+  }
+  // Apple buys `sold` chips of an offer: the same share of every batch
+  // (largest remainders get the odd chips, the better batch first on a tie).
+  function splitSale(plan, sold) {
+    const total = (plan || []).reduce((s, x) => s + x.units, 0);
+    const k = Math.max(0, Math.min(Math.floor(sold || 0), total));
+    if (!total || !k) return (plan || []).map((x) => ({ tech: x.tech, units: 0 }));
+    const rows = plan.map((x) => {
+      const exact = (x.units * k) / total;
+      return { tech: x.tech, cap: x.units, exact, units: Math.floor(exact + 1e-9) };
+    });
+    let left = k - rows.reduce((s, r) => s + r.units, 0);
+    rows
+      .slice()
+      .sort((a, b) => b.exact - Math.floor(b.exact + 1e-9) - (a.exact - Math.floor(a.exact + 1e-9)) || b.tech - a.tech)
+      .forEach((r) => {
+        if (left > 0 && r.units < r.cap) {
+          r.units += 1;
+          left -= 1;
+        }
+      });
+    return rows.map((r) => ({ tech: r.tech, units: r.units }));
+  }
+  // Take sold chips out of their batches; returns { revenue, lines }.
+  function sellFromLots(team, split, price, params) {
+    let revenue = 0;
+    const lines = [];
+    (split || []).forEach((s) => {
+      if (!s.units) return;
+      const lot = (team.lots || []).find((l) => l.tech === s.tech);
+      if (!lot) return;
+      const n = Math.min(lot.units, s.units);
+      const each = batchPrice(price, team.techLevel, s.tech, params);
+      lot.units -= n;
+      revenue += n * each;
+      lines.push({ tech: s.tech, units: n, price: each });
+    });
+    team.lots = (team.lots || []).filter((l) => l.units > 0);
+    syncInventory(team);
+    return { revenue: Math.round(revenue * 100) / 100, lines };
+  }
+
   // ---- value, debt, stakes ---------------------------------------------------
-  // What one unsold chip counts for: half its normal making cost.
+  // What one chip made now counts for: half its normal making cost (no news
+  // effects). A batch keeps the value it had when it was made.
   function calcSalvageValue(techLevel, capacityLevel) {
     return Math.round(calcUnitCost(techLevel, capacityLevel, 1) * CONFIG.INVENTORY_SALVAGE_RATE * 100) / 100;
   }
+  function inventoryValue(team) {
+    if (team && Array.isArray(team.lots)) return team.lots.reduce((s, l) => s + l.units * l.salvage, 0);
+    return ((team && team.inventory) || 0) * calcSalvageValue(team.techLevel, team.capacityLevel); // (no batches recorded)
+  }
   function calcCompanyValue(team) {
-    return (team.capital || 0) + (team.inventory || 0) * calcSalvageValue(team.techLevel, team.capacityLevel) + (team.upgradeBook || 0) * CONFIG.UPGRADE_BOOK_RATE;
+    return (team.capital || 0) + inventoryValue(team) + (team.upgradeBook || 0) * CONFIG.UPGRADE_BOOK_RATE;
   }
   function calcInterest(capital) {
     return capital < 0 ? Math.round(-capital * CONFIG.DEBT_INTEREST_RATE * 100) / 100 : 0;
@@ -445,6 +587,32 @@
   function stakeValue(team, holderId, allTeams) {
     return Math.max(0, calcFullValue(team, allTeams)) * holderFraction(team, holderId);
   }
+  // Selling `shares` of team (held by holderId) to outside investors: they
+  // pay what those shares are worth now, minus the exit fee. The shares stay
+  // issued (held by the market), so the founders' share does not change.
+  function stakeSaleQuote(team, holderId, shares, allTeams, values) {
+    const held = (team.shareholders && team.shareholders[holderId]) || 0;
+    const n = Math.max(0, Math.min(held, Number(shares) || 0));
+    const fraction = n / sharesOutstanding(team);
+    const value = Math.max(0, calcFullValue(team, allTeams, values)) * fraction;
+    const fee = value * CONFIG.STAKE.EXIT_FEE;
+    return { shares: n, fraction, value, fee, payout: Math.floor(value - fee) };
+  }
+  // The company buying back `shares` held by holderId (a team or the
+  // market) at today's share price - the price new shares would be issued
+  // at (stakeValuation) - and the shares are cancelled, so the founders own
+  // more again. The owner always gets at least what the stake could fetch.
+  function buybackQuote(team, holderId, shares, allTeams, values) {
+    const held = (team.shareholders && team.shareholders[holderId]) || 0;
+    const n = Math.max(0, Math.min(held, Number(shares) || 0));
+    const fraction = n / sharesOutstanding(team);
+    const value = Math.max(0, calcFullValue(team, allTeams, values)) * fraction;
+    const cost = Math.ceil(stakeValuation(team, allTeams, values) * fraction);
+    return { shares: n, fraction, value, premium: cost - value, cost };
+  }
+  function hasBoardSeat(team, holderId) {
+    return !!holderId && holderId !== CONFIG.STAKE.MARKET_HOLDER && holderFraction(team, holderId) >= CONFIG.STAKE.BOARD_SEAT - 1e-9;
+  }
   // Stakes are a catch-up tool: you may only buy into a company whose team
   // worth is currently higher than yours (the leader cannot buy anyone).
   function stakeAllowed(holder, target, allTeams) {
@@ -480,6 +648,7 @@
   //   demandMultiplier              0.6-1.8  size of Apple's order
   //   techPremiumMultiplier         0.4-2.0  how much extra Apple values Tech
   //   priceSensitivityMultiplier    0.6-1.6  how strongly a cheaper deal wins share
+  //   priceCeilingMultiplier        0.8-1.3  the most Apple will pay per chip
   const NEUTRAL_SHOCK = Object.freeze({
     title: 'Calm Market',
     description: 'No major disruptions this round — standard rules apply.',
@@ -499,11 +668,11 @@
       { id: 'capacity_boom', title: 'Logistics Breakthrough', build() { const m = roll(1.15, 1.45); return { effects: { capacityProductionMultiplier: m }, description: `A new shipping route opened, so each Capacity level adds ${pct(m)}% more normal-cost output this round.` }; } },
       { id: 'apple_quality_push', title: "Apple's Quality Push", build() { const m = roll(1.5, 2.0); return { effects: { techPremiumMultiplier: m }, description: `Apple's engineers are chasing specs, so Apple values each Tech level ${pct(m)}% more than usual this round.` }; } },
       { id: 'quality_scandal', title: "Rival's Quality Scandal", build() { const m = roll(0.4, 0.6); return { effects: { techPremiumMultiplier: m }, description: `A competitor was caught cutting corners, so buyers trust spec sheets less and Tech earns ${pct(m)}% less premium this round.` }; } },
-      { id: 'apple_value_push', title: "Apple's Value Push", build() { const m = roll(1.3, 1.6); return { effects: { priceSensitivityMultiplier: m }, description: `Apple's finance team is cutting costs, so a cheaper deal wins an even bigger slice of the order this round.` }; } },
-      { id: 'budget_slack', title: 'Budget Slack', build() { const m = roll(0.6, 0.8); return { effects: { priceSensitivityMultiplier: m }, description: `Apple found spare budget, so price differences move its order a little less this round.` }; } },
-      { id: 'rush_order', title: 'Rush Order', build() { const d = roll(1.2, 1.4); const s = roll(0.75, 0.9); return { effects: { demandMultiplier: d, priceSensitivityMultiplier: s }, description: `A launch date moved up, so Apple orders ${pct(d)}% more chips and worries less about price this round.` }; } },
-      { id: 'chip_glut', title: 'Chip Glut', build() { const m = roll(0.6, 0.78); return { effects: { demandMultiplier: m }, description: `Apple's warehouses are already full, so Apple orders ${pct(m)}% fewer chips this round.` }; } },
-      { id: 'emergency_restock', title: 'Emergency Restock', build() { const m = roll(1.25, 1.6); return { effects: { demandMultiplier: m }, description: `A new phone sold out, so Apple orders ${pct(m)}% more chips this round.` }; } },
+      { id: 'apple_value_push', title: "Apple's Value Push", build() { const m = roll(1.3, 1.6); const c = roll(0.88, 0.95); return { effects: { priceSensitivityMultiplier: m, priceCeilingMultiplier: c }, description: `Apple's finance team is cutting costs: a cheaper deal wins an even bigger slice, and Apple's top price is ${pct(c)}% lower this round.` }; } },
+      { id: 'budget_slack', title: 'Budget Slack', build() { const m = roll(0.6, 0.8); const c = roll(1.05, 1.12); return { effects: { priceSensitivityMultiplier: m, priceCeilingMultiplier: c }, description: `Apple found spare budget: price differences move its order a little less, and it will pay up to ${pct(c)}% more per chip this round.` }; } },
+      { id: 'rush_order', title: 'Rush Order', build() { const d = roll(1.2, 1.4); const s = roll(0.75, 0.9); const c = roll(1.1, 1.2); return { effects: { demandMultiplier: d, priceSensitivityMultiplier: s, priceCeilingMultiplier: c }, description: `A launch date moved up: Apple orders ${pct(d)}% more chips, worries less about price, and will pay up to ${pct(c)}% more per chip this round.` }; } },
+      { id: 'chip_glut', title: 'Chip Glut', build() { const m = roll(0.6, 0.78); const c = roll(0.85, 0.92); return { effects: { demandMultiplier: m, priceCeilingMultiplier: c }, description: `Apple's warehouses are already full: it orders ${pct(m)}% fewer chips and its top price is ${pct(c)}% lower this round.` }; } },
+      { id: 'emergency_restock', title: 'Emergency Restock', build() { const m = roll(1.25, 1.6); const c = roll(1.1, 1.25); return { effects: { demandMultiplier: m, priceCeilingMultiplier: c }, description: `A new phone sold out: Apple orders ${pct(m)}% more chips and will pay up to ${pct(c)}% more per chip this round.` }; } },
       { id: 'talent_war', title: 'Talent War', build() { const m = roll(1.4, 1.9); return { effects: { techUpgradeCostMultiplier: m }, description: `Rivals are poaching engineers, so Tech upgrades cost ${pct(m)}% more this round.` }; } },
       { id: 'rd_grant', title: 'R&D Grant', build() { const m = roll(0.5, 0.7); return { effects: { techUpgradeCostMultiplier: m }, description: `A government grant landed, so Tech upgrades cost ${pct(m)}% less this round.` }; } },
       { id: 'factory_subsidy', title: 'Factory Subsidy', build() { const m = roll(0.5, 0.7); return { effects: { capacityUpgradeCostMultiplier: m }, description: `The local government is subsidising fabs, so Capacity upgrades cost ${pct(m)}% less this round.` }; } },
@@ -520,14 +689,15 @@
     unitCostMultiplier: [0.6, 1.8],
     demandMultiplier: [0.6, 1.8],
     techPremiumMultiplier: [0.4, 2.0],
-    priceSensitivityMultiplier: [0.6, 1.6]
+    priceSensitivityMultiplier: [0.6, 1.6],
+    priceCeilingMultiplier: [0.8, 1.3]
   });
   function shockCategoryTag(effects) {
     const e = effects || {};
     const on = (k) => e[k] != null && e[k] !== 1;
     if (on('capacityProductionMultiplier')) return 'CAPACITY';
     if (on('techUpgradeCostMultiplier') || on('capacityUpgradeCostMultiplier') || on('unitCostMultiplier')) return 'COST';
-    if (on('demandMultiplier')) return 'DEMAND';
+    if (on('demandMultiplier') || on('priceCeilingMultiplier')) return 'DEMAND';
     if (on('techPremiumMultiplier') || on('priceSensitivityMultiplier')) return 'PRIORITY';
     return 'MARKET';
   }
@@ -545,7 +715,8 @@
       fmt('Capacity upgrade cost', e.capacityUpgradeCostMultiplier),
       fmt("Apple's order", e.demandMultiplier),
       fmt('Tech premium', e.techPremiumMultiplier),
-      fmt('Price sensitivity', e.priceSensitivityMultiplier)
+      fmt('Price sensitivity', e.priceSensitivityMultiplier),
+      fmt("Apple's top price", e.priceCeilingMultiplier)
     ].filter(Boolean);
     return parts.length ? parts.join(' · ') : 'No numeric change this round.';
   }
@@ -659,6 +830,8 @@
     calcProductionCost,
     calcUpgradeCost,
     calcMaxPrice,
+    calcPriceCeiling,
+    withinCeiling,
     marketParams,
     calcEffectivePrice,
     calcAttraction,
@@ -671,6 +844,15 @@
     calcMarketPrice,
     calcCompanyValue,
     calcSalvageValue,
+    inventoryValue,
+    lotUnits,
+    syncInventory,
+    addLot,
+    sellPlan,
+    offeredUnits,
+    batchPrice,
+    splitSale,
+    sellFromLots,
     calcInterest,
     canAffordUpgrade,
     sharesOutstanding,
@@ -680,6 +862,9 @@
     maxStakeAmount,
     quoteStake,
     stakeValue,
+    stakeSaleQuote,
+    buybackQuote,
+    hasBoardSeat,
     solveValues,
     calcFullValue,
     calcWorth,
