@@ -6,16 +6,27 @@
   // and the team chat.
   // Team colors deliberately avoid red/blue (reserved for price direction).
   const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
-  const SESSION_KEY = 'chipwar_session';
+  // Your seat lives in THIS tab (sessionStorage): a refresh or a dropped
+  // connection puts you straight back. Closing the tab ends it; the join
+  // screen then offers "Rejoin" from RECENT_KEY instead of doing it silently.
+  const SESSION_KEY = 'msx_seat';
+  const RECENT_KEY = 'msx_recent_seat';
+  const OLD_SESSION_KEY = 'chipwar_session'; // v14 kept the seat here (shared by every tab)
   const CONTRIB_COLORS = { ideas: '#c8a45c', decisions: '#4e9f80', investing: '#9a8fd6', communication: '#5fa8b3' };
   const E = window.MSXEngine; // the server's own engine, shared with the browser
 
   const socket = io();
+  // Test hook only (?debug=1): lets the browser tests cut the connection.
+  if (/[?&]debug=1\b/.test(location.search)) window.__msx = { socket };
 
   let myRoomCode = null;
   let myTeamId = null;
   let myMemberId = null;
   let myMemberName = null;
+  let myPid = null; // public seat id: picks my entry out of the team's shared state
+  let seatLive = false; // attached on the current connection
+  let seatMoved = false; // another tab/device took this seat: don't grab it back on reconnect
+  let teamRows = {}; // latest row per company (state messages carry only changed rows)
   let selectedJoinTeamId = null;
   let lastState = null;
   let lastLobby = null;
@@ -108,6 +119,55 @@
     if (wafer) (id === 'screen-join' ? wafer.start() : wafer.stop());
     window.scrollTo(0, 0);
   }
+  // ---------- small helpers ----------
+  // Replace an element's HTML only when it actually changed: rebuilding
+  // buttons on every update swallowed taps that landed mid-rebuild.
+  function setHTML(el, html) {
+    if (!el) return false;
+    if (el.__html === html) return false;
+    el.__html = html;
+    el.innerHTML = html;
+    return true;
+  }
+  function readJSON(store, key) {
+    try {
+      return JSON.parse(store.getItem(key) || 'null');
+    } catch (e) {
+      return null;
+    }
+  }
+  function writeJSON(store, key, value) {
+    try {
+      store.setItem(key, JSON.stringify(value));
+    } catch (e) {}
+  }
+  function dropKey(store, key) {
+    try {
+      store.removeItem(key);
+    } catch (e) {}
+  }
+  // Start again from a clean page (every screen, chart and chat reset).
+  function restart() {
+    location.replace(location.pathname);
+  }
+  function setOffline(on, text) {
+    document.body.classList.toggle('is-offline', !!on);
+    $('conn-banner').hidden = !on;
+    if (text) $('conn-text').textContent = text;
+  }
+  // Game actions go through here: while the page is reconnecting they are
+  // refused with a clear message instead of failing as "not on this team".
+  function act(ev, data, cb) {
+    if (!socket.connected || !seatLive) {
+      const msg = 'Reconnecting… try again in a moment.';
+      if (cb) cb({ ok: false, error: msg });
+      else appendNotice(msg, 'bad');
+      return false;
+    }
+    socket.emit(ev, Object.assign({ roomCode: myRoomCode, teamId: myTeamId }, data || {}), cb || undefined);
+    return true;
+  }
+
   function setPhaseClasses(phase) {
     document.body.classList.toggle('in-round', phase === 'round_active' || phase === 'round_results' || phase === 'game_over');
     document.body.classList.toggle('is-live', phase === 'round_active');
@@ -132,23 +192,52 @@
     if (log) log.scrollTop = log.scrollHeight;
   }
   function forgetSession() {
-    localStorage.removeItem(SESSION_KEY);
+    dropKey(sessionStorage, SESSION_KEY);
+    dropKey(localStorage, RECENT_KEY);
+    dropKey(localStorage, OLD_SESSION_KEY);
     myRoomCode = null;
     myTeamId = null;
     myMemberId = null;
     myMemberName = null;
+    myPid = null;
+    seatLive = false;
     lastState = null;
   }
-  function saveSession() {
-    localStorage.setItem(SESSION_KEY, JSON.stringify({ roomCode: myRoomCode, teamId: myTeamId, memberId: myMemberId, memberName: myMemberName }));
+  function saveSession(teamName) {
+    const seat = { roomCode: myRoomCode, teamId: myTeamId, memberId: myMemberId, pid: myPid, memberName: myMemberName, teamName: teamName || null, at: Date.now() };
+    writeJSON(sessionStorage, SESSION_KEY, seat);
+    writeJSON(localStorage, RECENT_KEY, seat);
   }
   function adoptJoin(res) {
+    if (myRoomCode && res.roomCode !== myRoomCode) teamRows = {};
     myRoomCode = res.roomCode;
     myTeamId = res.teamId;
     myMemberId = res.memberId;
+    myPid = res.pid || myPid;
     myMemberName = res.memberName || myMemberName;
+    seatLive = true;
+    seatMoved = false;
+    setOffline(false);
+    $('rejoin-card').hidden = true;
     $('bar-room').textContent = myRoomCode;
-    saveSession();
+    saveSession(res.teamName);
+  }
+  // (Re)attach this page to its seat: on load, and after every reconnect.
+  function attachSeat() {
+    if (!myRoomCode || !myTeamId || !myMemberId || seatMoved) return;
+    const code = myRoomCode;
+    socket.emit('JOIN_ROOM', { roomCode: myRoomCode, teamId: myTeamId, memberId: myMemberId }, (res) => {
+      if (code !== myRoomCode) return; // left meanwhile
+      if (res && res.ok) return adoptJoin(res);
+      const err = res && res.error;
+      if (err === 'ROOM_NOT_FOUND') endSession('This game has ended', 'The room is no longer running: the host closed it, or the server restarted. Join again with the room code on the host\u2019s screen.');
+      else if (err === 'SEAT_GONE' || err === 'TEAM_GONE') endSession('Your seat was released', 'You were away for a while, so your seat was given up. Join again with the room code.');
+    });
+  }
+  function endSession(title, message) {
+    forgetSession();
+    setOffline(false);
+    showConfirm(title, message, 'OK', restart, { noCancel: true, neutral: true });
   }
 
   // ---------- confirm/notice modal ----------
@@ -159,23 +248,31 @@
     $('confirm-ok-btn').textContent = confirmLabel || 'Confirm';
     $('confirm-ok-btn').className = 'btn ' + (opts.neutral ? 'btn-primary' : 'btn-danger');
     $('confirm-cancel-btn').style.display = opts.noCancel ? 'none' : '';
+    $('confirm-cancel-btn').textContent = opts.cancelLabel || 'Cancel';
+    cancelCallback = opts.onCancel || null;
     $('confirm-box').classList.toggle('neutral', !!opts.neutral);
     confirmCallback = onConfirm || null;
     $('confirm-modal').classList.add('active');
     setTimeout(() => $('confirm-ok-btn').focus(), 30);
   }
+  let cancelCallback = null;
   function closeConfirm() {
     $('confirm-modal').classList.remove('active');
     confirmCallback = null;
+    cancelCallback = null;
   }
-  $('confirm-cancel-btn').addEventListener('click', closeConfirm);
+  $('confirm-cancel-btn').addEventListener('click', () => {
+    const cb = cancelCallback;
+    closeConfirm();
+    if (cb) cb();
+  });
   $('confirm-ok-btn').addEventListener('click', () => {
     const cb = confirmCallback;
     closeConfirm();
     if (cb) cb();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && $('confirm-modal').classList.contains('active') && $('confirm-cancel-btn').style.display !== 'none') closeConfirm();
+    if (e.key === 'Escape' && $('confirm-modal').classList.contains('active') && $('confirm-cancel-btn').style.display !== 'none') $('confirm-cancel-btn').click();
   });
 
   // ---------- join flow ----------
@@ -207,7 +304,10 @@
     const err = $('lookup-error');
     err.textContent = '';
     if (code.length !== 5) return (err.textContent = 'Room codes are 5 characters.');
+    // (sent as soon as the connection is up; a sleeping server can take a moment)
+    if (!socket.connected) err.textContent = 'Connecting to the game server…';
     socket.emit('LOOKUP_ROOM', { roomCode: code }, (res) => {
+      err.textContent = '';
       if (!res || !res.ok) return (err.textContent = 'No room with that code. Check it with your host.');
       renderChoiceStep(res.teams, res.phase);
     });
@@ -283,6 +383,7 @@
     if (!teamName) return (err.textContent = 'Give your team a name.'), $('in-teamname').focus();
     if (!memberName) return (err.textContent = 'Add your own name so teammates know who did what.'), $('in-creatorname').focus();
     const btn = $('btn-join');
+    if (btn.disabled) return; // Enter pressed twice
     btn.disabled = true;
     btn.textContent = 'Creating…';
     socket.emit('JOIN_ROOM', { roomCode, teamName, memberName }, (res) => {
@@ -290,7 +391,7 @@
       btn.textContent = 'Create team';
       if (!res || !res.ok) {
         if (res && res.error === 'GAME_IN_PROGRESS') return activateScreen('screen-blocked');
-        err.textContent = res && res.error === 'ROOM_FULL' ? 'This room already has the maximum number of teams.' : 'Room not found. Check the code.';
+        err.textContent = res && res.error === 'ROOM_FULL' ? 'This room already has the maximum number of teams.' : "That room isn't running any more. Check the code with your host.";
         return;
       }
       adoptJoin(res);
@@ -311,13 +412,15 @@
     err.textContent = '';
     if (!memberName) return (err.textContent = 'Add your name so teammates know who did what.'), $('in-membername').focus();
     const btn = $('btn-join-existing');
+    if (btn.disabled) return;
     btn.disabled = true;
     btn.textContent = 'Joining…';
     socket.emit('JOIN_ROOM', { roomCode, teamId: selectedJoinTeamId, memberName }, (res) => {
       btn.disabled = false;
       btn.textContent = 'Join team';
       if (!res || !res.ok) {
-        err.textContent = res && res.error === 'TEAM_FULL' ? 'That team just filled up. Pick another.' : "Couldn't join. Try again.";
+        const e = res && res.error;
+        err.textContent = e === 'TEAM_FULL' ? 'That team just filled up. Pick another.' : e === 'TEAM_GONE' ? 'That team left the room. Pick another.' : e === 'ROOM_NOT_FOUND' ? "That room isn't running any more." : "Couldn't join. Try again.";
         return;
       }
       adoptJoin(res);
@@ -328,20 +431,58 @@
     if (e.key === 'Enter') doJoinExisting();
   });
 
-  function tryAutoRejoin() {
-    let saved = null;
-    try {
-      saved = JSON.parse(localStorage.getItem(SESSION_KEY) || 'null');
-    } catch (e) {
-      saved = null;
+  // On load: this tab's own seat comes back by itself. A seat from an
+  // earlier tab is only offered (it may not even be you on this device).
+  let rejoinSeat = null;
+  function restoreSession() {
+    const seat = readJSON(sessionStorage, SESSION_KEY);
+    if (seat && seat.roomCode && seat.teamId && seat.memberId) {
+      myRoomCode = seat.roomCode;
+      myTeamId = seat.teamId;
+      myMemberId = seat.memberId;
+      myPid = seat.pid || null;
+      myMemberName = seat.memberName || null;
+      setOffline(true, 'Rejoining your game…');
+      if (socket.connected) attachSeat();
+      return;
     }
-    if (!saved || !saved.roomCode || !saved.teamId || !saved.memberId) return;
-    myMemberName = saved.memberName || null;
-    socket.emit('JOIN_ROOM', { roomCode: saved.roomCode, teamId: saved.teamId, memberId: saved.memberId }, (res) => {
-      if (res && res.ok) adoptJoin(res);
-      else forgetSession();
-    });
+    const recent = readJSON(localStorage, RECENT_KEY) || readJSON(localStorage, OLD_SESSION_KEY);
+    dropKey(localStorage, OLD_SESSION_KEY);
+    if (!recent || !recent.roomCode || !recent.teamId || !recent.memberId || (recent.at && Date.now() - recent.at > 12 * 3600 * 1000)) {
+      dropKey(localStorage, RECENT_KEY);
+      return;
+    }
+    rejoinSeat = recent;
+    $('rejoin-team').textContent = recent.teamName || 'your team';
+    $('rejoin-name').textContent = recent.memberName || 'you';
+    $('rejoin-code').textContent = recent.roomCode;
+    $('rejoin-card').hidden = false;
   }
+  $('btn-rejoin').addEventListener('click', () => {
+    const seat = rejoinSeat;
+    if (!seat) return;
+    const btn = $('btn-rejoin');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    $('rejoin-error').textContent = '';
+    socket.emit('JOIN_ROOM', { roomCode: seat.roomCode, teamId: seat.teamId, memberId: seat.memberId }, (res) => {
+      btn.disabled = false;
+      if (res && res.ok) {
+        myMemberName = seat.memberName || null;
+        return adoptJoin(res);
+      }
+      dropKey(localStorage, RECENT_KEY);
+      rejoinSeat = null;
+      $('rejoin-error').textContent = res && (res.error === 'SEAT_GONE' || res.error === 'TEAM_GONE') ? 'That seat was released. Join again with the room code.' : 'That game has ended. Join a new one with the room code.';
+      setTimeout(() => ($('rejoin-card').hidden = true), 3500);
+    });
+  });
+  $('btn-rejoin-forget').addEventListener('click', () => {
+    dropKey(localStorage, RECENT_KEY);
+    rejoinSeat = null;
+    $('rejoin-card').hidden = true;
+    $('in-roomcode').focus();
+  });
 
   $('btn-exit-blocked').addEventListener('click', () => {
     $('in-roomcode').value = '';
@@ -351,18 +492,19 @@
 
   function backToJoin() {
     forgetSession();
-    $('in-roomcode').value = '';
-    $('in-teamname').value = '';
-    $('in-creatorname').value = '';
-    $('in-membername').value = '';
-    setPhaseClasses('lobby');
-    showStep('roomcode');
-    activateScreen('screen-join');
+    restart();
   }
   function leaveRoom() {
     showConfirm('Leave this game?', "You'll give up your seat. Your team keeps playing, and you can rejoin with the room code if a seat is open.", 'Leave game', () => {
-      socket.emit('LEAVE_ROOM', { roomCode: myRoomCode, teamId: myTeamId, memberId: myMemberId });
-      backToJoin();
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        backToJoin();
+      };
+      if (!socket.connected) return finish();
+      setTimeout(finish, 1500);
+      socket.emit('LEAVE_ROOM', { roomCode: myRoomCode, teamId: myTeamId, memberId: myMemberId }, finish);
     });
   }
   ['btn-leave-room', 'btn-leave-room-bar', 'btn-leave-room-final'].forEach((id) => $(id).addEventListener('click', leaveRoom));
@@ -444,7 +586,7 @@
     const b = e.target.closest('[data-make-investor]');
     if (!b || !myRoomCode) return;
     b.disabled = true;
-    socket.emit('SET_INVESTOR', { roomCode: myRoomCode, teamId: myTeamId, pid: b.dataset.makeInvestor }, (res) => {
+    act('SET_INVESTOR', { pid: b.dataset.makeInvestor }, (res) => {
       b.disabled = false;
       if (!res || !res.ok) appendNotice((res && res.error) || 'Could not change the investor.', 'bad');
       else Sound.click();
@@ -606,9 +748,26 @@
       if (series.length > 600) series.shift();
     });
     lastTeamsSnapshot = teams;
-    drawLiveChart(teams);
+    drawLiveChartSoon();
+  }
+  let chartDrawnAt = 0;
+  let chartDrawTimer = null;
+  function drawLiveChartSoon() {
+    const wait = 450 - (Date.now() - chartDrawnAt);
+    if (wait <= 0) {
+      chartDrawnAt = Date.now();
+      return drawLiveChart(lastTeamsSnapshot || []);
+    }
+    if (!chartDrawTimer)
+      chartDrawTimer = setTimeout(() => {
+        chartDrawTimer = null;
+        chartDrawnAt = Date.now();
+        if (lastTeamsSnapshot) drawLiveChart(lastTeamsSnapshot);
+      }, wait);
   }
   function resetLiveChart() {
+    if (chartDrawTimer) clearTimeout(chartDrawTimer);
+    chartDrawTimer = null;
     chartSeries = {};
     chartStartTime = null;
     lastTeamsSnapshot = null;
@@ -650,7 +809,7 @@
     const shares = liveShares(payload);
     const pricing = payload.phase === 'round_active' && payload.stage === 'pricing';
     const el = $('ticker');
-    el.innerHTML = '';
+    let rowsHtml = '';
     teams.forEach((t) => {
       const qty = pricing ? t.quantity : t.sellable != null ? t.sellable : t.inventory;
       const key = t.price + ':' + qty;
@@ -673,9 +832,8 @@
       }
       const sh = shares && shares[t.teamId];
       const shareHtml = sh ? '<span class="share-cell ' + sh.status + '" title="Would sell ' + sh.predictedSold + ' of ' + sh.offered + '"><i style="width:' + Math.round(sh.share * 100) + '%"></i><b>' + Math.round(sh.share * 100) + '%</b></span>' : '<span class="muted">—</span>';
-      const row = document.createElement('div');
-      row.className = 'watchlist-row' + (sealedRow ? ' sealed' : '') + (t.teamId === myTeamId ? ' mine' : '') + (changed ? ' flash' : '') + (justLocked ? ' lock-flash' : '') + (!t.connected && !t.isBot ? ' offline' : '');
-      row.innerHTML =
+      rowsHtml +=
+        '<div class="watchlist-row' + (sealedRow ? ' sealed' : '') + (t.teamId === myTeamId ? ' mine' : '') + (changed ? ' flash' : '') + (justLocked ? ' lock-flash' : '') + (!t.connected && !t.isBot ? ' offline' : '') + '">' +
         '<div class="sym"><span class="sym-dot" style="background:' + colorFor(t.teamId) + '"></span><span class="nm" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(t.teamName) + '</span>' +
         (t.teamId === myTeamId ? '<span class="badge badge-you">You</span>' : '') + (t.isBot ? '<span class="badge badge-bot">Bot</span>' : '') + '</div>' +
         '<div class="num" title="' + (chgPct != null ? 'vs last round: ' + chgText : '') + '">$' + priceHtml + (chgPct != null && Math.abs(chgPct) > 0.05 ? ' <span class="chg ' + chgCls + '">' + (chgPct > 0 ? '▲' : '▼') + '</span>' : '') + '</div>' +
@@ -683,9 +841,10 @@
         '<div>' + shareHtml + '</div>' +
         '<div class="num">' + techHtml + ' · ' + capHtml + '</div>' +
         '<div class="num" title="' + money(t.worth) + '">' + kmoney(t.worth) + '</div>' +
-        '<div class="lock-cell">' + (t.lockBonus ? '<span class="lock-bonus" title="Early lock-in: Apple counts this deal ' + t.lockBonus + '% better">' + t.lockBonus + '%</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '" title="' + (t.locked ? 'Locked in' : 'Not locked yet') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></div>';
-      el.appendChild(row);
+        '<div class="lock-cell">' + (t.lockBonus ? '<span class="lock-bonus" title="Early lock-in: Apple counts this deal ' + t.lockBonus + '% better">' + t.lockBonus + '%</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '" title="' + (t.locked ? 'Locked in' : 'Not locked yet') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span></div>' +
+        '</div>';
     });
+    setHTML(el, rowsHtml);
   }
 
   // ---------- contribution ----------
@@ -728,8 +887,11 @@
     if (!me || !me.members) return;
     const members = me.members.slice().sort((a, b) => (b.contribution ? b.contribution.total : 0) - (a.contribution ? a.contribution.total : 0));
     const total = members.reduce((s, m) => s + (m.contribution ? m.contribution.total : 0), 0);
-    list.innerHTML = members.map((m) => contribRowHtml(m, total, { open: openContribRows.has(m.memberName) })).join('');
-    if (members.length === 1) list.insertAdjacentHTML('beforeend', '<p class="hint-text" style="padding-top:8px;">Playing solo. Share the room code and teammates can join your company.</p>');
+    setHTML(
+      list,
+      members.map((m) => contribRowHtml(m, total, { open: openContribRows.has(m.memberName) })).join('') +
+        (members.length === 1 ? '<p class="hint-text" style="padding-top:8px;">Playing solo. Share the room code and teammates can join your company.</p>' : '')
+    );
   }
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('.contrib-toggle');
@@ -737,6 +899,8 @@
     const row = btn.closest('.contrib-row');
     row.classList.toggle('open');
     btn.textContent = (row.classList.contains('open') ? 'Hide' : 'Show') + ' activity';
+    const holder = row.parentElement;
+    if (holder) holder.__html = null; // the DOM changed by hand: next render rewrites it
     if (row.closest('#contrib-list')) {
       const n = row.dataset.name;
       if (row.classList.contains('open')) openContribRows.add(n);
@@ -751,7 +915,7 @@
       const cls = i < round || (i === round && phase !== 'round_active') ? 'done' : i === round ? 'now' : '';
       html += '<span class="' + cls + '"></span>';
     }
-    $('round-track').innerHTML = html;
+    setHTML($('round-track'), html);
   }
   function updateTimer(timeLeft) {
     lastTimeLeft = timeLeft;
@@ -843,13 +1007,13 @@
     else if (amCaptain) html = Icons.crown + '<span><b>You are the captain.</b> Tap an option, then confirm. Teammates\u2019 proposals show on the options and in the chat.</span>';
     else if (amInvestor) html = '<span class="pos-ico">' + Icons.dollar + '</span><span><b>You are the investor.</b> ' + (payload.investing && payload.investing.open ? 'Your stake market is open now.' : 'Propose options here. Your stake market opens in the Briefing and Invest phases from round ' + ((payload.investing && payload.investing.firstRound) || 2) + '.') + ' Captain ' + escapeHtml(cap || '') + ' confirms.</span>';
     else html = '<span class="pos-ico">' + Icons.users + '</span><span>Tap an option to propose it. <b>Captain ' + escapeHtml(cap || '') + '</b> confirms.</span>';
-    $('pos-strip').innerHTML = html;
+    setHTML($('pos-strip'), html);
     $('pos-strip').className = 'pos-strip pos-' + (solo ? 'solo' : myPosition || 'advisor');
   }
   function updateStageBar(timeLeft) {
     const fill = $('st-bar-fill');
     if (!fill || !currentStageLength || timeLeft == null) return;
-    fill.style.width = Math.max(0, Math.min(100, (1 - timeLeft / currentStageLength) * 100)) + '%';
+    fill.style.transform = 'scaleX(' + Math.max(0, Math.min(1, 1 - timeLeft / currentStageLength)).toFixed(4) + ')';
     document.body.classList.toggle('stage-hurry', timeLeft <= 10 && timeLeft > 0);
   }
 
@@ -1023,7 +1187,7 @@
     });
     decideOpts = opts;
     decideStage = stage;
-    $('dc-options').innerHTML = opts
+    const optionsHtml = opts
       .map((o) => {
         const by = props.list.filter((v) => v.choice === o.key);
         const isPick = pick && pick.choice === o.key;
@@ -1037,6 +1201,7 @@
         );
       })
       .join('');
+    setHTML($('dc-options'), optionsHtml);
     $('dc-options').hidden = !opts.length;
     // custom numbers (produce, pricing)
     const custom = $('dc-custom');
@@ -1069,7 +1234,7 @@
       const mineP = props.list.find((v) => v.memberName === myMemberName);
       status = (pick ? 'Captain\u2019s pick: <b>' + escapeHtml(choiceLabel(stage, pick.value, me)) + '</b>' : 'The captain hasn\u2019t picked yet.') + (mineP ? ' · You proposed <b>' + escapeHtml(choiceLabel(stage, mineP.value, me)) + '</b>' : '');
     }
-    $('dc-status').innerHTML = status;
+    setHTML($('dc-status'), status);
     // the button
     const btn = $('dc-confirm');
     btn.classList.toggle('not-mine', !amCaptain && !done);
@@ -1101,18 +1266,24 @@
     $('dc-note').textContent = note;
     const teams = payload.teams || [];
     const readyN = teams.filter((t) => (stage === 'pricing' ? t.locked : t.ready)).length;
-    $('dc-wait').innerHTML =
+    setHTML(
+      $('dc-wait'),
       '<span class="sw-count"><b>' + readyN + '</b>/' + teams.length + ' ' + (stage === 'pricing' ? 'locked in' : 'ready') + '</span>' +
-      teams.map((t) => '<span class="sw-chip' + ((stage === 'pricing' ? t.locked : t.ready) ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('');
-    $('dc-mini').innerHTML =
+      teams.map((t) => '<span class="sw-chip' + ((stage === 'pricing' ? t.locked : t.ready) ? ' on' : '') + (t.teamId === myTeamId ? ' me' : '') + '" style="--c:' + colorFor(t.teamId) + '" title="' + escapeHtml(t.teamName) + '">' + escapeHtml(symbolFor(t.teamName)) + '</span>').join('')
+    );
+    $('dc-mini').__next =
       '<span><i>Cash</i><b class="' + (me.capital < 0 ? 'neg' : '') + '" title="' + money(me.capital) + '">' + (me.capital != null ? kmoney(me.capital) : '—') + '</b></span>' +
       '<span><i>Chips</i><b>' + Number(me.sellable != null ? me.sellable : me.inventory).toLocaleString('en-US') + '</b></span>' +
       '<span><i>Unit cost</i><b>' + money2(me.unitCost || 0) + '</b></span>' +
       '<span><i>Worth</i><b title="' + money(me.worth) + '">' + kmoney(me.worth) + '</b></span>';
+    setHTML($('dc-mini'), $('dc-mini').__next);
   }
   function sendPick(choice, fromCustom) {
-    socket.emit('TEAM_PICK', { roomCode: myRoomCode, teamId: myTeamId, choice }, (res) => {
+    act('TEAM_PICK', { choice }, (res) => {
       if (!res || !res.ok) {
+        // undo the instant highlight: redraw the options from the last state
+        $('dc-options').__html = null;
+        if (lastState) scheduleRender();
         const msg = (res && res.error) || 'That option is not available.';
         if (fromCustom) $('dc-msg').textContent = msg;
         else appendNotice(msg, 'bad');
@@ -1129,7 +1300,17 @@
     const b = e.target.closest('.dc-opt');
     if (!b || b.disabled) return;
     const o = decideOpts.find((x) => x.key === b.dataset.key);
-    if (o) sendPick(o.choice);
+    if (!o) return;
+    // Show the tap at once; the next state message confirms it.
+    if (socket.connected && seatLive) {
+      $('dc-options').querySelectorAll('.dc-opt.mine').forEach((x) => {
+        x.classList.remove('mine');
+        x.setAttribute('aria-pressed', 'false');
+      });
+      b.classList.add('mine');
+      b.setAttribute('aria-pressed', 'true');
+    }
+    sendPick(o.choice);
   });
   $('dc-custom').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1175,7 +1356,7 @@
     const stage = st.stage;
     const go = () => {
       $('dc-confirm').disabled = true;
-      socket.emit('STAGE_CONFIRM', { roomCode: myRoomCode, teamId: myTeamId }, (res) => {
+      act('STAGE_CONFIRM', {}, (res) => {
         if (!res || !res.ok) {
           $('dc-confirm').disabled = false;
           if (res && res.error) appendNotice(res.error, 'bad');
@@ -1242,14 +1423,15 @@
     if (!inv.open) {
       panel.hidden = !footer;
       panel.className = 'stake-panel compact';
-      panel.innerHTML = footer;
+      setHTML(panel, footer);
+      stakeKey = null;
       return;
     }
     if (!amInvestor || !market) {
       panel.hidden = false;
       panel.className = 'stake-panel compact';
-      panel.innerHTML =
-        '<div class="sp-line">' + Icons.dollar + '<span>Stake market open: investor <b>' + escapeHtml(payload.investorName || '') + '</b> can buy into companies ahead of you until the Invest phase ends.</span></div>' + footer;
+      setHTML(panel, '<div class="sp-line">' + Icons.dollar + '<span>Stake market open: investor <b>' + escapeHtml(payload.investorName || '') + '</b> can buy into companies ahead of you until the Invest phase ends.</span></div>' + footer);
+      stakeKey = null;
       return;
     }
     panel.hidden = false;
@@ -1261,6 +1443,7 @@
     if (key === stakeKey) return; // nothing changed: keep what the investor is typing
     stakeKey = key;
     const prevAmount = $('sp-amount') ? $('sp-amount').value : '';
+    panel.__html = null; // the full market is managed by stakeKey below
     const rows = targets
       .map((t) => {
         const usable = t.ahead && !t.capped && t.maxAmount >= 100;
@@ -1345,7 +1528,7 @@
     }
     if (e.target.closest('#sp-done')) {
       const me = meOf(lastState);
-      socket.emit('INVESTOR_DONE', { roomCode: myRoomCode, teamId: myTeamId, done: !(me && me.investorDone) }, (res) => {
+      act('INVESTOR_DONE', { done: !(me && me.investorDone) }, (res) => {
         if (res && res.ok) Sound.click();
       });
     }
@@ -1365,7 +1548,7 @@
       'The cash goes into ' + sel.teamName + ' and you own about ' + p.pct.toFixed(1) + '% of it until the end of the match. Stakes can\u2019t be sold back.',
       'Invest',
       () => {
-        socket.emit('STAKE_BUY', { roomCode: myRoomCode, teamId: myTeamId, targetTeamId: sel.teamId, amount }, (res) => {
+        act('STAKE_BUY', { targetTeamId: sel.teamId, amount }, (res) => {
           if (!res || !res.ok) {
             stakeMsg = (res && res.error) || 'The investment did not go through.';
             Sound.error();
@@ -1430,11 +1613,11 @@
     if (!amCaptain) return;
     Sound.click();
     if (p.stage === 'draft') {
-      socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, strategy: p.raw }, (res) => {
+      act('DRAFT_PICK', { strategy: p.raw }, (res) => {
         if (res && !res.ok && res.error) appendNotice(res.error, 'bad');
       });
     } else {
-      socket.emit('TEAM_PICK', { roomCode: myRoomCode, teamId: myTeamId, choice: p.raw }, (res) => {
+      act('TEAM_PICK', { choice: p.raw }, (res) => {
         if (!res || !res.ok) appendNotice((res && res.error) || 'That proposal can\u2019t be used now.', 'bad');
       });
     }
@@ -1522,7 +1705,7 @@
     text = String(text || '').trim();
     if (!text) return;
     Sound.tick();
-    socket.emit('CHAT_MESSAGE', { roomCode: myRoomCode, teamId: myTeamId, channel: channel || (activeChannel === 'global' ? 'global' : 'team'), text });
+    act('CHAT_MESSAGE', { channel: channel || (activeChannel === 'global' ? 'global' : 'team'), text });
   }
   function sendChat() {
     const input = $('chat-input');
@@ -1548,7 +1731,7 @@
     const key = set.join('|') + solo;
     if (key === quickKey) return;
     quickKey = key;
-    $('quick-chips').innerHTML = solo ? '' : set.map((t) => '<button type="button" class="qc">' + escapeHtml(t) + '</button>').join('');
+    setHTML($('quick-chips'), solo ? '' : set.map((t) => '<button type="button" class="qc">' + escapeHtml(t) + '</button>').join(''));
   }
   $('quick-chips').addEventListener('click', (e) => {
     const b = e.target.closest('.qc');
@@ -1642,10 +1825,11 @@
   function renderRoundContribution(round) {
     const el = $('res-contrib');
     const me = meOf(lastState);
-    if (!me) return (el.innerHTML = '');
-    el.innerHTML = (me.members || [])
+    if (!me) return setHTML(el, '');
+    el.__next = (me.members || [])
       .map((m) => {
         const acts = ((m.contribution && m.contribution.recent) || []).filter((e) => e.round === round);
+    setHTML(el, el.__next);
         return (
           '<div class="contrib-row open"><div class="contrib-top"><span class="nm">' + escapeHtml(m.memberName) + '</span>' +
           (m.memberName === myMemberName ? '<span class="badge badge-you">You</span>' : '') +
@@ -1842,16 +2026,18 @@
           : amCaptain
             ? 'Tap a card to pick it; teammates\u2019 proposals show on the cards and in the chat. No pick means the most-proposed card, or a random one.'
             : 'Tap a card to propose it. The captain locks it in.';
-    $('draft-lineup').innerHTML = (me.members || [])
+    $('draft-lineup').__next = (me.members || [])
       .map((m) => {
         const pos = m.position || 'advisor';
+    setHTML($('draft-lineup'), $('draft-lineup').__next);
         return '<div class="dl-row' + (m.memberName === myMemberName ? ' me' : '') + '">' + Art.emblem(POS_EMBLEM[pos] || 'intel', { size: 40 }) + '<div><div class="dl-name">' + escapeHtml(m.memberName) + '</div><div class="dl-role">' + (pos === 'advisor' ? 'Advisor' : POS[pos].name) + '</div></div></div>';
       })
       .join('');
-    $('draft-rivals').innerHTML = payload.teams
+    $('draft-rivals').__next = payload.teams
       .filter((t) => t.teamId !== myTeamId)
       .map((t, i) => {
         const shown = draftRevealed && t.strategy;
+    setHTML($('draft-rivals'), $('draft-rivals').__next);
         return (
           '<div class="dr-row' + (t.draftLocked ? ' locked' : '') + (shown ? ' shown' : '') + '" style="--i:' + i + ';--c:' + colorFor(t.teamId) + '">' +
           '<span class="dr-sym">' + escapeHtml(symbolFor(t.teamName)) + '</span>' +
@@ -1869,7 +2055,7 @@
     const c = e.target.closest('.strat-card');
     if (!c || c.disabled) return;
     Sound.click();
-    socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, strategy: c.dataset.strategy }, (res) => {
+    act('DRAFT_PICK', { strategy: c.dataset.strategy }, (res) => {
       if (res && !res.ok && res.error) appendNotice(res.error, 'bad');
     });
   });
@@ -1880,7 +2066,7 @@
     const msg = (others.length ? others.length + ' teammate' + (others.length > 1 ? 's' : '') + ' proposed a different card. ' : '') + 'Your strategy can\u2019t change after this.';
     showConfirm('Lock in ' + draftStrategies[me.strategy].name + '?', msg, 'Lock in', () => {
       $('btn-draft-lock').disabled = true;
-      socket.emit('DRAFT_PICK', { roomCode: myRoomCode, teamId: myTeamId, lock: true }, (res) => {
+      act('DRAFT_PICK', { lock: true }, (res) => {
         if (res && !res.ok) {
           $('btn-draft-lock').disabled = false;
           if (res.error) appendNotice(res.error, 'bad');
@@ -1895,23 +2081,58 @@
   }
 
   // ---------- socket events ----------
-  socket.on('HISTORY_SYNC', ({ history }) => {
-    lastHistory = history || [];
+  // Every room event carries its room code; anything from a room this page
+  // is not in (an old game, a room just left) is ignored.
+  function forMe(p) {
+    return !!myRoomCode && !!p && (p.roomCode == null || p.roomCode === myRoomCode);
+  }
+  function onRoom(ev, fn) {
+    socket.on(ev, (p) => {
+      if (forMe(p)) fn(p);
+    });
+  }
+  socket.on('connect', () => attachSeat()); // first connection and every reconnection
+  socket.on('disconnect', () => {
+    seatLive = false;
+    if (myRoomCode && !seatMoved) setOffline(true, 'Connection lost. Reconnecting…');
   });
-  socket.on('LOBBY_UPDATE', (payload) => {
-    if (!myTeamId || !payload.teams.some((t) => t.teamId === myTeamId)) return;
-    if (payload.phase === 'lobby') {
-      lastHistory = [];
-      resetLiveChart();
+  // State messages carry only the company rows that changed since the last
+  // one (`order` lists them all); the rest are kept from earlier messages.
+  function mergeRows(p) {
+    if (!Array.isArray(p.teams)) return false;
+    if (!p.order || !p.delta) teamRows = {};
+    p.teams.forEach((t) => (teamRows[t.teamId] = t));
+    if (!p.order) return true;
+    const out = [];
+    for (let k = 0; k < p.order.length; k++) {
+      const t = teamRows[p.order[k]];
+      if (!t) return false;
+      out.push(t);
     }
-    renderLobby(payload);
-    routeScreen(payload.phase);
-  });
-  socket.on('STATE_SYNC', (payload) => {
-    if (!myTeamId) return;
-    if (!payload.teams.some((t) => t.teamId === myTeamId)) return;
-    lastState = payload;
-    if (payload.timeLeft != null) lastTimeLeft = payload.timeLeft;
+    const keep = new Set(p.order);
+    Object.keys(teamRows).forEach((id) => {
+      if (!keep.has(id)) delete teamRows[id];
+    });
+    p.teams = out;
+    return true;
+  }
+  // Rendering waits for the next frame, so a burst of updates draws once.
+  // After a phase event (results, new round...) it also waits for the state
+  // that follows it, so an older state can't flip the screen back.
+  let renderQueued = false;
+  let holdRender = false;
+  function scheduleRender() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      if (!holdRender && lastState) renderState(lastState);
+    });
+  }
+  function holdForState() {
+    holdRender = true;
+  }
+  function renderState(payload) {
     if (payload.phase === 'draft') {
       renderDraft(payload);
       routeScreen('draft');
@@ -1923,12 +2144,38 @@
     if (payload.phase === 'lobby') renderQuickChips(payload, meOf(payload));
     refreshUseButtons();
     analyst.update(analystState());
+  }
+  onRoom('HISTORY_SYNC', ({ history }) => {
+    lastHistory = history || [];
   });
-  socket.on('ROUND_STARTING', () => {
+  onRoom('LOBBY_UPDATE', (payload) => {
+    if (!myTeamId || !payload.teams || !payload.teams.some((t) => t.teamId === myTeamId)) return;
+    lastLobby = payload;
+    if (payload.phase !== 'lobby') return; // in a match, the state messages drive the screen
+    lastHistory = [];
+    resetLiveChart();
+    renderLobby(payload);
+    routeScreen('lobby');
+  });
+  onRoom('STATE_SYNC', (payload) => {
+    if (!myTeamId) return;
+    if (!mergeRows(payload)) return socket.emit('SYNC_ME'); // missed a row: ask for a full board
+    const y = (payload.you && myPid && payload.you[myPid]) || null;
+    payload.amCaptain = !!(y && y.captain);
+    payload.amInvestor = !!(y && y.investor);
+    payload.myPosition = y ? y.position : null;
+    if (!payload.teams.some((t) => t.teamId === myTeamId)) return;
+    lastState = payload;
+    if (payload.timeLeft != null) lastTimeLeft = payload.timeLeft;
+    holdRender = false;
+    scheduleRender();
+  });
+  onRoom('ROUND_STARTING', () => {
     routeScreen('round_active');
     showShockLoading();
   });
-  socket.on('ROUND_START', (payload) => {
+  onRoom('ROUND_START', (payload) => {
+    holdForState();
     lastTicker = {};
     closeReveal();
     routeScreen('round_active');
@@ -1938,7 +2185,8 @@
       showNewsHero(payload.shock, payload.round, payload.totalRounds);
     }
   });
-  socket.on('STAGE_START', (p) => {
+  onRoom('STAGE_START', (p) => {
+    holdForState();
     currentStageLength = p.seconds || p.timeLeft || currentStageLength;
     updateTimer(p.timeLeft);
     updateStageBar(p.timeLeft);
@@ -1965,8 +2213,9 @@
       }, 150);
     } else show();
   });
-  socket.on('STAGE_REVEAL', showStageReveal);
-  socket.on('DRAFT_START', (p) => {
+  onRoom('STAGE_REVEAL', showStageReveal);
+  onRoom('DRAFT_START', (p) => {
+    holdForState();
     draftStrategies = {};
     (p.strategies || []).forEach((s) => (draftStrategies[s.key] = s));
     $('strategy-cards').dataset.built = '';
@@ -1976,7 +2225,7 @@
     updateDraftTimer(p.timeLeft);
     Sound.shock();
   });
-  socket.on('DRAFT_REVEAL', (p) => {
+  onRoom('DRAFT_REVEAL', (p) => {
     draftRevealed = true;
     document.body.classList.add('draft-revealed');
     const picks = (p.picks || []).slice().sort((a, b) => (a.teamId === myTeamId ? -1 : b.teamId === myTeamId ? 1 : 0));
@@ -1984,7 +2233,7 @@
     openReveal('Strategy draft closed', 'Every company\u2019s strategy', html, 5000);
     Sound.shock();
   });
-  socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
+  onRoom('TIMER_TICK', ({ timeLeft, stage }) => {
     if (stage === 'draft') return updateDraftTimer(timeLeft);
     updateStageBar(timeLeft);
     updateTimer(timeLeft);
@@ -1992,35 +2241,48 @@
     if (lastTeamsSnapshot && currentStage === 'pricing') sampleChartPoint(lastTeamsSnapshot);
     analyst.update(analystState());
   });
-  socket.on('ROUND_RESULT', (payload) => {
+  onRoom('ROUND_RESULT', (payload) => {
+    holdForState();
     if (!lastHistory.length || lastHistory[lastHistory.length - 1].round !== payload.round) lastHistory.push(payload);
     if (newsHeroOn) dockNewsHero();
     renderResults(payload);
     routeScreen('round_results');
   });
-  socket.on('GAME_OVER', (payload) => {
+  onRoom('GAME_OVER', (payload) => {
+    holdForState();
     renderGameOver(payload);
     routeScreen('game_over');
   });
-  socket.on('CHAT_MESSAGE', (m) => routeChatMessage(m));
+  onRoom('CHAT_MESSAGE', (m) => routeChatMessage(m));
   socket.on('CHAT_BLOCKED', ({ reason }) => appendNotice(reason || 'Message blocked.', 'bad'));
-  socket.on('MARKET_SEALED', () => {
+  onRoom('MARKET_SEALED', () => {
     Sound.tick();
     const pill = $('sealed-pill');
     pill.hidden = false;
     if (window.Juice) Juice.squish(pill);
   });
-  socket.on('CHAT_SYNC', (payload) => {
+  onRoom('CHAT_SYNC', (payload) => {
     chatLogEl('team').innerHTML = '<div class="chat-empty">Your team\u2019s private channel. Proposals and the captain\u2019s confirmations show up here too.</div>';
     chatLogEl('global').innerHTML = '<div class="chat-empty">Every company reads this. Lock-ins, upgrades and investments show up here.</div>';
     (payload.team || []).forEach((m) => routeChatMessage(m, true));
     (payload.global || []).forEach((m) => routeChatMessage(m, true));
   });
-  socket.on('ROOM_CLOSED', ({ reason }) => {
-    showConfirm('Room closed', reason || 'The host has closed this room.', 'OK', backToJoin, { noCancel: true, neutral: true });
-  });
-  socket.on('KICKED', ({ reason }) => {
-    showConfirm('Removed from the room', reason || 'The host removed your team from this room.', 'OK', backToJoin, { noCancel: true, neutral: true });
+  onRoom('ROOM_CLOSED', ({ reason }) => endSession('Room closed', reason || 'The host has closed this room.'));
+  onRoom('KICKED', ({ reason }) => endSession('Removed from the room', reason || 'The host removed your team from this room.'));
+  onRoom('SEAT_CLOSED', ({ reason }) => endSession('You left this game', reason || 'You left this game from another tab.'));
+  // The host restarted the match: reload into the lobby with the same seat.
+  onRoom('GAME_RESET', () => restart());
+  // This seat was opened in another tab or on another device.
+  onRoom('SEAT_TAKEN', ({ reason }) => {
+    seatLive = false;
+    seatMoved = true;
+    setOffline(false);
+    dropKey(sessionStorage, SESSION_KEY);
+    showConfirm('Playing somewhere else', reason || 'Your seat is now open in another tab or on another device.', 'Use it here', () => {
+      seatMoved = false;
+      saveSession(meOf(lastState) ? meOf(lastState).teamName : null);
+      attachSeat();
+    }, { neutral: true, cancelLabel: 'Close', onCancel: restart });
   });
 
   // Tooltips: hover on desktop; tap to toggle on touch.
@@ -2066,5 +2328,5 @@
   renderBadges();
   showStep('roomcode');
   if (wafer) wafer.start();
-  tryAutoRejoin();
+  restoreSession();
 })();

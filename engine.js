@@ -403,7 +403,10 @@
     return V;
   }
   // A company's full value (its own business + its stakes in others).
-  function calcFullValue(team, allTeams) {
+  // `values` (optional): solveValues(allTeams) already computed by the
+  // caller, so a table of many companies doesn't re-solve it for each one.
+  function calcFullValue(team, allTeams, values) {
+    if (values && values[team.teamId] != null) return values[team.teamId];
     if (!allTeams || !allTeams.length) return calcCompanyValue(team);
     const V = solveValues(allTeams);
     return V[team.teamId] != null ? V[team.teamId] : calcCompanyValue(team);
@@ -411,13 +414,13 @@
   // Price of new shares: what the company is worth (stakes included, never
   // below the floor) plus a value for what it is earning (2 x last round's
   // profit, if positive), plus 20%. A fast-growing company costs more.
-  function stakeValuation(team, allTeams) {
-    const base = Math.max(calcFullValue(team, allTeams), CONFIG.STAKE.MIN_VALUATION);
+  function stakeValuation(team, allTeams, values) {
+    const base = Math.max(calcFullValue(team, allTeams, values), CONFIG.STAKE.MIN_VALUATION);
     const earnings = Math.max(0, Number(team.lastProfit) || 0) * CONFIG.STAKE.EARNINGS_MULTIPLE;
     return (base + earnings) * (1 + CONFIG.STAKE.PREMIUM);
   }
   // Most a holder may invest in `team` right now without breaking a cap.
-  function maxStakeAmount(team, holderId, allTeams) {
+  function maxStakeAmount(team, holderId, allTeams, values) {
     const s = CONFIG.STAKE;
     const S = sharesOutstanding(team);
     const H = (team.shareholders && team.shareholders[holderId]) || 0;
@@ -426,7 +429,7 @@
     const nOutside = (s.MAX_OUTSIDE * S - O) / (1 - s.MAX_OUTSIDE);
     const n = Math.min(nHolder, nOutside);
     if (!(n > 0)) return 0;
-    return Math.floor((n * stakeValuation(team, allTeams)) / S);
+    return Math.floor((n * stakeValuation(team, allTeams, values)) / S);
   }
   // Shares issued for `amount` and the resulting ownership (pure; caller applies).
   function quoteStake(team, holderId, amount, allTeams) {

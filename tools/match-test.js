@@ -34,10 +34,38 @@ function ok(cond, msg) {
   }
 }
 
+// State messages carry only the company rows that changed; `order` lists all
+// of them. Keep the rest from earlier messages (same as the player page).
+function mergeState(s, p) {
+  if (!p || !Array.isArray(p.teams) || !p.order) return p;
+  if (!p.delta || !s.rows) s.rows = {};
+  p.teams.forEach((t) => (s.rows[t.teamId] = t));
+  const out = [];
+  for (const id of p.order) {
+    if (!s.rows[id]) {
+      s.emit('SYNC_ME');
+      return null;
+    }
+    out.push(s.rows[id]);
+  }
+  Object.keys(s.rows).forEach((id) => {
+    if (!p.order.includes(id)) delete s.rows[id];
+  });
+  p.teams = out;
+  return p;
+}
 function client() {
   const s = io(URL, { transports: ['websocket'], forceNew: true });
   s.last = { chat: [], results: [], stages: [] };
-  s.on('STATE_SYNC', (p) => (s.last.state = p));
+  s.on('STATE_SYNC', (p) => {
+    // the whole team shares one message; each device reads its own seat
+    const y = (p && p.you && s.pid && p.you[s.pid]) || {};
+    p.amCaptain = !!y.captain;
+    p.amInvestor = !!y.investor;
+    p.myPosition = y.position || null;
+    const merged = mergeState(s, p);
+    if (merged) s.last.state = merged;
+  });
   s.on('LOBBY_UPDATE', (p) => (s.last.lobby = p));
   s.on('ROUND_RESULT', (p) => s.last.results.push(p));
   s.on('GAME_OVER', (p) => (s.last.over = p));
@@ -90,6 +118,7 @@ async function join(roomCode, teamName, memberName, teamId) {
   const r = await call(s, 'JOIN_ROOM', { roomCode, teamName, memberName, teamId });
   s.teamId = r.teamId;
   s.memberId = r.memberId;
+  s.pid = r.pid;
   return s;
 }
 

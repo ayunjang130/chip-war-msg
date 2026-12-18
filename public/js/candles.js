@@ -31,9 +31,30 @@
     return d > 0 ? UP : d < 0 ? DOWN : FLAT;
   }
 
+  // Canvas sizes are cached and kept fresh by a ResizeObserver: reading
+  // clientWidth right after the page changed forces a full layout, and with
+  // a dozen charts that was most of the projector's time.
+  const canvasSizes = new WeakMap();
+  const canvasRO =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver((entries) =>
+          entries.forEach((e) => {
+            const r = e.contentRect;
+            canvasSizes.set(e.target, { w: r.width, h: r.height });
+          })
+        )
+      : null;
   function sizeCanvas(canvas) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = canvas.clientWidth, h = canvas.clientHeight;
+    let size = canvasRO ? canvasSizes.get(canvas) : null;
+    if (!size) {
+      size = { w: canvas.clientWidth, h: canvas.clientHeight };
+      if (canvasRO) {
+        canvasSizes.set(canvas, size);
+        canvasRO.observe(canvas);
+      }
+    }
+    const w = size.w, h = size.h;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);

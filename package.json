@@ -1,11 +1,12 @@
 {
   "name": "msx",
-  "version": "14.0.0",
+  "version": "14.1.0",
   "description": "MSX (Model Semiconductor Exchange) - real-time multiplayer economics strategy game",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "test": "node tools/engine-tests.js && node tools/match-test.js",
+    "test:load": "node tools/load-test.js",
     "sim": "node tools/sim.js all"
   },
   "license": "UNLICENSED",

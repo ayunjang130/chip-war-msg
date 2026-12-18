@@ -300,8 +300,16 @@
       if (!raf) raf = requestAnimationFrame(place);
     }
 
-    // Position ring + card on every frame while visible (the board reflows
-    // constantly as rivals type, and the page may scroll).
+    // Position ring + card on each guide tick (every 300ms) and on scroll or
+    // resize. It used to run on every frame, forcing a full layout 60 times
+    // a second on every phone for the whole match.
+    const placed = {};
+    function setPos(node, key, prop, value) {
+      const k = key + prop;
+      if (placed[k] === value) return;
+      placed[k] = value;
+      node.style[prop] = value;
+    }
     function place() {
       raf = 0;
       if (!visible || !current || current.idx === 'done') return;
@@ -313,13 +321,13 @@
       let r = null;
       if (target && isVisible(target)) r = target.getBoundingClientRect();
       if (r) {
-        ring.style.opacity = '';
-        ring.style.left = r.left - pad + 'px';
-        ring.style.top = r.top - pad + 'px';
-        ring.style.width = r.width + pad * 2 + 'px';
-        ring.style.height = r.height + pad * 2 + 'px';
+        setPos(ring, 'r', 'opacity', '');
+        setPos(ring, 'r', 'left', Math.round(r.left - pad) + 'px');
+        setPos(ring, 'r', 'top', Math.round(r.top - pad) + 'px');
+        setPos(ring, 'r', 'width', Math.round(r.width + pad * 2) + 'px');
+        setPos(ring, 'r', 'height', Math.round(r.height + pad * 2) + 'px');
       } else {
-        ring.style.opacity = '0';
+        setPos(ring, 'r', 'opacity', '0');
       }
       const cw = card.offsetWidth, ch = card.offsetHeight;
       let left, top;
@@ -352,13 +360,14 @@
         left = Math.max(8, Math.min(vw - cw - 8, left));
         top = Math.max(8, Math.min(vh - ch - 8, top));
       }
-      card.style.left = Math.round(left) + 'px';
-      card.style.top = Math.round(top) + 'px';
-      raf = requestAnimationFrame(place);
+      setPos(card, 'c', 'left', Math.round(left) + 'px');
+      setPos(card, 'c', 'top', Math.round(top) + 'px');
     }
 
     const interval = setInterval(tick, 300);
-    window.addEventListener('resize', () => visible && !raf && (raf = requestAnimationFrame(place)));
+    const replace = () => visible && !raf && (raf = requestAnimationFrame(place));
+    window.addEventListener('resize', replace);
+    window.addEventListener('scroll', replace, { passive: true, capture: true });
 
     return {
       update: tick,

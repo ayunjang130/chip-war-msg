@@ -73,14 +73,23 @@
   let resultsTimer = null;
   let intraday = {}; // teamId -> [price samples] for the opening session sparklines
 
-  function connectTo(code) {
+  function connectTo(code, quiet) {
     socket.emit('SPECTATE_ROOM', { roomCode: code }, (res) => {
       if (!res || !res.ok) {
+        if (quiet) {
+          $('bc-closed-reason').textContent = 'This room is no longer running.';
+          return activateScreen('bc-closed');
+        }
         $('bc-entry-error').textContent = 'No room with that code. Check it on the host screen.';
         return;
       }
+      if (quiet && connected && roomCode === code) return; // reattached after a dropped connection
       connected = true;
       roomCode = code;
+      // keep the room in the address, so a refresh comes straight back
+      try {
+        history.replaceState(null, '', location.pathname + '?room=' + encodeURIComponent(code));
+      } catch (e) {}
       $('bc-room-code').textContent = code;
       $('pm-code').textContent = code;
       $('pm-url').textContent = location.host + '/';
@@ -90,6 +99,16 @@
   }
   const urlRoom = (params.get('room') || '').toUpperCase().trim();
   if (urlRoom) connectTo(urlRoom);
+  // After a dropped connection, watch the same room again.
+  socket.on('connect', () => {
+    if (roomCode) connectTo(roomCode, true);
+  });
+  function onRoom(ev, fn) {
+    socket.on(ev, (p) => {
+      if (roomCode && (!p || p.roomCode == null || p.roomCode === roomCode)) fn(p || {});
+    });
+  }
+  onRoom('GAME_RESET', () => location.reload());
   $('bc-connect-btn').addEventListener('click', () => {
     const v = $('bc-room-input').value.toUpperCase().trim();
     if (!v) return ($('bc-entry-error').textContent = 'Enter the room code.');
@@ -98,7 +117,7 @@
   $('bc-room-input').addEventListener('keydown', (e) => {
     if (e.key === 'Enter') $('bc-connect-btn').click();
   });
-  socket.on('ROOM_CLOSED', ({ reason }) => {
+  onRoom('ROOM_CLOSED', ({ reason }) => {
     $('bc-closed-reason').textContent = reason || 'The host has closed this room.';
     activateScreen('bc-closed');
   });
@@ -116,9 +135,30 @@
   // ------------------------------------------------------------------
   // Candlestick renderer (plain canvas)
   // ------------------------------------------------------------------
+  // Canvas sizes are cached and kept fresh by a ResizeObserver: reading
+  // clientWidth right after the page changed forces a full layout, and with
+  // a dozen charts that was most of the projector's time.
+  const canvasSizes = new WeakMap();
+  const canvasRO =
+    typeof ResizeObserver !== 'undefined'
+      ? new ResizeObserver((entries) =>
+          entries.forEach((e) => {
+            const r = e.contentRect;
+            canvasSizes.set(e.target, { w: r.width, h: r.height });
+          })
+        )
+      : null;
   function sizeCanvas(canvas) {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = canvas.clientWidth, h = canvas.clientHeight;
+    let size = canvasRO ? canvasSizes.get(canvas) : null;
+    if (!size) {
+      size = { w: canvas.clientWidth, h: canvas.clientHeight };
+      if (canvasRO) {
+        canvasSizes.set(canvas, size);
+        canvasRO.observe(canvas);
+      }
+    }
+    const w = size.w, h = size.h;
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
@@ -501,7 +541,17 @@
     } else tape.classList.remove('active');
   }
 
+  // Many updates can arrive within one frame: draw once, on the next frame.
+  let renderQueued = false;
   function render() {
+    if (renderQueued) return;
+    renderQueued = true;
+    requestAnimationFrame(() => {
+      renderQueued = false;
+      renderNow();
+    });
+  }
+  function renderNow() {
     if (!state) return;
     renderBar();
     renderIndex();
@@ -527,7 +577,7 @@
   // ------------------------------------------------------------------
   // Socket wiring
   // ------------------------------------------------------------------
-  socket.on('LOBBY_UPDATE', (payload) => {
+  onRoom('LOBBY_UPDATE', (payload) => {
     if (!connected) return;
     lobbyTeams = payload.teams || [];
     if (payload.phase === 'lobby') {
@@ -538,7 +588,7 @@
       render();
     }
   });
-  socket.on('STATE_SYNC', (payload) => {
+  onRoom('STATE_SYNC', (payload) => {
     if (!connected) return;
     state = payload;
     phase = payload.phase;
@@ -546,17 +596,17 @@
     if (phase === 'lobby') $('bc-results-overlay').classList.remove('active');
     render();
   });
-  socket.on('MARKET_SEALED', () => {
+  onRoom('MARKET_SEALED', () => {
     if (state) state.sealed = true;
     render();
   });
-  socket.on('TIMER_TICK', ({ timeLeft }) => {
+  onRoom('TIMER_TICK', ({ timeLeft }) => {
     if (!state) return;
     state.timeLeft = timeLeft;
     setTimer(timeLeft);
     if (phase === 'round_active' && state.stage === 'pricing') {
       sampleIntraday(state.teams || []);
-      if ($('view-opening').classList.contains('active')) renderOpening();
+      if ($('view-opening').classList.contains('active')) render();
     }
   });
   // ---- phases: big banner when one opens, reveal tables when one closes
@@ -582,7 +632,7 @@
     bannerTimer = setTimeout(() => el.classList.remove('show'), 1900);
   }
   let pendingStage = null;
-  socket.on('STAGE_START', (p) => {
+  onRoom('STAGE_START', (p) => {
     if (state) {
       state.stage = p.stage;
       state.timeLeft = p.timeLeft;
@@ -602,7 +652,7 @@
       pendingStage = null;
     }
   };
-  socket.on('STAGE_REVEAL', (p) => {
+  onRoom('STAGE_REVEAL', (p) => {
     const rows = (p.teams || []).map((t, i) => {
       if (p.stage === 'invest') {
         const cell = (a, b) => '<div class="' + (b > a ? 'up' : '') + '">' + (b !== a ? a + ' → ' + b : 'Lv ' + b) + '</div>';
@@ -614,7 +664,7 @@
     else showOverlay('Produce phase closed', 'Production revealed', ['', 'Company', 'Extra made', 'For sale', '', ''], rows, 'Next: Pricing.', 3600);
     setTimeout(hideOverlayThen, 3650);
   });
-  socket.on('DRAFT_START', ({ timeLeft }) => {
+  onRoom('DRAFT_START', ({ timeLeft }) => {
     if (state) {
       state.phase = 'draft';
       state.timeLeft = timeLeft;
@@ -623,17 +673,17 @@
     showOverlay('Before the opening bell', 'Strategy draft', ['', 'Company', 'Pick', '', '', ''], [], 'Every company picks a strategy card. All picks are revealed together.', 0);
     render();
   });
-  socket.on('DRAFT_REVEAL', ({ picks }) => {
+  onRoom('DRAFT_REVEAL', ({ picks }) => {
     const rows = (picks || []).map((t, i) => '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div><div style="grid-column: span 4; text-align:left; color: var(--gold);">' + escapeHtml(t.name) + '</div></div>');
     showOverlay('Draft closed', 'Every company’s strategy', ['', 'Company', 'Strategy', '', '', ''], rows, 'Round 1 opens in a moment.', 5200);
   });
-  socket.on('ROUND_START', (p) => {
+  onRoom('ROUND_START', (p) => {
     $('bc-results-overlay').classList.remove('active');
     pendingStage = null;
     bcBanner('Round ' + p.round + ' · Phase 1 of 4', 'briefing');
   });
 
-  socket.on('ROUND_STARTING', ({ round }) => {
+  onRoom('ROUND_STARTING', ({ round }) => {
     $('bc-round').textContent = round;
     $('bc-shock-title').textContent = 'Reading the news…';
   });
@@ -648,7 +698,7 @@
     if (autoHideMs) resultsTimer = setTimeout(() => $('bc-results-overlay').classList.remove('active'), autoHideMs);
   }
 
-  socket.on('ROUND_RESULT', (payload) => {
+  onRoom('ROUND_RESULT', (payload) => {
     if (!connected) return;
     const rows = (payload.results || []).slice().sort((a, b) => b.worth - a.worth).map((r, idx) => {
       const c = candlesFor(r.teamId).find((x) => x.round === payload.round);
@@ -668,7 +718,7 @@
       payload.isFinalRound ? 0 : 11000
     );
   });
-  socket.on('GAME_OVER', (payload) => {
+  onRoom('GAME_OVER', (payload) => {
     if (!connected) return;
     phase = 'game_over';
     if (payload.candles && state) state.candles = payload.candles;
@@ -687,7 +737,7 @@
     render();
   });
 
-  socket.on('CHAT_MESSAGE', (msg) => {
+  onRoom('CHAT_MESSAGE', (msg) => {
     if (!connected || msg.kind !== 'system') return;
     addFeedRow(msg);
   });
@@ -700,7 +750,7 @@
     while (feed.children.length > 14) feed.removeChild(feed.firstChild);
   }
 
-  socket.on('CHAT_SYNC', (payload) => {
+  onRoom('CHAT_SYNC', (payload) => {
     const feed = $('bc-feed');
     feed.innerHTML = '';
     (payload.global || []).filter((m) => m.kind === 'system').slice(-14).forEach((m) => addFeedRow(m));

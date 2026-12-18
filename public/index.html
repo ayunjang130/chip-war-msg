@@ -23,6 +23,7 @@
 <body>
 
 <button class="sound-toggle" id="btn-sound-toggle" type="button" aria-label="Toggle sound"><span class="icon-slot" data-icon="volume"></span></button>
+<div class="conn-banner" id="conn-banner" role="status" aria-live="polite" hidden><span class="conn-dot"></span><span id="conn-text">Connection lost. Reconnecting…</span></div>
 
 <!-- ============ SESSION BAR (every screen except join) ============ -->
 <header class="topbar" id="session-bar" style="display:none;">
@@ -63,6 +64,17 @@
         <div class="step-pane active" id="step-roomcode">
           <div class="console-title">Join a match</div>
           <p class="console-sub">Enter the 5-character code on your host's screen.</p>
+          <div class="rejoin-card" id="rejoin-card" hidden>
+            <div class="rj-text">
+              <div class="rj-k">Continue where you left off?</div>
+              <div class="rj-v"><b id="rejoin-team">—</b> as <b id="rejoin-name">—</b>, room <span class="mono" id="rejoin-code">—</span></div>
+            </div>
+            <div class="rj-actions">
+              <button class="btn btn-primary btn-sm" id="btn-rejoin" type="button">Rejoin</button>
+              <button class="btn btn-ghost btn-sm" id="btn-rejoin-forget" type="button">Not me</button>
+            </div>
+            <div class="error-text" id="rejoin-error" role="alert"></div>
+          </div>
           <div class="field" style="margin-top:20px;">
             <label for="in-roomcode">Room code</label>
             <input id="in-roomcode" class="input-code" maxlength="5" placeholder="K7QXM" autocomplete="off" autocapitalize="characters" spellcheck="false">

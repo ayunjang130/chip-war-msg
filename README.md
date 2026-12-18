@@ -7,6 +7,43 @@ and compete for Apple's purchase orders across 6 rounds.
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
 State lives in server memory only — no database.
 
+## v14.1 — stable with a full class (32 players, each on their own device)
+
+**What was wrong (all reproduced in tests before fixing).**
+- After any dropped connection (phone screen lock, Wi-Fi blip) a page never re-attached to its seat: the screen froze and every tap failed with "not on this team". Host and projector pages had the same gap.
+- A phone that reconnected before the server noticed its old connection had died was knocked offline later by that old connection's timeout.
+- Leaving a room did not unsubscribe the page, so the old room's clock, phases and results kept arriving and were drawn over the next game. A closed room's timers could even start a new round.
+- The seat was saved for the whole browser (localStorage): closing the tab and coming back, or the next student on the same device, landed silently in the old seat; two tabs fought over one seat.
+- Every action sent the full state (~18 KB) to every device: about 11 messages a second per phone with a full class, each one redrawing the whole screen; buttons rebuilt mid-tap swallowed taps (90th percentile tap-to-response 2.3 s).
+- The phase progress bar animated `width` all match long (layout + paint at 60 fps on every phone), the guide overlay forced a layout on every frame, and projector charts re-measured their canvases on every update.
+- One malformed message, or an error while the round's news was decided, crashed the server and every room on it. The room code alone (shown on the projector) gave host controls.
+
+**Server.**
+- Every event handler is guarded (bad payloads become `{}`, errors are logged); timers stop with their room; uncaught errors are logged instead of exiting.
+- Seats: one page per seat. Joining, hosting or watching anything first detaches the page from what it was in. Reopening a seat elsewhere moves it and tells the old page (`SEAT_TAKEN`). `LEAVE_ROOM` only works for your own seat. A disconnect only clears a seat that is still on that connection. In the lobby, a seat left empty for 90s is released (at once if someone needs the place).
+- Rooms: every room event carries `roomCode`; closing a room unsubscribes everyone and stops its timers; a reset sends `GAME_RESET`.
+- Host key: `HOST_CREATE_ROOM` returns a secret `hostKey`, and `HOST_REJOIN` requires it. A second host tab takes over with `HOST_TAKEN`.
+- State messages: batched (at most one every 250 ms per room; phase changes go out at once), one encoded message per company (seat flags in `you`, keyed by the public `pid`), and only the company rows that changed (`delta` + `order`; full after a join, or on `SYNC_ME`). Rival crews are names only; the stake table is sent only while the stake window is open, and computed from the shared valuation instead of re-solving the ownership system 112 times per update. No WebSocket compression: it doubled the server's CPU with 32 players (4% vs 9% of a core), and the free hosting plan has very little; sending only what changed keeps traffic small instead.
+
+**Pages.**
+- Player: the seat lives in the tab (sessionStorage), so a refresh or a dropped connection re-attaches by itself, with a "Reconnecting…" banner while actions wait. A closed tab gets a one-tap **Rejoin** offer on the join screen, never an automatic one. Leave, kick, room closed and reset start from a clean page. Events from any other room are ignored.
+- Rendering waits for the next animation frame, unchanged HTML is not rebuilt, the live chart redraws at most twice a second, and a tapped option lights up at once (rolled back if the server refuses).
+- Host and projector re-attach after a dropped connection; the projector keeps `?room=` in its address.
+
+**Tests.** `npm run test:load` runs `tools/load-test.js`: 32 players (8 companies × 4) on separate connections, plus host, projector and a second room, playing a whole match at 4× speed with junk payloads, double taps, room hopping, second tabs, reconnect races and flaky networks.
+
+| Full class (32 players), same load | v14 | v14.1 |
+|---|---|---|
+| Server CPU (Render's free plan gives 10% of one core) | 14.2% of a core | 4.1% |
+| State messages per device | 10.4/s, ~22 KB each | 3.6/s, ~7 KB each |
+| Data per device | 219 KB/s | 29 KB/s |
+| Page busy time per minute: players / host / projector* | 16.5 / 13.9 / 22.6 s | 6.1 / 5.0 / 10.5 s |
+| Tap to visible response, median / 90th percentile | 193 ms / 0.5–2.3 s | 25 / 58 ms |
+| Leave a room, then join another | old room keeps playing on screen | clean |
+| Dropped connection | frozen screen, taps fail | back in the seat by itself |
+
+\* Browser long tasks, measured with 10 pages (host, projector, 8 players) and 24 socket players on one 2-core machine, so absolute numbers are high; the comparison is the point.
+
 ## v14 — fixed clocks, captain + proposals, investing between companies, smarter bots
 
 **Timing.** Phases have fixed clocks: Briefing 30s, Invest 40s, Produce 35s, Pricing 50s (the last 15s sealed), strategy draft 40s. A phase ends early only when every company has confirmed it; nobody's clock is cut short any more. The host no longer sets timings or the economy: only room size, the strategy draft and the early lock-in bonus, before the match. `MSX_TIME_SCALE` (tests only) speeds a whole match up.
@@ -405,9 +442,11 @@ Leaving (`LEAVE_ROOM`) is now also allowed at any phase for the same
 reason - it only ever removes one member's seat, never deletes a team's
 game state once a match has started, so history/CSV/leaderboard stay
 consistent even if a team ends up with zero connected members mid-match.
-Each browser stores its own `{roomCode, teamId, memberId}` in localStorage,
-so reconnecting (page reload, dropped wifi) restores that specific
-person's seat rather than looking like a new join.
+Each tab stores its own `{roomCode, teamId, memberId, pid}` in sessionStorage
+(v14.1; it was localStorage, shared by every tab), so a reload or a dropped
+connection restores that specific person's seat rather than looking like a
+new join. A closed tab's seat is only offered back ("Rejoin"), never taken
+silently.
 
 ## Total Apple Demand — visible without the host screen
 
@@ -564,11 +603,11 @@ moment the current leader disconnects, instead of a classroom's cross-team
 negotiation going silent because the one person who could speak for a
 team stepped away.
 
-**Deliberate security note:** a member's `isLeader` status is exposed to
-everyone as a boolean (safe — it's not a secret). The raw `memberId` is
-**not** — `JOIN_ROOM` reconnection trusts `{roomCode, teamId, memberId}`
-alone with no separate token, so if `memberId` ever leaked to other
-clients it would let anyone hijack another player's seat. `amILeader`
+**Deliberate security note:** the raw `memberId` is never sent to other
+clients — `JOIN_ROOM` reconnection and `LEAVE_ROOM` trust it as the seat's
+secret, so if it leaked it would let anyone take another player's seat.
+Seats are identified publicly by `pid`. Likewise the host's `hostKey`
+(v14.1) is only ever given to the page that created the room. `amILeader`
 (used to gate the composer's own input) is computed server-side per
 socket inside `broadcastState`'s existing per-member fan-out and injected
 into each connected member's own `STATE_SYNC` payload — never derived

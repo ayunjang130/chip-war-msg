@@ -1,10 +1,16 @@
 (function () {
   const TEAM_COLORS = ['#e6dfcf', '#5fa8b3', '#c8a45c', '#b98bc4', '#8fb36e', '#9a8fd6', '#d39a62', '#8b9bb4'];
   const CONTRIB_COLORS = { ideas: '#c8a45c', decisions: '#4e9f80', investing: '#9a8fd6', communication: '#5fa8b3' };
-  const HOST_SESSION_KEY = 'chipwar_host_room';
+  // The room you host, with its host key (only this browser got it). A
+  // refresh or a dropped connection reopens it; the room code alone can't.
+  const HOST_SESSION_KEY = 'msx_host_room';
+  const OLD_HOST_KEY = 'chipwar_host_room';
 
   const socket = io();
   let myRoomCode = null;
+  let hostKey = null;
+  let hostLive = false; // attached as host on the current connection
+  let hostMoved = false; // another tab took the room: don't grab it back
   let lastPhase = 'lobby';
   let lastHistory = [];
   let lastState = null;
@@ -120,9 +126,58 @@
   }
 
   // ---------- setup ----------
+  function setOffline(on, text) {
+    $('conn-banner').hidden = !on;
+    if (text) $('conn-text').textContent = text;
+  }
+  function saveHost() {
+    try {
+      localStorage.setItem(HOST_SESSION_KEY, JSON.stringify({ roomCode: myRoomCode, hostKey }));
+    } catch (e) {}
+  }
+  function forgetHost() {
+    try {
+      localStorage.removeItem(HOST_SESSION_KEY);
+      localStorage.removeItem(OLD_HOST_KEY);
+    } catch (e) {}
+    myRoomCode = null;
+    hostKey = null;
+    hostLive = false;
+  }
+  // Host controls: refused while reconnecting (they would be ignored).
+  function hostAct(ev, data, cb) {
+    if (!socket.connected || !hostLive) {
+      setOffline(true, 'Reconnecting… try again in a moment.');
+      return false;
+    }
+    socket.emit(ev, Object.assign({ roomCode: myRoomCode }, data || {}), cb || undefined);
+    return true;
+  }
+  function attachHost() {
+    if (!myRoomCode || !hostKey || hostMoved) return;
+    const code = myRoomCode;
+    socket.emit('HOST_REJOIN', { roomCode: myRoomCode, hostKey }, (res) => {
+      if (code !== myRoomCode) return;
+      if (res && res.ok) {
+        adoptRoom(res);
+        routeScreen(lastPhase);
+        return;
+      }
+      if (res && (res.error === 'ROOM_NOT_FOUND' || res.error === 'NOT_HOST')) {
+        forgetHost();
+        setOffline(false);
+        showScreen('screen-setup');
+        $('setup-error').textContent = 'That room has ended (it was closed, or the server restarted). Open a new room.';
+      }
+    });
+  }
   function adoptRoom(res) {
     myRoomCode = res.roomCode;
-    localStorage.setItem(HOST_SESSION_KEY, myRoomCode);
+    if (res.hostKey) hostKey = res.hostKey;
+    hostLive = true;
+    hostMoved = false;
+    setOffline(false);
+    saveHost();
     $('lobby-roomcode').textContent = myRoomCode;
     $('bar-room').textContent = myRoomCode;
     $('join-url').textContent = joinUrl().replace(/^https?:\/\//, '');
@@ -130,6 +185,7 @@
     if (res.config) applyConfigToInputs(res.config);
   }
   $('btn-create-room').addEventListener('click', () => {
+    if (!socket.connected) return ($('setup-error').textContent = 'Connecting to the server… try again in a moment.');
     socket.emit('HOST_CREATE_ROOM', {}, (res) => {
       if (!res || !res.ok) return ($('setup-error').textContent = "Couldn't open a room. Refresh the page and try again.");
       adoptRoom(res);
@@ -137,14 +193,16 @@
     });
   });
   function tryAutoRejoin() {
-    const saved = localStorage.getItem(HOST_SESSION_KEY);
-    if (!saved) return;
-    socket.emit('HOST_REJOIN', { roomCode: saved }, (res) => {
-      if (res && res.ok) {
-        adoptRoom(res);
-        routeScreen(lastPhase);
-      } else localStorage.removeItem(HOST_SESSION_KEY);
-    });
+    let saved = null;
+    try {
+      saved = JSON.parse(localStorage.getItem(HOST_SESSION_KEY) || 'null');
+      localStorage.removeItem(OLD_HOST_KEY); // v14 kept only the code: no key, can't reopen
+    } catch (e) {}
+    if (!saved || !saved.roomCode || !saved.hostKey) return;
+    myRoomCode = saved.roomCode;
+    hostKey = saved.hostKey;
+    setOffline(true, 'Reopening your room…');
+    if (socket.connected) attachHost();
   }
 
   function applyConfigToInputs(config) {
@@ -163,24 +221,23 @@
     const n = Number($('cfg-maxteams').value);
     const maxTeams = Number.isFinite(n) && n > 0 ? Math.max(3, Math.min(8, Math.round(n))) : 8;
     $('cfg-maxteams').value = maxTeams;
-    socket.emit('HOST_UPDATE_CONFIG', { roomCode: myRoomCode, config: { maxTeams, lockBonus: $('cfg-lockbonus').checked, strategyDraft: $('cfg-draft').checked } });
+    hostAct('HOST_UPDATE_CONFIG', { config: { maxTeams, lockBonus: $('cfg-lockbonus').checked, strategyDraft: $('cfg-draft').checked } });
     flash('config-saved-hint', n !== maxTeams ? 'Saved (max teams is 3 to 8)' : 'Saved');
   });
 
   function confirmDestroyRoom() {
     showConfirm('Close this room?', 'Every player is disconnected and the match is deleted. This can\'t be undone.', 'Close room', () => {
-      socket.emit('HOST_DESTROY_ROOM', { roomCode: myRoomCode });
-      localStorage.removeItem(HOST_SESSION_KEY);
-      myRoomCode = null;
+      hostAct('HOST_DESTROY_ROOM');
+      forgetHost();
       showScreen('screen-setup');
     });
   }
   $('btn-destroy-room-lobby').addEventListener('click', confirmDestroyRoom);
   $('btn-destroy-room-live').addEventListener('click', confirmDestroyRoom);
-  document.querySelectorAll('[data-bot]').forEach((btn) => btn.addEventListener('click', () => socket.emit('HOST_ADD_BOT', { roomCode: myRoomCode, strategy: btn.dataset.bot })));
+  document.querySelectorAll('[data-bot]').forEach((btn) => btn.addEventListener('click', () => hostAct('HOST_ADD_BOT', { strategy: btn.dataset.bot })));
   $('btn-start-game').addEventListener('click', () => {
     $('start-error').textContent = '';
-    socket.emit('HOST_START_GAME', { roomCode: myRoomCode });
+    hostAct('HOST_START_GAME', {});
   });
   $('btn-copy-link').addEventListener('click', () => {
     const text = joinUrl();
@@ -199,7 +256,7 @@
 
   // ---------- lobby ----------
   function kickHandler(teamId, name) {
-    showConfirm('Remove ' + name + '?', 'Everyone on this team is disconnected from the room.', 'Remove team', () => socket.emit('HOST_KICK_TEAM', { roomCode: myRoomCode, teamId }));
+    showConfirm('Remove ' + name + '?', 'Everyone on this team is disconnected from the room.', 'Remove team', () => hostAct('HOST_KICK_TEAM', { teamId }));
   }
   function renderTeamList(payload) {
     $('team-count').textContent = payload.teams.length;
@@ -230,10 +287,51 @@
   }
 
   // ---------- live ----------
+  // Replace an element's HTML only when it changed: rebuilding the whole
+  // table and every contribution card on each update kept the browser busy
+  // with layout most of the time during a full-class match.
+  function setHTML(el, html) {
+    if (!el || el.__html === html) return false;
+    el.__html = html;
+    el.innerHTML = html;
+    return true;
+  }
+  // Keyed update: only the rows/cards whose HTML changed are replaced, so one
+  // company locking in doesn't re-lay-out the whole table.
+  function setKeyed(container, items, wrapTag) {
+    container.__html = null;
+    const map = container.__keyed || (container.__keyed = {});
+    const want = new Set(items.map((x) => x.id));
+    Object.keys(map).forEach((id) => {
+      if (!want.has(id)) {
+        map[id].el.remove();
+        delete map[id];
+      }
+    });
+    if (!container.__keyedOnce) {
+      container.innerHTML = '';
+      container.__keyedOnce = true;
+    }
+    items.forEach((x, i) => {
+      let entry = map[x.id];
+      if (!entry || entry.html !== x.html) {
+        const holder = document.createElement(wrapTag);
+        holder.innerHTML = x.html;
+        const el = holder.firstElementChild;
+        if (entry) entry.el.replaceWith(el);
+        entry = map[x.id] = { el, html: x.html };
+      }
+      if (container.children[i] !== entry.el) container.insertBefore(entry.el, container.children[i] || null);
+    });
+  }
+  function resetKeyed(container) {
+    container.__keyed = null;
+    container.__keyedOnce = false;
+  }
   function renderRoundTrack(round, phase) {
     let html = '';
     for (let i = 1; i <= 6; i++) html += '<span class="' + (i < round || (i === round && phase !== 'round_active') ? 'done' : i === round ? 'now' : '') + '"></span>';
-    $('round-track').innerHTML = html;
+    setHTML($('round-track'), html);
   }
   function renderLiveTable(payload) {
     $('live-round').textContent = payload.round;
@@ -245,18 +343,16 @@
     const sp = $('host-sealed-pill');
     if (sp) sp.hidden = !payload.sealed || (payload.sealedKind && payload.sealedKind !== 'pricing');
     const body = $('live-table-body');
-    body.innerHTML = '';
+    const rows = [];
     payload.teams.forEach((t) => {
-      const tr = document.createElement('tr');
       const justLocked = lastLockByTeam[t.teamId] === false && t.locked === true;
       lastLockByTeam[t.teamId] = t.locked;
-      if (justLocked) tr.classList.add('lock-flash');
       const online = (t.members || []).filter((m) => m.connected).length;
       const positions = !t.isBot && t.members && t.members.length > 1 ? '<div class="host-roles"><span>Captain: ' + escapeHtml(t.captainName || '—') + '</span>' + (payload.investingEnabled && t.investorName ? '<span>Investor: ' + escapeHtml(t.investorName) + '</span>' : '') + '</div>' : '';
       const props = t.proposals && t.proposals.list && t.proposals.list.length ? ' <span class="muted" style="font-size:11.5px;">' + t.proposals.list.length + ' proposal' + (t.proposals.list.length > 1 ? 's' : '') + '</span>' : '';
       const stakes = (t.stakes || []).map((x) => escapeHtml(x.teamName) + ' ' + x.pct + '%').join(', ');
-      tr.innerHTML =
-        '<td><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(t.teamName) + '</b>' +
+      rows.push({ id: t.teamId, html:
+        '<tr' + (justLocked ? ' class="lock-flash"' : '') + '><td><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(t.teamName) + '</b>' +
         (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + online + '/' + t.memberCount + ' online</span>') + positions + '</td>' +
         '<td>' + (payload.phase === 'round_active' && payload.stage && payload.stage !== 'pricing'
           ? '<span class="ready-tag' + (t.ready ? ' on' : '') + '">' + (t.ready ? 'Ready' : 'Deciding') + '</span>' + props
@@ -267,10 +363,9 @@
         '<td class="' + (t.capital < 0 ? 'profit-neg' : '') + '">' + (t.capital != null ? money(t.capital) : '—') + '</td>' +
         '<td title="Company ' + money(t.companyValue) + (t.outsidePct ? ', ' + t.outsidePct + '% owned by investors' : '') + '">' + money(t.worth) + '</td>' +
         '<td style="font-size:12px;">' + (stakes || '—') + (t.outsidePct ? '<div class="muted">' + t.outsidePct + '% held by others</div>' : '') + '</td>' +
-        '<td><button class="btn btn-ghost btn-sm" data-kick-live="' + t.teamId + '" data-name="' + escapeHtml(t.teamName) + '" type="button">Remove</button></td>';
-      body.appendChild(tr);
+        '<td><button class="btn btn-ghost btn-sm" data-kick-live="' + t.teamId + '" data-name="' + escapeHtml(t.teamName) + '" type="button">Remove</button></td></tr>' });
     });
-    body.querySelectorAll('[data-kick-live]').forEach((b) => b.addEventListener('click', () => kickHandler(b.dataset.kickLive, b.dataset.name)));
+    setKeyed(body, rows, 'tbody');
     renderHostContrib(payload.teams, $('host-contrib'));
     renderHostStakes(payload);
   }
@@ -278,11 +373,11 @@
     const pill = $('host-investing-pill');
     pill.textContent = payload.investingEnabled ? 'On' : 'Off';
     const el = $('host-stakes');
-    if (!payload.investingEnabled) return (el.innerHTML = '<div class="empty-state">Off this match: a company had a single player at the start.</div>');
+    if (!payload.investingEnabled) return setHTML(el, '<div class="empty-state">Off this match: a company had a single player at the start.</div>');
     const rows = payload.teams
       .filter((t) => (t.holders || []).length)
       .map((t) => '<div class="kv"><span class="k"><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:6px;"></span>' + escapeHtml(t.teamName) + '</span><span class="v" style="font-size:12.5px;">' + t.holders.map((h) => escapeHtml(h.teamName) + ' ' + h.pct + '%').join(', ') + '</span></div>');
-    el.innerHTML = rows.length ? '<div class="hint-text" style="margin:0 0 6px;">Who owns a slice of whom</div>' + rows.join('') : '<div class="empty-state">No stakes yet. Investors can buy from round 2, in the Briefing and Invest phases.</div>';
+    setHTML(el, rows.length ? '<div class="hint-text" style="margin:0 0 6px;">Who owns a slice of whom</div>' + rows.join('') : '<div class="empty-state">No stakes yet. Investors can buy from round 2, in the Briefing and Invest phases.</div>');
   }
 
   function contribCard(teamName, teamId, members) {
@@ -316,8 +411,11 @@
   }
   function renderHostContrib(teams, el) {
     const humans = teams.filter((t) => !t.isBot);
-    if (!humans.length) return (el.innerHTML = '<div class="empty-state">Bots only - nothing to attribute.</div>');
-    el.innerHTML = humans.map((t) => contribCard(t.teamName, t.teamId, (t.members || []).map((m) => Object.assign({ memberName: m.memberName, connected: m.connected }, m.contribution || {})))).join('');
+    if (!humans.length) {
+      resetKeyed(el);
+      return setHTML(el, '<div class="empty-state">Bots only - nothing to attribute.</div>');
+    }
+    setKeyed(el, humans.map((t) => ({ id: t.teamId, html: contribCard(t.teamName, t.teamId, (t.members || []).map((m) => Object.assign({ memberName: m.memberName, connected: m.connected }, m.contribution || {}))) })), 'div');
   }
 
   function updateTimer(timeLeft) {
@@ -474,7 +572,7 @@
     const input = $('chat-input');
     const text = input.value.trim();
     if (!text) return;
-    socket.emit('CHAT_MESSAGE', { roomCode: myRoomCode, channel: 'global', text });
+    hostAct('CHAT_MESSAGE', { channel: 'global', text });
     input.value = '';
   });
   $('chat-input').addEventListener('keydown', (e) => {
@@ -482,8 +580,8 @@
   });
 
   // ---------- controls ----------
-  $('btn-pause').addEventListener('click', () => socket.emit('HOST_PAUSE_TIMER', { roomCode: myRoomCode }));
-  $('btn-resume').addEventListener('click', () => socket.emit('HOST_RESUME_TIMER', { roomCode: myRoomCode }));
+  $('btn-pause').addEventListener('click', () => hostAct('HOST_PAUSE_TIMER', {}));
+  $('btn-resume').addEventListener('click', () => hostAct('HOST_RESUME_TIMER', {}));
   const SKIP_TEXT = {
     draft: ['Close the draft now?', 'A company without a locked card gets its captain\u2019s pick, else its most-proposed card, else a random one.', 'Close draft'],
     briefing: ['Skip to Invest?', 'Every company moves to the Invest phase now.', 'Skip phase'],
@@ -494,7 +592,7 @@
   $('btn-skip').addEventListener('click', () => {
     const k = lastState && lastState.phase === 'draft' ? 'draft' : (lastState && lastState.stage) || 'pricing';
     const t = SKIP_TEXT[k] || SKIP_TEXT.pricing;
-    showConfirm(t[0], t[1], t[2], () => socket.emit('HOST_FORCE_SKIP', { roomCode: myRoomCode }));
+    showConfirm(t[0], t[1], t[2], () => hostAct('HOST_FORCE_SKIP', {}));
   });
 
   // ---------- phases + draft ----------
@@ -513,7 +611,7 @@
   }
   function updateHostStageBar(timeLeft) {
     const fill = $('st-bar-fill');
-    if (fill && stageLen && timeLeft != null) fill.style.width = Math.max(0, Math.min(100, (1 - timeLeft / stageLen) * 100)) + '%';
+    if (fill && stageLen && timeLeft != null) fill.style.transform = 'scaleX(' + Math.max(0, Math.min(1, 1 - timeLeft / stageLen)).toFixed(4) + ')';
   }
   function renderHostDraft(payload) {
     const strategies = payload.strategies || {};
@@ -533,26 +631,69 @@
       })
       .join('');
   }
-  $('btn-next-round').addEventListener('click', () => socket.emit('HOST_NEXT_ROUND', { roomCode: myRoomCode }));
+  $('btn-next-round').addEventListener('click', () => hostAct('HOST_NEXT_ROUND', {}));
   $('btn-reset').addEventListener('click', () =>
-    showConfirm('Reset the room?', 'Teams stay in the room, but every company goes back to its starting budget and all contribution scores are cleared.', 'Reset room', () => socket.emit('HOST_RESET_GAME', { roomCode: myRoomCode }), { neutral: true })
+    showConfirm('Reset the room?', 'Teams stay in the room, but every company goes back to its starting budget and all contribution scores are cleared.', 'Reset room', () => hostAct('HOST_RESET_GAME', {}), { neutral: true })
   );
 
+  $('live-table-body').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-kick-live]');
+    if (b) kickHandler(b.dataset.kickLive, b.dataset.name);
+  });
+
   // ---------- socket events ----------
-  socket.on('LOBBY_UPDATE', (payload) => {
-    if (payload.roomCode !== myRoomCode) return;
+  function onRoom(ev, fn) {
+    socket.on(ev, (p) => {
+      if (myRoomCode && p && (p.roomCode == null || p.roomCode === myRoomCode)) fn(p);
+    });
+  }
+  socket.on('connect', () => attachHost()); // first connection and every reconnection
+  socket.on('disconnect', () => {
+    hostLive = false;
+    if (myRoomCode && !hostMoved) setOffline(true, 'Connection lost. Reconnecting…');
+  });
+  onRoom('HOST_TAKEN', ({ reason }) => {
+    hostLive = false;
+    hostMoved = true;
+    showConfirm('Open in another tab', reason || 'This room is now open in another tab or window.', 'Use it here', () => {
+      hostMoved = false;
+      attachHost();
+    }, { neutral: true });
+  });
+  onRoom('GAME_RESET', () => location.reload()); // back to a clean lobby
+  onRoom('LOBBY_UPDATE', (payload) => {
     renderTeamList(payload);
     applyConfigToInputs(payload.config);
     if (payload.phase === 'lobby') routeScreen('lobby');
   });
-  socket.on('ROOM_CLOSED', () => {
-    localStorage.removeItem(HOST_SESSION_KEY);
-    myRoomCode = null;
+  onRoom('ROOM_CLOSED', () => {
+    forgetHost();
+    setOffline(false);
     showScreen('screen-setup');
   });
-  socket.on('STATE_SYNC', (payload) => {
-    if (!myRoomCode) return;
+  // One render per frame; after a phase event (results, new round) wait for
+  // the state that follows it, so an older state can't flip the screen back.
+  // The teacher's dashboard redraws at most ~2.5 times a second.
+  let hostRenderQueued = false;
+  let hostHold = false;
+  let hostDrawnAt = 0;
+  onRoom('STATE_SYNC', (payload) => {
+    const phaseChanged = !lastState || lastState.phase !== payload.phase || lastState.stage !== payload.stage;
     lastState = payload;
+    hostHold = false;
+    if (hostRenderQueued) return;
+    hostRenderQueued = true;
+    const wait = phaseChanged ? 0 : Math.max(0, 400 - (Date.now() - hostDrawnAt));
+    setTimeout(() => {
+      requestAnimationFrame(() => {
+        hostRenderQueued = false;
+        hostDrawnAt = Date.now();
+        if (lastState && !hostHold) renderHostState(lastState);
+      });
+    }, wait);
+  });
+  ['ROUND_START', 'ROUND_RESULT', 'GAME_OVER'].forEach((ev) => onRoom(ev, () => (hostHold = true)));
+  function renderHostState(payload) {
     if (payload.timeLeft != null && (payload.phase === 'round_active' || payload.phase === 'draft')) updateTimer(payload.timeLeft);
     renderHostStage(payload);
     if (payload.phase === 'draft') renderHostDraft(payload);
@@ -561,37 +702,37 @@
     if (payload.phase !== 'lobby') renderLiveTable(payload);
     routeScreen(payload.phase);
     analyst.update(analystState());
-  });
-  socket.on('ROUND_STARTING', () => {
+  }
+  onRoom('ROUND_STARTING', () => {
     routeScreen('round_active');
     showShockLoading();
   });
-  socket.on('ROUND_START', (payload) => {
+  onRoom('ROUND_START', (payload) => {
     routeScreen('round_active');
     if (payload && payload.shock) {
       Sound.shock();
       Juice.shake($('shock-banner'));
     }
   });
-  socket.on('STAGE_START', (p) => {
+  onRoom('STAGE_START', (p) => {
     stageLen = p.seconds || p.timeLeft;
     updateHostStageBar(p.timeLeft);
   });
-  socket.on('TIMER_TICK', ({ timeLeft, stage }) => {
+  onRoom('TIMER_TICK', ({ timeLeft, stage }) => {
     updateTimer(timeLeft);
     if (stage !== 'draft') updateHostStageBar(timeLeft);
     if (lastState) lastState.timeLeft = timeLeft;
   });
-  socket.on('ROUND_RESULT', (payload) => {
+  onRoom('ROUND_RESULT', (payload) => {
     renderRoundResults(payload);
     routeScreen('round_results');
   });
-  socket.on('GAME_OVER', (payload) => {
+  onRoom('GAME_OVER', (payload) => {
     renderGameOver(payload);
     routeScreen('game_over');
   });
-  socket.on('CHAT_MESSAGE', routeChatMessage);
-  socket.on('CHAT_SYNC', (payload) => {
+  onRoom('CHAT_MESSAGE', routeChatMessage);
+  onRoom('CHAT_SYNC', (payload) => {
     $('chat-log').innerHTML = '<div class="chat-empty">Lock-ins, upgrades, investments and messages appear here.</div>';
     (payload.global || []).forEach(routeChatMessage);
   });

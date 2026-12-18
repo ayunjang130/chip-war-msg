@@ -21,7 +21,18 @@ const bots = require('./bots');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server);
+// Small messages only (the biggest real one is a 240-character chat line),
+// and a dead phone connection is noticed within ~25s instead of ~45s.
+// No WebSocket compression: with 32 players it doubled the server's CPU
+// (4% vs 9% of a core in tools/load-test.js) and the free hosting plan has
+// very little CPU. Sending only what changed keeps the traffic small instead
+// (about 25 KB/s per device at the busiest, v14 sent 240 KB/s).
+const io = new Server(server, {
+  maxHttpBufferSize: 1e5,
+  pingInterval: 15000,
+  pingTimeout: 10000,
+  perMessageDeflate: false
+});
 
 // The game engine is shared with the browser (Analyst, option estimates).
 app.get('/js/engine.js', (req, res) => res.sendFile(path.join(__dirname, 'engine.js')));
@@ -42,9 +53,9 @@ app.get('/', (req, res) => res.sendFile(path.join(__dirname, 'public', 'index.ht
 const PORT = process.env.PORT || 3000;
 
 // roomCode -> room state object
-const rooms = {};
+const rooms = Object.create(null); // keyed by room code; null prototype so "__proto__" etc. are just missing keys
 // socket.id -> { roomCode, teamId?, memberId?, role: 'player' | 'host' }
-const socketMeta = {};
+const socketMeta = Object.create(null);
 
 // Test knob only: MSX_TIME_SCALE=0.05 runs a whole match 20x faster (used
 // by the automated match tests). Leave unset in class.
@@ -54,6 +65,53 @@ function ms(x) {
 }
 const FINAL_RESULTS_MS = ms(9000); // last round: settlement on screen this long, then final standings
 const NEXT_ROUND_DELAY_MS = ms(20000); // auto-advance this long after results, host can skip it
+
+// ---- Room lifecycle helpers ------------------------------------------------
+// A room that was closed (host closed it, or the idle sweep removed it) must
+// never act again: every delayed callback checks this first. Before v14.1 a
+// timer could restart a round in a deleted room, which then kept ticking and
+// sending its events to anyone still subscribed.
+function roomAlive(room) {
+  return !!room && !room.closed && rooms[room.code] === room;
+}
+function logError(where, err) {
+  console.error('[msx] ' + where + ':', err && err.stack ? err.stack : err);
+}
+function later(room, fn, delay) {
+  return setTimeout(() => {
+    if (!roomAlive(room)) return;
+    try {
+      fn();
+    } catch (err) {
+      logError('timer in room ' + room.code, err);
+    }
+  }, delay);
+}
+function roomInterval(room, fn, every) {
+  const handle = setInterval(() => {
+    if (!roomAlive(room)) return clearInterval(handle);
+    try {
+      fn();
+    } catch (err) {
+      logError('tick in room ' + room.code, err);
+    }
+  }, every);
+  return handle;
+}
+// Every room event carries its room code, so a page that has moved on to
+// another room can tell a stale event apart and ignore it.
+function tagged(room, payload) {
+  return payload && typeof payload === 'object' && !Array.isArray(payload) ? Object.assign({ roomCode: room.code }, payload) : payload;
+}
+// Phase changes go out with a fresh state right behind them (not batched).
+const URGENT_EVENTS = new Set(['ROUND_START', 'STAGE_START', 'STAGE_REVEAL', 'ROUND_RESULT', 'GAME_OVER', 'DRAFT_START', 'DRAFT_REVEAL', 'MARKET_SEALED', 'GAME_RESET']);
+function emitRoom(room, ev, payload) {
+  io.to(room.code).emit(ev, tagged(room, payload));
+  if (URGENT_EVENTS.has(ev)) room.urgentState = true;
+}
+function emitTo(target, room, ev, payload) {
+  if (target) io.to(target).emit(ev, tagged(room, payload));
+}
 
 function genId(prefix) {
   return `${prefix}_${crypto.randomBytes(4).toString('hex')}`;
@@ -254,7 +312,7 @@ function sealMarket(room) {
   });
   snap.kind = 'pricing';
   room.sealed = snap;
-  io.to(room.code).emit('MARKET_SEALED', { seconds: room.timeLeft });
+  emitRoom(room, 'MARKET_SEALED', { seconds: room.timeLeft });
   postGlobalMessage(room, { name: 'MARKET', text: `Sealed bidding: rival figures are hidden for the final ${room.timeLeft} seconds.`, kind: 'system', actionType: 'sealed' });
 }
 // What a team looks like to a given viewer right now (sealed-aware).
@@ -307,12 +365,113 @@ function createTeamState(teamId, teamName, startingCapital, isBot = false, botSt
   };
 }
 
+// ---- Seats ------------------------------------------------------------------
+// A seat belongs to one page at a time. Rules (v14.1):
+//  - joining, hosting or watching anything first detaches this page from
+//    whatever it was attached to, so it stops hearing that room;
+//  - reopening a seat elsewhere (second tab, other device) moves it there
+//    and tells the old page (SEAT_TAKEN) instead of leaving it half-working;
+//  - a page that drops offline keeps its seat (refresh/Wi-Fi blip). In the
+//    lobby an empty seat is released after a while, or at once if someone
+//    needs the place, so abandoned tabs can't fill a team or the room.
+const LOBBY_SEAT_GRACE_MS = 90 * 1000;
+const EVICT_AFTER_MS = 15 * 1000;
+function releaseSeat(room, team, memberId) {
+  team.members = team.members.filter((m) => m.memberId !== memberId);
+  fixPositions(team);
+  if (!team.members.length && room.phase === 'lobby' && !team.isBot && room.teams[team.teamId] === team) {
+    delete room.teams[team.teamId];
+    if (room.valueCandles) delete room.valueCandles[team.teamId];
+  }
+}
+function markOffline(room, team, m) {
+  m.connected = false;
+  m.socketId = null;
+  m.offlineSince = Date.now();
+  if (room.phase !== 'lobby') return;
+  later(room, () => {
+    if (room.phase !== 'lobby' || room.teams[team.teamId] !== team) return;
+    const cur = findMember(team, m.memberId);
+    if (!cur || cur.connected || Date.now() - (cur.offlineSince || 0) < LOBBY_SEAT_GRACE_MS - 50) return;
+    releaseSeat(room, team, cur.memberId);
+    broadcastLobby(room);
+    broadcastState(room);
+  }, LOBBY_SEAT_GRACE_MS);
+}
+// Lobby only: free one seat that has been empty a while, if that makes room.
+function evictStaleSeat(room, team) {
+  if (room.phase !== 'lobby') return false;
+  const now = Date.now();
+  const stale = team.members.filter((m) => !m.connected && now - (m.offlineSince || 0) >= EVICT_AFTER_MS).sort((a, b) => a.offlineSince - b.offlineSince)[0];
+  if (!stale) return false;
+  releaseSeat(room, team, stale.memberId);
+  return true;
+}
+function evictStaleTeam(room) {
+  if (room.phase !== 'lobby') return false;
+  const now = Date.now();
+  const stale = Object.values(room.teams)
+    .filter((t) => !t.isBot && t.members.every((m) => !m.connected && now - (m.offlineSince || 0) >= EVICT_AFTER_MS))
+    .sort((a, b) => Math.max(...a.members.map((m) => m.offlineSince || 0), 0) - Math.max(...b.members.map((m) => m.offlineSince || 0), 0))[0];
+  if (!stale) return false;
+  delete room.teams[stale.teamId];
+  if (room.valueCandles) delete room.valueCandles[stale.teamId];
+  return true;
+}
+// Detach a page that is moving on (or gone) from whatever it was attached to.
+// release: give the seat up for good (leaving, or switching teams).
+function detachSocket(socket, opts) {
+  const meta = socketMeta[socket.id];
+  if (!meta) return;
+  delete socketMeta[socket.id];
+  socket.leave(meta.roomCode);
+  const room = rooms[meta.roomCode];
+  if (!roomAlive(room)) return;
+  if (meta.role === 'player') {
+    const team = room.teams[meta.teamId];
+    const m = team && findMember(team, meta.memberId);
+    if (m && m.socketId === socket.id) {
+      if (opts && opts.release) releaseSeat(room, team, m.memberId);
+      else markOffline(room, team, m);
+      broadcastLobby(room);
+      broadcastState(room);
+      maybeAdvance(room);
+    }
+  } else if (meta.role === 'host') {
+    if (room.hostSocketId === socket.id) room.hostSocketId = null;
+  } else if (meta.role === 'spectator') {
+    if (room.spectatorSocketIds) room.spectatorSocketIds.delete(socket.id);
+  }
+}
+// Push another page out of a room (its seat moved, it was kicked...).
+function evictSocket(socketId, room, ev, payload) {
+  delete socketMeta[socketId];
+  const s = io.sockets.sockets.get(socketId);
+  if (!s) return;
+  s.leave(room.code);
+  if (ev) s.emit(ev, tagged(room, payload || {}));
+}
+function closeRoom(room, reason) {
+  if (!room || room.closed) return;
+  if (reason) io.to(room.code).emit('ROOM_CLOSED', tagged(room, { reason }));
+  room.closed = true;
+  if (room.timerHandle) clearInterval(room.timerHandle);
+  if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
+  if (room.stateTimer) clearTimeout(room.stateTimer);
+  io.in(room.code).socketsLeave(room.code);
+  Object.keys(socketMeta).forEach((sid) => {
+    if (socketMeta[sid].roomCode === room.code) delete socketMeta[sid];
+  });
+  if (rooms[room.code] === room) delete rooms[room.code];
+}
+
 function createRoom(hostSocketId) {
   const code = genRoomCode();
   rooms[code] = {
     code,
+    hostKey: crypto.randomBytes(12).toString('hex'),
     hostSocketId,
-    teams: {},
+    teams: Object.create(null),
     round: 0,
     phase: 'lobby', // lobby | round_active | round_results | game_over
     timeLeft: 0,
@@ -370,22 +529,21 @@ function valuation(room) {
   return { all, full, worth };
 }
 function publicMembers(team, withContribution) {
-  const capt = actingCaptain(team);
-  const inv = actingInvestor(team);
   return team.members.map((m) => {
     const base = {
       pid: m.pid,
       memberName: m.memberName,
       connected: m.connected,
-      isLeader: !!capt && m === capt,
       position: positionOf(team, m),
       isCaptain: m.memberId === team.captainId,
-      isInvestor: m.memberId === team.investorId,
-      actingCaptain: !!capt && m === capt,
-      actingInvestor: !!inv && m === inv
+      isInvestor: m.memberId === team.investorId
     };
     return withContribution ? { ...base, contribution: memberContribution(team, m) } : base;
   });
+}
+// Another company's crew as everyone else sees it: names and who's online.
+function slimMembers(team) {
+  return team.members.map((m) => ({ memberName: m.memberName, connected: m.connected, position: positionOf(team, m) }));
 }
 function publicProposals(room, team) {
   const props = team.proposals || {};
@@ -419,7 +577,7 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     return {
       ...snap,
       connected: teamIsConnected(team),
-      members: publicMembers(team, false),
+      members: slimMembers(team),
       locked: team.locked,
       lockBonus: team.lockBonus || 0,
       ready: !!team.ready,
@@ -452,7 +610,7 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     isBot: team.isBot,
     memberCount: team.members.length,
     maxMembers: engine.CONFIG.MAX_MEMBERS_PER_TEAM,
-    members: publicMembers(team, showPrivate),
+    members: showPrivate ? publicMembers(team, true) : slimMembers(team),
     captainName: capt && !team.isBot ? capt.memberName : null,
     investorName: inv && !team.isBot && room && room.investingEnabled ? inv.memberName : null,
     lockBonus: team.lockBonus || 0,
@@ -501,9 +659,11 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
 // The stake "market" as one team sees it: which companies it may buy into
 // (only those ahead of it), the price, and the most it may put in now.
 function stakeMarketFor(room, team, val) {
-  if (!room.investingEnabled || team.isBot) return null;
+  // Only while the stake window is open: the table is for the investor's
+  // decision, and outside the window nobody can buy anyway.
+  if (!room.investingEnabled || team.isBot || !stakeWindowOpen(room)) return null;
   const all = val.all;
-  const open = stakeWindowOpen(room);
+  const open = true;
   const myWorth = val.worth[team.teamId];
   const budget = Math.max(0, Math.min(team.capital, engine.CONFIG.STAKE.MAX_PER_ROUND - (team.stakesThisRound || 0)));
   return {
@@ -514,8 +674,8 @@ function stakeMarketFor(room, team, val) {
       .filter((t) => t.teamId !== team.teamId)
       .map((t) => {
         const ahead = val.worth[t.teamId] > myWorth;
-        const valuationNow = engine.stakeValuation(t, all);
-        const maxCap = engine.maxStakeAmount(t, team.teamId, all);
+        const valuationNow = engine.stakeValuation(t, all, val.full);
+        const maxCap = engine.maxStakeAmount(t, team.teamId, all, val.full);
         return {
           teamId: t.teamId,
           teamName: t.teamName,
@@ -538,8 +698,57 @@ function stakeWindowOpen(room) {
   return !!room.investingEnabled && room.phase === 'round_active' && room.round >= engine.CONFIG.STAKE.FIRST_ROUND && (room.stage === 'briefing' || room.stage === 'invest');
 }
 
-function broadcastState(room) {
+// Every change asks for a broadcast; they are batched so a room sends at most
+// one state every STATE_GAP_MS. A burst of 30 taps becomes one message per
+// device instead of 30 (which is what made screens stutter with a full class).
+const STATE_GAP_MS = TIME_SCALE < 0.1 ? 25 : 250;
+function broadcastState(room, urgent) {
+  if (!roomAlive(room)) return;
   room.lastActivityAt = Date.now();
+  room.stateDirty = true;
+  if (urgent || room.urgentState) return flushState(room);
+  if (room.stateTimer) return;
+  const wait = Math.max(0, (room.lastStateAt || 0) + STATE_GAP_MS - Date.now());
+  room.stateTimer = setTimeout(() => {
+    room.stateTimer = null;
+    if (roomAlive(room)) flushState(room);
+  }, wait);
+}
+function broadcastLobby(room) {
+  if (!roomAlive(room)) return;
+  room.lobbyDirty = true;
+  broadcastState(room);
+}
+function flushState(room) {
+  if (room.stateTimer) {
+    clearTimeout(room.stateTimer);
+    room.stateTimer = null;
+  }
+  room.urgentState = false;
+  room.lastStateAt = Date.now();
+  const lobby = room.lobbyDirty;
+  const state = room.stateDirty;
+  room.lobbyDirty = false;
+  room.stateDirty = false;
+  try {
+    if (lobby) sendLobby(room);
+    if (state) sendState(room);
+  } catch (err) {
+    logError('state broadcast in room ' + room.code, err);
+  }
+}
+// What each team's pages already have, row by row (see sendState).
+function sentCacheFor(room, teamId) {
+  room.sentCache = room.sentCache || Object.create(null);
+  return room.sentCache[teamId] || (room.sentCache[teamId] = { primed: false, rows: Object.create(null) });
+}
+function resendFull(room, teamId) {
+  if (room.sentCache) {
+    if (teamId) delete room.sentCache[teamId];
+    else room.sentCache = Object.create(null);
+  }
+}
+function sendState(room) {
   const teamList = Object.values(room.teams);
   const baseDemandPerTeam = roomDemandPerTeam(room); // config x shock
   const effectiveDemandPerTeam = liveDemandPerTeam(room); // ... x Apple's reaction to current prices
@@ -567,7 +776,16 @@ function broadcastState(room) {
       myPreview = engine.computeLivePreview({ teams: viewTeams, params, demandPerTeam: baseDemandPerTeam })[team.teamId] || null;
     }
     const shownDemand = sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam;
+    // Who is who on this team, by public seat id: each device picks its own
+    // entry, so the whole team shares one encoded message.
+    const you = {};
+    connectedMembers.forEach((m) => {
+      const cap = isCaptain(team, m);
+      you[m.pid] = { captain: cap, investor: !!room.investingEnabled && isInvestor(team, m), position: positionOf(team, m) };
+    });
     const payload = {
+      roomCode: room.code,
+      you,
       round: room.round,
       totalRounds: engine.CONFIG.ROUNDS,
       phase: room.phase,
@@ -605,32 +823,33 @@ function broadcastState(room) {
       },
       stakeMarket: stakeMarketFor(room, team, val),
       captainName: (actingCaptain(team) || {}).memberName || null,
-      investorName: room.investingEnabled ? (actingInvestor(team) || {}).memberName || null : null,
-      teams: teamList.map((t) => publicTeam(t, team.teamId, false, room, { val }))
+      investorName: room.investingEnabled ? (actingInvestor(team) || {}).memberName || null : null
     };
-    // Same payload object, fanned out to every device this team currently
-    // has connected - any of them can act on it, per the "up to 4 people,
-    // one shared company" design. amILeader is the one field that's NOT
-    // shared verbatim: it's computed fresh per socket, since exactly one
-    // connected member of the team is ever the leader.
-    connectedMembers.forEach((m) => {
-      const cap = isCaptain(team, m);
-      const inv = !!room.investingEnabled && isInvestor(team, m);
-      io.to(m.socketId).emit('STATE_SYNC', {
-        ...payload,
-        amILeader: cap,
-        amCaptain: cap,
-        amInvestor: inv,
-        myPosition: positionOf(team, m),
-        // older screens read permissions: the captain decides everything
-        myPerms: { price: cap, lock: cap, invest: cap, production: cap, global: true },
-        myRole: POSITION_NAME[positionOf(team, m)] || null
-      });
+    // Only the company rows that changed since this team's last message go
+    // out (`order` lists every company, so pages keep the rest). A page that
+    // (re)joins makes its team's next message a full one.
+    const entries = teamList.map((t) => publicTeam(t, team.teamId, false, room, { val }));
+    const cache = sentCacheFor(room, team.teamId);
+    const full = !cache.primed;
+    const changed = [];
+    entries.forEach((e) => {
+      const json = JSON.stringify(e);
+      if (full || cache.rows[e.teamId] !== json) {
+        cache.rows[e.teamId] = json;
+        changed.push(e);
+      }
     });
+    cache.primed = true;
+    payload.delta = !full;
+    payload.order = entries.map((e) => e.teamId);
+    payload.teams = changed;
+    if (room.phase !== 'lobby' && room.phase !== 'draft') delete payload.strategies; // only the draft needs the cards
+    io.to(connectedMembers.map((m) => m.socketId)).emit('STATE_SYNC', payload);
   });
 
   if (room.hostSocketId) {
     io.to(room.hostSocketId).emit('STATE_SYNC', {
+      roomCode: room.code,
       round: room.round,
       totalRounds: engine.CONFIG.ROUNDS,
       phase: room.phase,
@@ -696,8 +915,7 @@ function broadcastState(room) {
   }
 }
 
-function broadcastLobby(room) {
-  room.lastActivityAt = Date.now();
+function sendLobby(room) {
   const payload = {
     roomCode: room.code,
     config: room.config,
@@ -718,7 +936,7 @@ function broadcastLobby(room) {
     investingWouldBeOn: investingWouldBeOn(room),
     investingEnabled: !!room.investingEnabled
   };
-  io.to(room.code).emit('LOBBY_UPDATE', payload);
+  emitRoom(room, 'LOBBY_UPDATE', payload);
 }
 
 // ---- Market Shocks: "flaw 1" fix -------------------------------------------
@@ -961,6 +1179,9 @@ const STRATEGIES = {
   }
 };
 
+function isStrategy(k) {
+  return typeof k === 'string' && Object.prototype.hasOwnProperty.call(STRATEGIES, k);
+}
 function stageSeconds(room, stage) {
   return engine.CONFIG.STAGE_SECONDS[stage] || 30;
 }
@@ -1200,10 +1421,10 @@ function startStageTimer(room, seconds) {
   room.stageLength = seconds;
   room.stageStartedAt = Date.now();
   const token = (room.stageToken = (room.stageToken || 0) + 1);
-  room.timerHandle = setInterval(() => {
+  room.timerHandle = roomInterval(room, () => {
     if (room.paused || room.stageToken !== token) return;
     room.timeLeft -= 1;
-    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage });
+    emitRoom(room, 'TIMER_TICK', { timeLeft: room.timeLeft, stage: room.stage });
     if (room.stage === 'pricing') {
       const sealAt = sealedSecondsFor(room);
       if (sealAt && !room.sealed && room.timeLeft > 0 && room.timeLeft <= sealAt && Object.values(room.teams).some((t) => !t.locked)) {
@@ -1227,7 +1448,7 @@ function enterStage(room, stage) {
   });
   if (stage === 'invest' || stage === 'produce') hideRivals(room);
   startStageTimer(room, stageSeconds(room, stage));
-  io.to(room.code).emit('STAGE_START', { round: room.round, stage, index: STAGES.indexOf(stage), timeLeft: room.timeLeft, seconds: room.stageLength });
+  emitRoom(room, 'STAGE_START', { round: room.round, stage, index: STAGES.indexOf(stage), timeLeft: room.timeLeft, seconds: room.stageLength });
   broadcastState(room);
   scheduleBots(room);
 }
@@ -1250,7 +1471,7 @@ function endStage(room) {
   });
   room.sealed = null;
   if (stage === 'invest') {
-    io.to(room.code).emit('STAGE_REVEAL', {
+    emitRoom(room, 'STAGE_REVEAL', {
       stage,
       teams: Object.values(room.teams).map((t) => ({
         teamId: t.teamId,
@@ -1262,7 +1483,7 @@ function endStage(room) {
       }))
     });
   } else if (stage === 'produce') {
-    io.to(room.code).emit('STAGE_REVEAL', {
+    emitRoom(room, 'STAGE_REVEAL', {
       stage,
       teams: Object.values(room.teams).map((t) => ({
         teamId: t.teamId,
@@ -1283,7 +1504,7 @@ function maybeAdvance(room) {
   if (teams.length && teams.every((t) => teamReady(room, t))) {
     // everyone is ready: short beat so the last click registers, then go
     const token = room.stageToken;
-    setTimeout(() => {
+    later(room, () => {
       if (room.stageToken === token && room.phase === 'round_active') endStage(room);
     }, ms(900));
   }
@@ -1305,22 +1526,22 @@ function startDraft(room) {
   room.timeLeft = DRAFT_SECONDS;
   room.stageLength = DRAFT_SECONDS;
   const token = (room.stageToken = (room.stageToken || 0) + 1);
-  room.timerHandle = setInterval(() => {
+  room.timerHandle = roomInterval(room, () => {
     if (room.paused || room.stageToken !== token) return;
     room.timeLeft -= 1;
-    io.to(room.code).emit('TIMER_TICK', { timeLeft: room.timeLeft, stage: 'draft' });
+    emitRoom(room, 'TIMER_TICK', { timeLeft: room.timeLeft, stage: 'draft' });
     if (room.timeLeft <= 0) {
       clearInterval(room.timerHandle);
       finishDraft(room);
     }
   }, ms(1000));
-  io.to(room.code).emit('DRAFT_START', { timeLeft: room.timeLeft, strategies: Object.values(STRATEGIES) });
+  emitRoom(room, 'DRAFT_START', { timeLeft: room.timeLeft, strategies: Object.values(STRATEGIES) });
   broadcastLobby(room);
   broadcastState(room);
   Object.values(room.teams)
     .filter((t) => t.isBot)
     .forEach((bot) =>
-      setTimeout(() => {
+      later(room, () => {
         if (room.phase !== 'draft' || bot.draftLocked || room.stageToken !== token) return;
         bot.strategy = bots.decideDraft({ personality: bot.botStrategy || 'balanced' });
         bot.draftLocked = true;
@@ -1333,7 +1554,7 @@ function maybeFinishDraft(room) {
   if (room.phase !== 'draft' || room.draftRevealed) return;
   if (Object.values(room.teams).every((t) => t.draftLocked || (!t.isBot && !teamIsConnected(t)))) {
     const token = room.stageToken;
-    setTimeout(() => {
+    later(room, () => {
       if (room.stageToken === token) finishDraft(room);
     }, ms(900));
   }
@@ -1374,16 +1595,21 @@ function finishDraft(room) {
     applyStrategy(room, t);
   });
   room.draftRevealed = true;
-  io.to(room.code).emit('DRAFT_REVEAL', {
+  emitRoom(room, 'DRAFT_REVEAL', {
     picks: Object.values(room.teams).map((t) => ({ teamId: t.teamId, teamName: t.teamName, strategy: t.strategy, name: STRATEGIES[t.strategy].name }))
   });
   broadcastState(room);
-  setTimeout(() => {
-    if (room.phase === 'draft') startRound(room);
+  const revealToken = room.stageToken;
+  later(room, () => {
+    if (room.phase === 'draft' && room.stageToken === revealToken) startRound(room);
   }, ms(DRAFT_REVEAL_MS));
 }
 
-async function startRound(room) {
+function startRound(room) {
+  startRoundNow(room).catch((err) => logError('startRound in room ' + room.code, err));
+}
+async function startRoundNow(room) {
+  if (!roomAlive(room)) return;
   if (room.timerHandle) clearInterval(room.timerHandle);
   if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
 
@@ -1399,9 +1625,12 @@ async function startRound(room) {
 
   // Let clients show a brief "deciding this round's news..." beat instead
   // of looking frozen while decideRoundShock() may call the Anthropic API.
-  io.to(room.code).emit('ROUND_STARTING', { round: room.round });
+  emitRoom(room, 'ROUND_STARTING', { round: room.round });
 
+  const roundToken = (room.stageToken = (room.stageToken || 0) + 1);
   const shock = await decideRoundShock(room);
+  // The host may have reset or closed the room while the news was decided.
+  if (!roomAlive(room) || room.stageToken !== roundToken || room.phase !== 'round_active') return;
   room.activeShock = shock;
   room.shockHistory = room.shockHistory || [];
   room.shockHistory.push({ title: shock.title, round: room.round });
@@ -1448,7 +1677,7 @@ async function startRound(room) {
   Object.values(room.teams).forEach((t) => (t.roundStartWorth = W[t.teamId]));
   touchCandle(room); // interest and the automatic run land inside this round's candle
 
-  io.to(room.code).emit('ROUND_START', {
+  emitRoom(room, 'ROUND_START', {
     round: room.round,
     totalRounds: engine.CONFIG.ROUNDS,
     timeLeft: stageSeconds(room, 'briefing'),
@@ -1578,11 +1807,11 @@ function scheduleBots(room) {
       // for the bonus, sometimes late to see the board.
       const delay =
         stage === 'pricing' ? (len * (0.15 + Math.random() * 0.6)) * 1000 : stage === 'briefing' ? (2 + Math.random() * 4) * 1000 : (3 + Math.random() * 6) * 1000;
-      setTimeout(() => {
+      later(room, () => {
         if (room.phase !== 'round_active' || room.stage !== stage || room.stageToken !== token) return;
         if (room.paused) {
           // try again shortly; a paused room keeps its bots waiting too
-          return setTimeout(() => {
+          return later(room, () => {
             if (room.stageToken === token && room.stage === stage && !room.paused) {
               if (stage === 'pricing') botPriceAndLock(room, bot);
               else if (!bot.ready) {
@@ -1795,15 +2024,15 @@ function resolveRound(room) {
   };
   room.history.push(payload);
   room.lastResultsPayload = payload; // so a reconnecting client can be caught up
-  io.to(room.code).emit('ROUND_RESULT', payload);
+  emitRoom(room, 'ROUND_RESULT', payload);
   broadcastState(room);
 
   if (room.round >= engine.CONFIG.ROUNDS) {
-    room.nextRoundHandle = setTimeout(() => {
+    room.nextRoundHandle = later(room, () => {
       if (room.phase === 'round_results') endGame(room);
     }, FINAL_RESULTS_MS);
   } else {
-    room.nextRoundHandle = setTimeout(() => {
+    room.nextRoundHandle = later(room, () => {
       if (room.phase === 'round_results') startRound(room);
     }, NEXT_ROUND_DELAY_MS);
   }
@@ -1845,7 +2074,9 @@ function endGame(room) {
     .sort((a, b) => b.worth - a.worth);
   const payload = { leaderboard: teams, winner: teams[0] || null, history: room.history, candles: room.valueCandles, investingEnabled: !!room.investingEnabled };
   room.finalPayload = payload;
-  io.to(room.code).emit('GAME_OVER', payload);
+  emitRoom(room, 'GAME_OVER', payload);
+  broadcastLobby(room);
+  broadcastState(room); // the final state follows (phase game_over), so every page settles
 }
 
 function resetRoom(room) {
@@ -1907,6 +2138,8 @@ function resetRoom(room) {
     t.draftProposals = {};
     t.draftPick = null;
   });
+  resendFull(room);
+  emitRoom(room, 'GAME_RESET', {});
   broadcastLobby(room);
   broadcastState(room);
 }
@@ -1930,7 +2163,7 @@ function postGlobalMessage(room, { name, text, kind, actionType, teamId, actor }
   const msg = { id: genId('msg'), channel: 'global', kind: kind || 'chat', name, text, actionType: actionType || null, teamId: teamId || null, actor: actor || null, round: room.round, at: Date.now() };
   room.globalChatLog.push(msg);
   if (room.globalChatLog.length > 200) room.globalChatLog.shift();
-  io.to(room.code).emit('CHAT_MESSAGE', msg);
+  emitRoom(room, 'CHAT_MESSAGE', msg);
   return msg;
 }
 function postActivity(room, team, actionType, text, member) {
@@ -1942,39 +2175,79 @@ function postActivity(room, team, actionType, text, member) {
   return msg;
 }
 function sendChatSync(socketId, room, team) {
-  io.to(socketId).emit('CHAT_SYNC', { team: team ? team.chatLog || [] : [], global: room.globalChatLog || [] });
+  emitTo(socketId, room, 'CHAT_SYNC', { team: team ? team.chatLog || [] : [], global: room.globalChatLog || [] });
 }
 
 io.on('connection', (socket) => {
-  socket.on('HOST_CREATE_ROOM', (_payload, cb) => {
+  // Every event goes through this guard: a missing or malformed payload from
+  // an old or broken client becomes {}, the callback is always callable, and
+  // an exception inside one handler is logged instead of taking the whole
+  // server (and every room on it) down.
+  function on(event, handler) {
+    socket.on(event, (payload, cb) => {
+      const reply = typeof cb === 'function' ? cb : () => {};
+      const data = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload : {};
+      try {
+        const out = handler(data, reply);
+        if (out && typeof out.catch === 'function') out.catch((err) => console.error('[msx] ' + event + ' failed:', err && err.stack));
+      } catch (err) {
+        console.error('[msx] ' + event + ' failed:', err && err.stack);
+        try {
+          reply({ ok: false, error: 'SERVER_ERROR' });
+        } catch (e) {}
+      }
+    });
+  }
+  on('HOST_CREATE_ROOM', (_payload, cb) => {
+    // A host page that opens a new room stops hosting the old one. An old
+    // room nobody has joined yet is closed instead of being left behind.
+    const prev = socketMeta[socket.id];
+    const prevRoom = prev && prev.role === 'host' ? rooms[prev.roomCode] : null;
+    detachSocket(socket);
+    if (prevRoom && prevRoom.phase === 'lobby' && !Object.values(prevRoom.teams).some((t) => !t.isBot)) closeRoom(prevRoom);
     const room = createRoom(socket.id);
     socket.join(room.code);
     socketMeta[socket.id] = { roomCode: room.code, role: 'host' };
-    if (typeof cb === 'function') cb({ ok: true, roomCode: room.code, config: room.config, aiEnabled: !!process.env.ANTHROPIC_API_KEY });
+    cb({ ok: true, roomCode: room.code, hostKey: room.hostKey, config: room.config, aiEnabled: !!process.env.ANTHROPIC_API_KEY });
   });
 
   // Lets a host reconnect (e.g. page refresh) without losing the room.
-  socket.on('HOST_REJOIN', ({ roomCode }, cb) => {
+  // The host key (given only to the page that created the room) is required:
+  // the room code alone is on the projector for everyone to read.
+  on('HOST_REJOIN', ({ roomCode, hostKey }, cb) => {
     const room = rooms[roomCode];
-    if (!room) return cb && cb({ ok: false, error: 'ROOM_NOT_FOUND' });
+    if (!room) return cb({ ok: false, error: 'ROOM_NOT_FOUND' });
+    if (typeof hostKey !== 'string' || hostKey !== room.hostKey) return cb({ ok: false, error: 'NOT_HOST' });
+    const meta = socketMeta[socket.id];
+    if (!(meta && meta.role === 'host' && meta.roomCode === room.code)) detachSocket(socket);
+    if (room.hostSocketId && room.hostSocketId !== socket.id) evictSocket(room.hostSocketId, room, 'HOST_TAKEN', { reason: 'This room is now open in another tab or window.' });
     room.hostSocketId = socket.id;
     socket.join(room.code);
-    socketMeta[socket.id] = { roomCode, role: 'host' };
+    socketMeta[socket.id] = { roomCode: room.code, role: 'host' };
     cb && cb({ ok: true, roomCode: room.code, config: room.config, aiEnabled: !!process.env.ANTHROPIC_API_KEY });
     broadcastLobby(room);
     broadcastState(room);
     sendChatSync(socket.id, room, null);
     if (room.phase === 'round_results' && room.lastResultsPayload) {
-      io.to(socket.id).emit('ROUND_RESULT', room.lastResultsPayload);
+      emitTo(socket.id, room, 'ROUND_RESULT', room.lastResultsPayload);
     } else if (room.phase === 'game_over' && room.finalPayload) {
-      io.to(socket.id).emit('GAME_OVER', room.finalPayload);
+      emitTo(socket.id, room, 'GAME_OVER', room.finalPayload);
     }
   });
 
   // Read-only: lets the join screen show "who's already in this room" (and
   // how full each team is) BEFORE actually joining anything. Works at any
   // phase - browsing doesn't commit to anything, so it's harmless mid-match.
-  socket.on('LOOKUP_ROOM', ({ roomCode }, cb) => {
+  // A page whose copy of the board got out of step asks for a full one.
+  on('SYNC_ME', () => {
+    const meta = socketMeta[socket.id];
+    const room = meta && rooms[meta.roomCode];
+    if (!room || meta.role !== 'player') return;
+    resendFull(room, meta.teamId);
+    broadcastState(room);
+  });
+
+  on('LOOKUP_ROOM', ({ roomCode }, cb) => {
     const room = rooms[roomCode];
     if (!room) return cb && cb({ ok: false, error: 'ROOM_NOT_FOUND' });
     cb &&
@@ -1990,69 +2263,91 @@ io.on('connection', (socket) => {
   // Read-only "broadcast" join - the classroom-projector screen. No teamId,
   // no host privileges: just a socket that watches the same public state
   // everyone already sees on the live ticker.
-  socket.on('SPECTATE_ROOM', ({ roomCode }, cb) => {
+  on('SPECTATE_ROOM', ({ roomCode }, cb) => {
     const room = rooms[roomCode];
-    if (!room) return cb && cb({ ok: false, error: 'ROOM_NOT_FOUND' });
+    if (!room) return cb({ ok: false, error: 'ROOM_NOT_FOUND' });
+    const meta = socketMeta[socket.id];
+    if (!(meta && meta.role === 'spectator' && meta.roomCode === room.code)) detachSocket(socket);
     socket.join(room.code);
-    socketMeta[socket.id] = { roomCode, role: 'spectator' };
+    socketMeta[socket.id] = { roomCode: room.code, role: 'spectator' };
     room.spectatorSocketIds = room.spectatorSocketIds || new Set();
     room.spectatorSocketIds.add(socket.id);
     cb && cb({ ok: true, roomCode: room.code });
     broadcastState(room);
     sendChatSync(socket.id, room, null); // activity feed backlog for a late-opened projector
     if (room.phase === 'round_results' && room.lastResultsPayload) {
-      io.to(socket.id).emit('ROUND_RESULT', room.lastResultsPayload);
+      emitTo(socket.id, room, 'ROUND_RESULT', room.lastResultsPayload);
     } else if (room.phase === 'game_over' && room.finalPayload) {
-      io.to(socket.id).emit('GAME_OVER', room.finalPayload);
+      emitTo(socket.id, room, 'GAME_OVER', room.finalPayload);
     }
   });
 
-  socket.on('JOIN_ROOM', ({ roomCode, teamName, teamId, memberId, memberName }, cb) => {
+  on('JOIN_ROOM', ({ roomCode, teamName, teamId, memberId, memberName }, cb) => {
     const room = rooms[roomCode];
-    if (!room) return cb && cb({ ok: false, error: 'ROOM_NOT_FOUND' });
+    if (!room) return cb({ ok: false, error: 'ROOM_NOT_FOUND' });
+    const meta = socketMeta[socket.id];
+    const here = meta && meta.role === 'player' && meta.roomCode === room.code ? meta : null;
 
     function finishJoin(team, mId) {
-      socket.join(roomCode);
-      socketMeta[socket.id] = { roomCode, teamId: team.teamId, memberId: mId, role: 'player' };
+      resendFull(room, team.teamId);
+      socket.join(room.code);
+      socketMeta[socket.id] = { roomCode: room.code, teamId: team.teamId, memberId: mId, role: 'player' };
       const seat = findMember(team, mId);
-      cb && cb({ ok: true, teamId: team.teamId, memberId: mId, memberName: seat ? seat.memberName : null, roomCode });
+      cb({ ok: true, teamId: team.teamId, memberId: mId, pid: seat ? seat.pid : null, memberName: seat ? seat.memberName : null, teamName: team.teamName, roomCode: room.code, phase: room.phase });
       broadcastLobby(room);
       broadcastState(room);
       sendChatSync(socket.id, room, team);
       // Round-by-round history for the live price chart/watchlist sparklines
       // - without this, a reconnect mid-match would show a chart with a gap
       // for every round that happened before the reconnect.
-      io.to(socket.id).emit('HISTORY_SYNC', { history: room.history });
+      emitTo(socket.id, room, 'HISTORY_SYNC', { history: room.history });
       // Catch up a (re)joining client on whatever already happened - without
       // this, reconnecting mid/after a round showed an empty results/game-
       // over screen, since those only ever populate from their one-shot
       // events, which a fresh STATE_SYNC doesn't resend.
       if (room.phase === 'round_results' && room.lastResultsPayload) {
-        io.to(socket.id).emit('ROUND_RESULT', room.lastResultsPayload);
+        emitTo(socket.id, room, 'ROUND_RESULT', room.lastResultsPayload);
       } else if (room.phase === 'game_over' && room.finalPayload) {
-        io.to(socket.id).emit('GAME_OVER', room.finalPayload);
+        emitTo(socket.id, room, 'GAME_OVER', room.finalPayload);
       }
+    }
+
+    // Reopening a seat (refresh, reconnect, another tab). The secret memberId
+    // proves it is yours. A page that still holds it is told it moved.
+    if (teamId && memberId) {
+      const team = room.teams[teamId];
+      const member = team && !team.isBot ? findMember(team, memberId) : null;
+      if (!member) return cb({ ok: false, error: 'SEAT_GONE' });
+      if (!(here && here.memberId === member.memberId)) detachSocket(socket);
+      if (member.socketId && member.socketId !== socket.id) evictSocket(member.socketId, room, 'SEAT_TAKEN', { reason: 'Your seat is now open in another tab or on another device.' });
+      member.socketId = socket.id;
+      member.connected = true;
+      member.offlineSince = null;
+      return finishJoin(team, member.memberId);
+    }
+
+    // Asking for a new seat while already holding one in this room: the same
+    // request twice (double tap) gets the same seat back; anything else is
+    // a switch, so the old seat is given up first.
+    if (here) {
+      const cur = room.teams[here.teamId];
+      const seat = cur && findMember(cur, here.memberId);
+      const wanted = teamId ? teamId === here.teamId : String(teamName || '').replace(/\s+/g, ' ').trim().slice(0, 24) === (cur && cur.teamName);
+      if (seat && wanted) return finishJoin(cur, seat.memberId);
+      detachSocket(socket, { release: true });
+    } else {
+      detachSocket(socket);
     }
 
     if (teamId) {
       const team = room.teams[teamId];
-      if (!team) return cb && cb({ ok: false, error: 'ROOM_NOT_FOUND' });
-
-      if (memberId) {
-        // Reconnection Session Recovery: same memberId found, restore the socket.
-        const member = findMember(team, memberId);
-        if (!member) return cb && cb({ ok: false, error: 'ROOM_NOT_FOUND' });
-        member.socketId = socket.id;
-        member.connected = true;
-        return finishJoin(team, member.memberId);
-      }
-
+      if (!team || team.isBot) return cb({ ok: false, error: 'TEAM_GONE' });
       // Joining an EXISTING team as a brand-new teammate. Allowed at any
       // phase, including mid-match - unlike spawning a whole new team,
       // adding a hand to a company that's already playing doesn't touch
       // production/investment history or game balance.
-      if (team.members.length >= engine.CONFIG.MAX_MEMBERS_PER_TEAM) {
-        return cb && cb({ ok: false, error: 'TEAM_FULL' });
+      if (team.members.length >= engine.CONFIG.MAX_MEMBERS_PER_TEAM && !evictStaleSeat(room, team)) {
+        return cb({ ok: false, error: 'TEAM_FULL' });
       }
       const newMemberId = addMember(team, socket.id, memberName);
       return finishJoin(team, newMemberId);
@@ -2062,10 +2357,10 @@ io.on('connection', (socket) => {
     // in reverse: a fresh team has no inventory/investment yet, so it can
     // only start fair at the top of a match.
     if (room.phase !== 'lobby') {
-      return cb && cb({ ok: false, error: 'GAME_IN_PROGRESS' });
+      return cb({ ok: false, error: 'GAME_IN_PROGRESS' });
     }
-    if (Object.keys(room.teams).length >= room.config.maxTeams) {
-      return cb && cb({ ok: false, error: 'ROOM_FULL' });
+    if (Object.keys(room.teams).length >= room.config.maxTeams && !evictStaleTeam(room)) {
+      return cb({ ok: false, error: 'ROOM_FULL' });
     }
     const id = genId('team');
     const base = String(teamName || '').replace(/\s+/g, ' ').trim().slice(0, 24) || `Team ${Object.keys(room.teams).length + 1}`;
@@ -2091,22 +2386,26 @@ io.on('connection', (socket) => {
   // team's game state (capital/inventory/price), it just removes one
   // person's seat, so it's no more disruptive than that person simply
   // disconnecting - which was already always allowed.
-  socket.on('LEAVE_ROOM', ({ roomCode, teamId, memberId }) => {
+  on('LEAVE_ROOM', ({ roomCode, teamId, memberId }, cb) => {
+    const meta = socketMeta[socket.id];
+    // This page's own seat.
+    if (meta && meta.role === 'player' && (!roomCode || meta.roomCode === roomCode)) {
+      detachSocket(socket, { release: true });
+      return cb({ ok: true });
+    }
+    // A seat this page can prove is its own (its secret memberId), e.g. when
+    // Leave is pressed while the page is still reconnecting.
     const room = rooms[roomCode];
-    if (!room) return;
-    const team = room.teams[teamId];
-    if (!team) return;
-    team.members = team.members.filter((m) => m.memberId !== memberId);
-    fixPositions(team);
-    delete socketMeta[socket.id];
-    // Only delete the team object itself pre-match, when an empty team has
-    // no history/results tied to it yet. Once a match is running, a team
-    // that loses its last member just keeps existing in an unmanned state
-    // (identical to a fully-disconnected team), so round history, the CSV
-    // export, and the leaderboard all stay consistent.
-    if (team.members.length === 0 && room.phase === 'lobby') delete room.teams[teamId];
+    const team = room && typeof teamId === 'string' ? room.teams[teamId] : null;
+    const seat = team && typeof memberId === 'string' ? findMember(team, memberId) : null;
+    if (!seat) return cb({ ok: false });
+    if (seat.socketId && seat.socketId !== socket.id) evictSocket(seat.socketId, room, 'SEAT_CLOSED', { reason: 'You left this game from another tab.' });
+    socket.leave(room.code);
+    releaseSeat(room, team, seat.memberId);
     broadcastLobby(room);
     broadcastState(room);
+    maybeAdvance(room);
+    cb({ ok: true });
   });
 
   // Every team action is attributed to the person (socket) who sent it.
@@ -2126,13 +2425,13 @@ io.on('connection', (socket) => {
     member.stats.chatPoints = Math.round((member.stats.chatPoints + add) * 100) / 100;
   }
   // A line in the team chat written by the game (proposals, confirmations).
-  function postTeamNotice(team, text, extra) {
+  function postTeamNotice(room, team, text, extra) {
     const msg = Object.assign({ id: genId('msg'), channel: 'team', kind: 'notice', name: '', team: team.teamName, text, at: Date.now() }, extra || {});
     team.chatLog = team.chatLog || [];
     team.chatLog.push(msg);
     if (team.chatLog.length > 150) team.chatLog.shift();
     team.members.forEach((m) => {
-      if (m.socketId && m.connected) io.to(m.socketId).emit('CHAT_MESSAGE', msg);
+      if (m.socketId && m.connected) emitTo(m.socketId, room, 'CHAT_MESSAGE', msg);
     });
   }
   // What a captain's client sends back to TEAM_PICK when "Use" is pressed.
@@ -2148,7 +2447,7 @@ io.on('connection', (socket) => {
 
   // ---- Pick: the captain's tap is the team's pick; anyone else's tap is a
   // proposal (shown in the team chat with a Use button for the captain).
-  socket.on('TEAM_PICK', ({ roomCode, teamId, choice }, cb) => {
+  on('TEAM_PICK', ({ roomCode, teamId, choice }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2172,7 +2471,7 @@ io.on('connection', (socket) => {
         member.stats.proposals += 1;
         if (!member.lastProposalMsgAt || now - member.lastProposalMsgAt > 1500) {
           member.lastProposalMsgAt = now;
-          postTeamNotice(team, `${member.memberName} proposes ${choiceLabel(room.stage, parsed, team, room)}`, {
+          postTeamNotice(room, team, `${member.memberName} proposes ${choiceLabel(room.stage, parsed, team, room)}`, {
             kind: 'proposal',
             name: member.memberName,
             proposal: { stage: room.stage, round: room.round, choice: parsed.choice, raw: rawFor(room.stage, parsed.value), label: choiceLabel(room.stage, parsed, team, room) }
@@ -2185,7 +2484,7 @@ io.on('connection', (socket) => {
   });
 
   // ---- Confirm: only the captain. Optionally carries the final choice.
-  socket.on('STAGE_CONFIRM', ({ roomCode, teamId, choice }, cb) => {
+  on('STAGE_CONFIRM', ({ roomCode, teamId, choice }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2207,13 +2506,13 @@ io.on('connection', (socket) => {
     }
     const c = commitStage(room, team, stage, member);
     if (stage === 'pricing') lockTeam(room, team, member);
-    if (DECISION_STAGES.includes(stage)) postTeamNotice(team, `Captain ${member.memberName} confirmed: ${c ? choiceLabel(stage, c, team, room) : stage === 'pricing' ? '$' + team.price + ' for ' + team.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'No extra chips'}`, { kind: 'confirm' });
+    if (DECISION_STAGES.includes(stage)) postTeamNotice(room, team, `Captain ${member.memberName} confirmed: ${c ? choiceLabel(stage, c, team, room) : stage === 'pricing' ? '$' + team.price + ' for ' + team.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'No extra chips'}`, { kind: 'confirm' });
     reply({ ok: true });
     broadcastState(room);
     maybeAdvance(room);
   });
   // Older clients: "ready" in the briefing = confirm.
-  socket.on('STAGE_READY', ({ roomCode, teamId }, cb) => {
+  on('STAGE_READY', ({ roomCode, teamId }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2228,7 +2527,7 @@ io.on('connection', (socket) => {
   });
 
   // ---- Investor -------------------------------------------------------------
-  socket.on('STAKE_BUY', ({ roomCode, teamId, targetTeamId, amount }, cb) => {
+  on('STAKE_BUY', ({ roomCode, teamId, targetTeamId, amount }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2240,11 +2539,11 @@ io.on('connection', (socket) => {
       return reply({ ok: false, error: 'Only your investor' + (inv ? ' (' + inv.memberName + ')' : '') + ' can buy stakes.' });
     }
     const result = buyStake(room, team, room.teams[targetTeamId], amount, member);
-    if (result.ok) postTeamNotice(team, `${member.memberName} invested ${fmtMoney(result.amount)} in ${room.teams[targetTeamId].teamName} (now ${result.pct}%)`, { kind: 'confirm' });
+    if (result.ok) postTeamNotice(room, team, `${member.memberName} invested ${fmtMoney(result.amount)} in ${room.teams[targetTeamId].teamName} (now ${result.pct}%)`, { kind: 'confirm' });
     reply(result);
     if (result.ok) broadcastState(room);
   });
-  socket.on('INVESTOR_DONE', ({ roomCode, teamId, done }, cb) => {
+  on('INVESTOR_DONE', ({ roomCode, teamId, done }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2257,7 +2556,7 @@ io.on('connection', (socket) => {
     maybeAdvance(room);
   });
   // The captain hands the investor job to another teammate.
-  socket.on('SET_INVESTOR', ({ roomCode, teamId, pid }, cb) => {
+  on('SET_INVESTOR', ({ roomCode, teamId, pid }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2269,13 +2568,13 @@ io.on('connection', (socket) => {
     if (target.memberId === team.captainId) return reply({ ok: false, error: 'The captain cannot also be the investor.' });
     team.investorId = target.memberId;
     reply({ ok: true });
-    postTeamNotice(team, `${target.memberName} is now the team's investor`, { kind: 'confirm' });
+    postTeamNotice(room, team, `${target.memberName} is now the team's investor`, { kind: 'confirm' });
     broadcastLobby(room);
     broadcastState(room);
   });
 
   // ---- Strategy draft: the captain picks and locks; teammates propose.
-  socket.on('DRAFT_PICK', ({ roomCode, teamId, strategy, lock }, cb) => {
+  on('DRAFT_PICK', ({ roomCode, teamId, strategy, lock }, cb) => {
     const reply = typeof cb === 'function' ? cb : () => {};
     const room = rooms[roomCode];
     const team = room && room.teams[teamId];
@@ -2286,7 +2585,7 @@ io.on('connection', (socket) => {
     const captain = isCaptain(team, member);
     const now = Date.now();
     if (strategy != null) {
-      if (!STRATEGIES[strategy]) return reply({ ok: false, error: 'Unknown card.' });
+      if (!isStrategy(strategy)) return reply({ ok: false, error: 'Unknown card.' });
       if (captain) {
         team.draftPick = strategy;
         team.strategy = strategy;
@@ -2301,7 +2600,7 @@ io.on('connection', (socket) => {
           member.stats.proposals += 1;
           if (!member.lastProposalMsgAt || now - member.lastProposalMsgAt > 1500) {
             member.lastProposalMsgAt = now;
-            postTeamNotice(team, `${member.memberName} proposes ${STRATEGIES[strategy].name}`, {
+            postTeamNotice(room, team, `${member.memberName} proposes ${STRATEGIES[strategy].name}`, {
               kind: 'proposal',
               name: member.memberName,
               proposal: { stage: 'draft', round: 0, choice: strategy, raw: strategy, label: STRATEGIES[strategy].name }
@@ -2328,17 +2627,25 @@ io.on('connection', (socket) => {
       }
       member.stats.confirms += 1;
       logContribution(room, member, 'confirm', `Locked the ${STRATEGIES[team.draftPick].name} card`);
-      postTeamNotice(team, `Captain ${member.memberName} locked ${STRATEGIES[team.draftPick].name}`, { kind: 'confirm' });
+      postTeamNotice(room, team, `Captain ${member.memberName} locked ${STRATEGIES[team.draftPick].name}`, { kind: 'confirm' });
     }
     reply({ ok: true, as: captain ? 'captain' : 'proposal' });
     broadcastState(room);
     maybeFinishDraft(room);
   });
 
-  socket.on('CHAT_MESSAGE', ({ roomCode, teamId, channel, text }) => {
+  on('CHAT_MESSAGE', ({ roomCode, teamId, channel, text }) => {
     const room = rooms[roomCode];
-    if (!room || !text || !String(text).trim()) return;
-    const trimmed = String(text).slice(0, 240);
+    if (!room || text == null || typeof text === 'object' || !String(text).trim()) return;
+    const trimmed = String(text).replace(/\s+/g, ' ').trim().slice(0, 240);
+    // Flood guard: at most 6 messages in 4 seconds from one connection.
+    const now = Date.now();
+    socket.chatTimes = (socket.chatTimes || []).filter((t) => now - t < 4000);
+    if (socket.chatTimes.length >= 6) {
+      io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Slow down: too many messages at once.' });
+      return;
+    }
+    socket.chatTimes.push(now);
     if (engine.containsProfanity(trimmed)) {
       io.to(socket.id).emit('CHAT_BLOCKED', { reason: 'Message blocked - please keep the chat appropriate.' });
       return;
@@ -2356,7 +2663,7 @@ io.on('connection', (socket) => {
       if (sender.chatLog.length > 150) sender.chatLog.shift();
       creditChat(room, member, 'team');
       sender.members.forEach((m) => {
-        if (m.socketId && m.connected) io.to(m.socketId).emit('CHAT_MESSAGE', msg);
+        if (m.socketId && m.connected) emitTo(m.socketId, room, 'CHAT_MESSAGE', msg);
       });
       return;
     }
@@ -2386,7 +2693,7 @@ io.on('connection', (socket) => {
   // The economy and the timings are fixed (the bots and the balance are
   // tuned for them). The host can only set room size and two switches,
   // before the match starts.
-  socket.on('HOST_UPDATE_CONFIG', ({ roomCode, config }) => {
+  on('HOST_UPDATE_CONFIG', ({ roomCode, config }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || !config || room.phase !== 'lobby') return;
     if (config.lockBonus != null) room.config.lockBonus = !!config.lockBonus;
@@ -2396,7 +2703,7 @@ io.on('connection', (socket) => {
     broadcastState(room);
   });
 
-  socket.on('HOST_ADD_BOT', ({ roomCode, strategy }) => {
+  on('HOST_ADD_BOT', ({ roomCode, strategy }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'lobby') return;
     if (Object.keys(room.teams).length >= room.config.maxTeams) return;
@@ -2412,21 +2719,18 @@ io.on('connection', (socket) => {
       name = `${label} ${n}`;
     }
     const id = genId('bot');
-    room.teams[id] = createTeamState(id, name, room.config.startingCapital, true, strategy || 'balanced');
+    room.teams[id] = createTeamState(id, name, room.config.startingCapital, true, ['tech', 'capacity', 'balanced'].includes(strategy) ? strategy : 'balanced');
     broadcastLobby(room);
     broadcastState(room);
   });
 
-  socket.on('HOST_KICK_TEAM', ({ roomCode, teamId }) => {
+  on('HOST_KICK_TEAM', ({ roomCode, teamId }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
     const team = room.teams[teamId];
     if (team) {
       team.members.forEach((m) => {
-        if (m.socketId) {
-          io.to(m.socketId).emit('KICKED', { reason: 'The host removed you from this room.' });
-          delete socketMeta[m.socketId];
-        }
+        if (m.socketId) evictSocket(m.socketId, room, 'KICKED', { reason: 'The host removed you from this room.' });
       });
     }
     delete room.teams[teamId];
@@ -2442,23 +2746,13 @@ io.on('connection', (socket) => {
   // then the room is wiped from memory. This is the fix for "host removes
   // the room but the player is still stuck in it" - previously there was no
   // explicit close, so a connected client just never heard about it.
-  socket.on('HOST_DESTROY_ROOM', ({ roomCode }) => {
+  on('HOST_DESTROY_ROOM', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
-    if (room.timerHandle) clearInterval(room.timerHandle);
-    if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
-    io.to(room.code).emit('ROOM_CLOSED', { reason: 'The host has closed this room.' });
-    Object.values(room.teams).forEach((t) => {
-      t.members.forEach((m) => {
-        if (m.socketId) delete socketMeta[m.socketId];
-      });
-    });
-    if (room.spectatorSocketIds) room.spectatorSocketIds.forEach((sid) => delete socketMeta[sid]);
-    delete socketMeta[socket.id];
-    delete rooms[roomCode];
+    closeRoom(room, 'The host has closed this room.');
   });
 
-  socket.on('HOST_START_GAME', ({ roomCode }) => {
+  on('HOST_START_GAME', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'lobby') return;
     if (Object.keys(room.teams).length < 3) return; // GDD 2.2: minimum 3 teams
@@ -2476,7 +2770,7 @@ io.on('connection', (socket) => {
     else startRound(room);
   });
 
-  socket.on('HOST_NEXT_ROUND', ({ roomCode }) => {
+  on('HOST_NEXT_ROUND', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'round_results') return;
     if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
@@ -2484,21 +2778,21 @@ io.on('connection', (socket) => {
     else startRound(room);
   });
 
-  socket.on('HOST_PAUSE_TIMER', ({ roomCode }) => {
+  on('HOST_PAUSE_TIMER', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
     room.paused = true;
     broadcastState(room);
   });
 
-  socket.on('HOST_RESUME_TIMER', ({ roomCode }) => {
+  on('HOST_RESUME_TIMER', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
     room.paused = false;
     broadcastState(room);
   });
 
-  socket.on('HOST_FORCE_SKIP', ({ roomCode }) => {
+  on('HOST_FORCE_SKIP', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
     if (room.phase === 'draft') return finishDraft(room);
@@ -2506,34 +2800,17 @@ io.on('connection', (socket) => {
     endStage(room); // skips the current phase; in pricing this resolves the round
   });
 
-  socket.on('HOST_RESET_GAME', ({ roomCode }) => {
+  on('HOST_RESET_GAME', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId) return;
     resetRoom(room);
   });
 
-  socket.on('disconnect', () => {
-    const meta = socketMeta[socket.id];
-    if (!meta) return;
-    const room = rooms[meta.roomCode];
-    if (room) {
-      if (meta.role === 'player' && meta.teamId && room.teams[meta.teamId]) {
-        const team = room.teams[meta.teamId];
-        const member = meta.memberId ? findMember(team, meta.memberId) : findMemberBySocket(team, socket.id);
-        if (member) {
-          member.connected = false;
-          member.socketId = null;
-        }
-        broadcastLobby(room);
-        broadcastState(room);
-        maybeAdvance(room);
-      } else if (meta.role === 'host' && room.hostSocketId === socket.id) {
-        room.hostSocketId = null;
-      } else if (meta.role === 'spectator' && room.spectatorSocketIds) {
-        room.spectatorSocketIds.delete(socket.id);
-      }
-    }
-    delete socketMeta[socket.id];
+  on('disconnect', () => {
+    // Only this page's own seat goes offline - if the seat has already moved
+    // to a newer connection (phones often reconnect before the old one is
+    // noticed as dead), it is left alone.
+    detachSocket(socket);
   });
 });
 
@@ -2554,13 +2831,16 @@ setInterval(() => {
     const hostConnected = !!room.hostSocketId;
     const anyPlayerConnected = Object.values(room.teams).some((t) => teamIsConnected(t));
     const idleTooLong = now - room.lastActivityAt > STALE_ROOM_MS;
-    if (!hostConnected && !anyPlayerConnected && idleTooLong) {
-      if (room.timerHandle) clearInterval(room.timerHandle);
-      if (room.nextRoundHandle) clearTimeout(room.nextRoundHandle);
-      delete rooms[code];
-    }
+    if (!hostConnected && !anyPlayerConnected && idleTooLong) closeRoom(room);
   });
 }, 5 * 60 * 1000); // sweep every 5 minutes
+
+// Last line of defence. Every room lives in this one process, so one bad
+// event must never take the whole class down: log it and keep serving.
+process.on('uncaughtException', (err) => logError('uncaught exception', err));
+process.on('unhandledRejection', (err) => logError('unhandled rejection', err));
+// Render stops the old server with SIGTERM on every deploy: exit cleanly.
+['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => process.exit(0)));
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`MSX server running at http://localhost:${PORT}`);
