@@ -80,6 +80,12 @@
     // Apple needs: always some competition, never a collapse.
     ORDER_PER_COMPANY: Object.freeze([45, 47, 50, 52, 55, 58]),
     MIN_COMPANIES: 4, // fewer teams: bots fill the market up to 4 companies
+    // Demand answers last round's prices: Apple orders more after a cheap
+    // round and less after a dear one (set at round start, fixed in the round).
+    // Order x (1 + RESPONSE x (REF - last round's clearing value)), within +/-SWING.
+    DEMAND_REF_VALUE: 0.6,
+    DEMAND_RESPONSE: 0.8, // 10 points cheaper -> +8% chips
+    DEMAND_SWING: 0.2,
 
     // ---- upgrades ---------------------------------------------------------------
     TECH_UPGRADE_COSTS: Object.freeze([2300, 3500, 5200, 7800, 11700]), // to reach Tech 1..5
@@ -205,11 +211,17 @@
     return (Number(price) || 0) / calcPriceCeiling(techLevel, params);
   }
   // Apple's order this round. round: 1..ROUNDS (0 = practice, sized like round 1).
-  function orderSize(companies, round, shock) {
+  // How last round's prices move this round's order (1 = no change).
+  function demandResponse(lastValue) {
+    if (lastValue == null || !isFinite(lastValue)) return 1;
+    const m = 1 + CONFIG.DEMAND_RESPONSE * (CONFIG.DEMAND_REF_VALUE - Number(lastValue));
+    return Math.max(1 - CONFIG.DEMAND_SWING, Math.min(1 + CONFIG.DEMAND_SWING, Math.round(m * 1000) / 1000));
+  }
+  function orderSize(companies, round, shock, lastValue) {
     const t = CONFIG.ORDER_PER_COMPANY;
     const per = t[Math.max(0, Math.min(t.length - 1, (Number(round) || 1) - 1))];
     const d = shock && shock.effects && Number(shock.effects.demandMultiplier) > 0 ? Number(shock.effects.demandMultiplier) : 1;
-    return Math.max(1, Math.round(per * Math.max(0, Number(companies) || 0) * d));
+    return Math.max(1, Math.round(per * Math.max(0, Number(companies) || 0) * d * demandResponse(lastValue)));
   }
   // An older batch priced at the same value for money as the newest chips.
   function batchPrice(price, mainTech, lotTech, params) {
@@ -867,6 +879,7 @@
     withinCeiling,
     calcValue,
     orderSize,
+    demandResponse,
     batchPrice,
     resolveApplePurchase,
     marketOutcome,

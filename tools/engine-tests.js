@@ -52,6 +52,10 @@ for (let n = 1; n <= 12; n++) {
   }
 }
 ok(E.orderSize(4, 0, null) === 180, 'practice round sized like round 1');
+ok(E.demandResponse(null) === 1 && E.demandResponse(0.6) === 1, 'no change before any sale, or at the reference value');
+ok(E.demandResponse(0.5) === 1.08 && E.demandResponse(0.7) === 0.92, '10 points cheaper = 8% more chips, dearer = fewer');
+ok(E.demandResponse(0) === 1.2 && E.demandResponse(1) === 0.8, 'the swing stays within 20%');
+ok(E.orderSize(4, 1, null, 0.5) === Math.round(180 * 1.08), "last round's prices move the order");
 // the purchase never changes the order, whatever the prices
 for (let k = 0; k < 300; k++) {
   const order = ri(50, 600);
@@ -230,6 +234,17 @@ ok(E.sanitizeShock({ title: 'x', description: 'y', effects: { priceSensitivityMu
   ok(E.stakeAllowed(b, a, all) && !E.stakeAllowed(a, b, all), 'only into a company worth more than yours');
   const q = E.quoteStake(a, 'B', 1000, all);
   ok(q && q.shares > 0, 'a stake can be quoted');
+}
+
+// ---- 10. Apple's order answers last round's prices ---------------------------------
+{
+  ok(E.demandResponse(null) === 1 && E.demandResponse(undefined) === 1, 'round 1 (no prices yet): no change');
+  ok(E.demandResponse(0.6) === 1, 'at the normal 60%: no change');
+  ok(Math.abs(E.demandResponse(0.5) - 1.08) < 1e-9, '10 points cheaper: 8% more chips');
+  ok(Math.abs(E.demandResponse(0.7) - 0.92) < 1e-9, '10 points dearer: 8% fewer chips');
+  ok(E.demandResponse(0.1) === 1.2 && E.demandResponse(1) === 0.8, 'never more than 20% either way');
+  ok(E.orderSize(4, 1, null, 0.5) === Math.round(45 * 4 * 1.08), 'the order uses it');
+  for (let v = 0; v <= 1.0001; v += 0.05) ok(E.demandResponse(v) >= 0.8 && E.demandResponse(v) <= 1.2, 'bounded at value ' + v.toFixed(2));
 }
 
 console.log(`${checks - fails}/${checks} checks passed`);

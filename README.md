@@ -21,7 +21,9 @@ when every company has confirmed.
 
 **Apple's order** is fixed for the round: chips per company by round
 (45, 47, 50, 52, 55, 58) × companies × the round's news. The news only changes
-it at the start of a round. With fewer than 4 teams, bots fill the market to
+it at the start of a round, and so do last round's prices: Apple orders
+1 + 0.8 × (60% − last round's clearing value) times as many chips, within
+±20% (a cheap round grows the market, a dear one shrinks it). With fewer than 4 teams, bots fill the market to
 4 companies.
 
 **How Apple buys.** Value for money = your price ÷ Apple's top price for that
@@ -86,7 +88,11 @@ at the bottom.
 
 **Tests.** `node tools/engine-tests.js`, `node tools/match-test.js`,
 `node tools/load-test.js`, `node tools/cup-tests.js`,
-`node tools/cup-match-test.js`; balance: `node tools/sim.js --games 3000`.
+`node tools/cup-match-test.js`; balance: `node tools/sim.js --games 3000`;
+price war (run before any economy change): `node tools/pricewar.js 1200`.
+Last run: a team that always dumps 15 points under the market wins 0.09x its
+fair share, one that dumps only in round 1 about 1.0x (no exploit); if every
+team dumps, prices fall to about 24% of the top price but nobody goes under.
 
 ## v16 — MSX Cup: accounts, fixed teams, an automatic bracket
 

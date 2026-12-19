@@ -245,6 +245,12 @@ function decidePrice(view, seed) {
     });
     cands.push({ price, value, sold: mine.sold });
   }
+  if (view.personality === 'undercut' || (view.personality === 'undercut1' && view.round === 1)) {
+    // test personalities (tools/pricewar.js): dump 15 points under the market,
+    // never below cost - every round, or only in round 1
+    const price = Math.max(cheapest, Math.min(topNew, Math.round((expectedValue(view) - 0.15) * topNew)));
+    return { price, prices: null, sell: null };
+  }
   cands.sort((a, b) => b.value - a.value);
   const best = cands[0];
   // a little variety: any price within 1.5% of the best, leaning cheaper for

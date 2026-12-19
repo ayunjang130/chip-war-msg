@@ -1447,7 +1447,12 @@
     if (practice) setHTML(ps, Icons.book + '<span><b>Practice round.</b> Nothing counts. Try every phase; then every company starts again for the real ' + payload.totalRounds + ' rounds.</span>');
     $('hdr-demand').textContent = payload.appleOrder != null ? Number(payload.appleOrder).toLocaleString('en-US') : '—';
     renderMarketPrice(payload);
-    if (payload.appleOrder != null) $('tip-demand').setAttribute('data-tip', 'Apple buys ' + payload.appleOrder + ' chips this round from ' + payload.companies + ' companies (about ' + Math.round(payload.appleOrder / Math.max(1, payload.companies)) + ' each). Fixed for the round. Best value for money first.');
+    // last round's prices moved this round's order (cheap round -> more chips)
+    const dr = payload.phase === 'round_active' && E && E.demandResponse ? E.demandResponse(payload.marketValue) : 1;
+    const drPct = Math.round((dr - 1) * 100);
+    $('hdr-demand-ch').textContent = drPct ? ' ' + (drPct > 0 ? '\u25b2' : '\u25bc') + Math.abs(drPct) + '%' : '';
+    $('hdr-demand-ch').className = 'mp-ch ' + (drPct > 0 ? 'chg-up' : drPct < 0 ? 'chg-down' : '');
+    if (payload.appleOrder != null) $('tip-demand').setAttribute('data-tip', 'Apple buys ' + payload.appleOrder + ' chips this round from ' + payload.companies + ' companies (about ' + Math.round(payload.appleOrder / Math.max(1, payload.companies)) + ' each). Fixed for the round. Best value for money first.' + (drPct ? ' ' + (drPct > 0 ? Math.abs(drPct) + '% more' : Math.abs(drPct) + '% fewer') + ' than usual because chips were ' + (drPct > 0 ? 'cheap' : 'dear') + ' last round.' : ' Cheap rounds make Apple order more the next round; dear rounds, fewer.'));
     if (payload.timeLeft != null && lastTimeLeft == null) updateTimer(payload.timeLeft);
     if (payload.phase === 'round_active' && !newsHeroOn) renderShock(payload.shock);
     const stage = stageNow(payload);
@@ -1935,7 +1940,8 @@
     const closed = isClosed(st, me);
     if (stage === 'briefing') {
       plan.textContent = 'Read the news, then plan with your team';
-      sub.textContent = st.investing && st.investing.open ? 'Investors can buy stakes now.' : 'Build comes next.';
+      const drp = E && E.demandResponse ? Math.round((E.demandResponse(st.marketValue) - 1) * 100) : 0;
+      sub.innerHTML = drp ? 'Apple orders <b class="' + (drp > 0 ? 'chg-up' : 'chg-down') + '">' + Math.abs(drp) + '% ' + (drp > 0 ? 'more' : 'fewer') + '</b> chips: they were ' + (drp > 0 ? 'cheap' : 'dear') + ' last round.' : st.investing && st.investing.open ? 'Investors can buy stakes now.' : 'Build comes next.';
       go.textContent = closed ? 'Ready' : amCaptain || solo ? 'Ready' : 'Captain: ' + capt;
       go.disabled = closed || !(amCaptain || solo);
       if (closed) go.classList.add('done');

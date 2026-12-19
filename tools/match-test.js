@@ -298,7 +298,7 @@ async function scenarioRules() {
     const left = m2.lots.find((l) => l.tech === 1);
     ok(left && left.units >= 10 && left.first === 1, 'Alpha kept its unsold Tech 1 chips from round 1 (' + (left && left.units) + ')');
     ok(left && Math.abs(left.salvage - engine.calcSalvageValue(1) * engine.CONFIG.INVENTORY_DECAY) < 0.02, 'they lost 10% of their book value ($' + (left && left.salvage) + ' each)');
-    ok(a1.last.state.appleOrder === engine.orderSize(4, 2, host.last.state.shock), "round 2 order: " + a1.last.state.appleOrder);
+    ok(a1.last.state.appleOrder === engine.orderSize(4, 2, host.last.state.shock, a1.last.state.marketValue), "round 2 order follows the news and round 1's prices: " + a1.last.state.appleOrder);
   }
   const wA = mine(a1, a1.teamId).worth;
   const wB = mine(b1, b1.teamId).worth;

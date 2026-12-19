@@ -1050,7 +1050,7 @@ function roomCompanies(room) {
 // Apple's order this round: set at the round start (startRoundNow).
 function roomOrder(room) {
   if (room.appleOrder != null) return room.appleOrder;
-  return engine.orderSize(roomCompanies(room), Math.max(1, room.round || 1), room.activeShock);
+  return engine.orderSize(roomCompanies(room), Math.max(1, room.round || 1), room.activeShock, room.marketValue);
 }
 function roomUnitCost(room, team) {
   return engine.calcUnitCost(team.techLevel, roomMult(room).unit);
@@ -1158,7 +1158,7 @@ function buildShockPrompt(room) {
   const teams = Object.values(room.teams);
   const avg = (fn) => (teams.length ? (teams.reduce((s, t) => s + fn(t), 0) / teams.length).toFixed(1) : '0');
   const recent = (room.shockHistory || []).slice(-5).map((s) => s.title);
-  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} chip companies sell to Apple over ${engine.CONFIG.ROUNDS} rounds. Apple needs a fixed number of chips each round and buys the best value for money first (price compared with the most it pays for that Tech level), until its order is full. Companies invest in Tech (0-5: Apple pays more per chip, each chip costs a little more to make) and in their factory (0-5: more chips a round, with upkeep).
+  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} chip companies sell to Apple over ${engine.CONFIG.ROUNDS} rounds. Apple needs a set number of chips each round (a bit more after a cheap round, fewer after a dear one) and buys the best value for money first (price compared with the most it pays for that Tech level), until its order is full. Companies invest in Tech (0-5: Apple pays more per chip, each chip costs a little more to make) and in their factory (0-5: more chips a round, with upkeep).
 
 This is round ${room.round} of ${engine.CONFIG.ROUNDS}.
 Current match snapshot: average Tech level ${avg((t) => t.techLevel)}/5, average factory level ${avg((t) => t.capacityLevel)}/5, last round Apple paid about ${room.marketValue != null ? Math.round(room.marketValue * 100) : 70}% of its top price.
@@ -1887,7 +1887,7 @@ async function startRoundNow(room) {
 
   room.roundSerial = (room.roundSerial || 0) + 1;
   // Apple's order for the whole round (the news may change it now, never later)
-  room.appleOrder = engine.orderSize(roomCompanies(room), Math.max(1, room.round), shock);
+  room.appleOrder = engine.orderSize(roomCompanies(room), Math.max(1, room.round), shock, room.marketValue);
   Object.values(room.teams).forEach((team) => {
     openCandle(room, team);
     team.totals = team.totals || { revenue: 0, productionCost: 0, upgradeSpend: 0, upkeep: 0, interest: 0, demolish: 0, unitsMade: 0, unitsSold: 0, staked: 0 };

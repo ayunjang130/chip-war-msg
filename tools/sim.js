@@ -30,6 +30,7 @@ function rng(seed) {
   return next;
 }
 const PERSONALITIES = ['tech', 'capacity', 'balanced'];
+// 'undercut' (tests only): always prices 15 points under last round's value
 // a fair shuffle (sorting with a random comparator is biased)
 function shuffled(list, r) {
   const a = list.slice();
@@ -86,7 +87,7 @@ function playGame(n, seed, opts) {
     const params = engine.marketParams(shock);
     const market = {
       round, totalRounds: C.ROUNDS, params, companies: n,
-      order: engine.orderSize(n, round, shock),
+      order: engine.orderSize(n, round, shock, marketValue),
       marketValue,
       unitCostMult: engine.getUnitCostMultiplier(shock),
       capMult: engine.getCapacityProdMultiplier(shock),
