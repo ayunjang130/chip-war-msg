@@ -727,6 +727,7 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
       upkeepNext: engine.calcUpkeep(next, team.restructuring),
       interestNext: Math.round(engine.calcInterest(team)),
       buildSpendThisRound: Math.round(team.buildSpendThisRound || 0),
+      demolishFeeThisRound: Math.round(team.demolishFeeThisRound || 0),
       inventoryValue: Math.round(engine.inventoryValue(team)),
       stakesThisRound: Math.round(team.stakesThisRound || 0),
       everRestructured: !!team.everRestructured

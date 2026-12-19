@@ -123,6 +123,9 @@
 .bp-reveal .bpr-facts div{ display: grid; gap: 3px; }
 .bp-reveal .bpr-facts span{ font-size: 12px; color: var(--ink-dim); }
 .bp-reveal .bpr-facts b{ font: 700 22px/1 var(--display); color: #fff; }
+.bp-reveal .bpr-facts .spent b{ color: #ff8a8f; }
+/* the bar (and the cash moving in it) stays readable over the moment */
+body.moment-on .topbar{ z-index: 410; }
 .bp-reveal.fly .bpr-back, .bp-reveal.fly .bpr-kicker, .bp-reveal.fly .bpr-title, .bp-reveal.fly .bpr-facts{ opacity: 0; transition: opacity .45s ease; }
 .bp-reveal.fly .bpr-art{ opacity: .15; }
 
@@ -139,12 +142,51 @@ body.stage-hurry .topbar .phase-steps .ps-bar span{ background: var(--up); }
 .topbar .stat-cash .v{ transition: color .3s ease; }
 .topbar .stat-cash .v.neg{ color: #ff8a8f; }
 .topbar .stat-cash{ position: relative; }
-.cash-float{ position: absolute; right: 4px; top: 100%; font: 700 13px/1 var(--display); color: #ff8a8f; pointer-events: none; animation: cash-float 1.6s ease-out forwards; white-space: nowrap; z-index: 5; }
-.cash-float.plus{ color: #7fd1ae; }
-@keyframes cash-float{ from{ opacity: 0; transform: translateY(-4px); } 15%{ opacity: 1; } to{ opacity: 0; transform: translateY(14px); } }
+.cash-float{ position: absolute; right: 4px; top: 100%; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; padding: 6px 9px; background: #1a0f12; border: 1px solid rgba(255,138,143,.55); font: 800 19px/1 var(--display); color: #ff8a8f; pointer-events: none; animation: cash-float 2.5s ease-out forwards; white-space: nowrap; z-index: 60; box-shadow: 0 10px 30px rgba(0,0,0,.5); }
+.cash-float small{ font: 600 11px/1 var(--body, inherit); color: var(--ink-2); letter-spacing: .02em; }
+.cash-float.plus{ color: #7fd1ae; background: #0e1a15; border-color: rgba(127,209,174,.55); }
+/* money that is about to leave, under the cash */
+/* the in-game bar keeps one height: the brand line goes, stats stay compact */
+body.in-round .topbar .brand .brand-sub{ display: none; }
+body.in-round .topbar .stat{ padding-inline: 14px; }
+.topbar .stat-cash:has(.cash-pre:not([hidden])){ padding-top: 4px; padding-bottom: 4px; }
+.topbar .stat-cash:has(.cash-pre:not([hidden])) .v{ line-height: 1.05; }
+.topbar .cash-pre{ font: 600 11.5px/1.15 var(--display); color: var(--ink-2); white-space: nowrap; margin-top: 2px; }
+.topbar .cash-pre b{ color: var(--ink); font-weight: 700; }
+.topbar .cash-pre b.neg{ color: #ff8a8f; }
+.topbar .cash-pre .when{ color: var(--ink-dim); font-weight: 500; }
+.topbar .cash-pre .loan{ color: #e9b96e; }
+.topbar .stat-mp .mp-ch{ font-weight: 700; }
+.mk-mp{ font-size: 12px; color: var(--ink-2); white-space: nowrap; margin-left: auto; }
+@media (min-width: 1101px){ .mk-mp{ display: none; } }
+/* narrower screens: the bar keeps what matters most and never overlaps */
+@media (max-width: 1300px){
+  body.in-round .topbar .phase-steps .ps:not(.now){ display: none; }
+}
+@media (max-width: 1100px){
+  .topbar .stat:has(#hdr-mp), .topbar .stat:has(#hdr-demand){ display: none; }
+}
+/* every cost is a red minus amount */
+.spend{ font: 750 18px/1 var(--display); color: #ff8a8f; white-space: nowrap; letter-spacing: .01em; }
+.spend.zero{ color: var(--ink-dim); }
+.spend-sm{ color: #ff8a8f; font-weight: 700; white-space: nowrap; }
+/* the action button asks for attention once if nobody has pressed it */
+.action-box .ab-go.nudge{ animation: ab-nudge 2.4s ease-in-out 1; }
+@keyframes ab-nudge{
+  0%{ box-shadow: 0 0 0 0 rgba(232,196,110,0); transform: scale(1); }
+  12%{ box-shadow: 0 0 0 5px rgba(232,196,110,.55); transform: scale(1.07); background: var(--gold); color: #1a1405; }
+  28%{ box-shadow: 0 0 0 14px rgba(232,196,110,0); transform: scale(1); }
+  44%{ box-shadow: 0 0 0 5px rgba(232,196,110,.55); transform: scale(1.07); background: var(--gold); color: #1a1405; }
+  62%{ box-shadow: 0 0 0 14px rgba(232,196,110,0); transform: scale(1); }
+  100%{ box-shadow: 0 0 0 0 rgba(232,196,110,0); transform: scale(1); }
+}
+@media (prefers-reduced-motion: reduce){
+  .action-box .ab-go.nudge{ animation: none; background: var(--gold); color: #1a1405; box-shadow: 0 0 0 3px rgba(232,196,110,.5); }
+}
+@keyframes cash-float{ from{ opacity: 0; transform: translateY(-6px) scale(.96); } 10%{ opacity: 1; transform: translateY(2px) scale(1); } 72%{ opacity: 1; transform: translateY(4px); } to{ opacity: 0; transform: translateY(12px); } }
 
 #screen-game .console{ display:flex; flex-direction: column; gap: 8px; padding: 8px 10px 12px; min-height: calc(100vh - 58px); }
-.deck-top{ display:grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: stretch; position: sticky; top: 63px; z-index: 25; background: var(--bg); padding: 6px 0 2px; margin-top: -6px; }
+.deck-top{ display:grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; align-items: stretch; position: sticky; top: var(--bar-h, 63px); z-index: 25; background: var(--bg); padding: 6px 0 2px; margin-top: -6px; }
 .deck-top .practice-strip{ grid-column: 1 / -1; margin: 0; }
 .deck-top .shock-loading{ grid-column: 1; }
 #screen-game .news-strip{ margin: 0; min-height: 52px; display: none; grid-template-columns: auto auto 1fr; grid-template-rows: auto auto; column-gap: 12px; row-gap: 2px; align-items: center; padding: 8px 14px; background: var(--panel); border: 1px solid var(--line); }
@@ -212,7 +254,10 @@ body[data-stage="briefing"] .console-grid .pnl:not([data-lit~="briefing"]),
 body[data-stage="invest"] .console-grid .pnl:not([data-lit~="invest"]),
 body[data-stage="produce"] .console-grid .pnl:not([data-lit~="produce"]),
 body[data-stage="pricing"] .console-grid .pnl:not([data-lit~="pricing"]),
-body[data-stage="results"] .console-grid .pnl:not([data-lit~="results"]):not(.pnl-results){ opacity: .4; filter: saturate(.2); }
+body[data-stage="results"] .console-grid .pnl:not([data-lit~="results"]):not(.pnl-results){ opacity: .3; filter: saturate(.15); }
+@media (hover: hover){
+  body[data-stage] .console-grid .pnl:hover{ opacity: .92; filter: none; }
+}
 body[data-stage="briefing"] .console-grid .pnl[data-lit~="briefing"],
 body[data-stage="invest"] .console-grid .pnl[data-lit~="invest"],
 body[data-stage="produce"] .console-grid .pnl[data-lit~="produce"],
@@ -430,6 +475,42 @@ body[data-stage="pricing"] .console-grid .pnl[data-lit~="pricing"]{ border-color
   .console-grid > .side{ position: sticky; top: calc(var(--deck-bottom, 140px) + 8px); align-self: start; height: calc(100vh - var(--deck-bottom, 140px) - 74px); min-height: 380px; }
 }
 
+/* ---------------- one thing at a time ----------------
+   The current phase's panels move to the top, under the plan and its
+   button: Build = Factory + Tech, Produce = Factory, Price = Sell. */
+.pnl-fabview, .pnl-chipview{ min-height: 200px; }
+@media (min-width: 1101px){
+  body[data-stage="invest"] .console-grid{
+    grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(0, .7fr) minmax(270px, 310px);
+    grid-template-rows: minmax(230px, auto) minmax(220px, auto) auto auto;
+    grid-template-areas: "factory fview fview side" "tech cview cview side" "market market graph side" "sell sell sell side";
+  }
+  body[data-stage="produce"] .console-grid{
+    grid-template-columns: minmax(300px, 360px) minmax(0, 1fr) minmax(0, .7fr) minmax(270px, 310px);
+    grid-template-rows: minmax(250px, auto) auto auto minmax(200px, auto);
+    grid-template-areas: "factory fview fview side" "market market graph side" "sell sell sell side" "tech cview cview side";
+  }
+  body[data-stage="pricing"] .console-grid{
+    grid-template-areas: "sell sell sell side" "market market graph side" "factory fview fview side" "tech cview cview side";
+  }
+}
+@media (min-width: 1101px) and (max-width: 1280px){
+  body:is([data-stage="invest"],[data-stage="produce"]) .console-grid{ grid-template-columns: minmax(280px, 320px) minmax(0, 1fr) minmax(0, .6fr) minmax(250px, 280px); }
+}
+@media (min-width: 861px) and (max-width: 1100px){
+  body[data-stage="invest"] .console-grid{
+    grid-template-rows: minmax(220px, auto) minmax(200px, auto) auto minmax(130px, auto) auto;
+    grid-template-areas: "factory fview side" "tech cview side" "market market side" "graph graph side" "sell sell side";
+  }
+  body[data-stage="produce"] .console-grid{
+    grid-template-rows: minmax(240px, auto) auto minmax(130px, auto) auto minmax(180px, auto);
+    grid-template-areas: "factory fview side" "market market side" "graph graph side" "sell sell side" "tech cview side";
+  }
+  body[data-stage="pricing"] .console-grid{
+    grid-template-areas: "sell sell side" "market market side" "graph graph side" "factory fview side" "tech cview side";
+  }
+}
+
 /* ---------------- narrower screens ---------------- */
 @media (max-width: 1280px){
   .console-grid{ grid-template-columns: minmax(240px, 270px) minmax(0, 1fr) minmax(0, .7fr) minmax(250px, 280px); }
@@ -478,7 +559,7 @@ body[data-stage="pricing"] .console-grid .pnl[data-lit~="pricing"]{ border-color
   body:is([data-stage]) .sound-toggle{ bottom: 116px; left: 8px; }
   /* fixed over the page here, so it must not be see-through; results have their own header */
   .action-box.idle{ opacity: 1; }
-  body[data-stage=""] .action-box{ display: none; }
+  body:is([data-stage=""],[data-stage="results"]) .action-box{ display: none; }
   #screen-game .news-strip{ grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto; row-gap: 6px; }
   #screen-game .news-strip .category-tag{ grid-row: auto; grid-column: 1; }
   #screen-game .news-strip .title{ grid-column: 2; white-space: normal; }

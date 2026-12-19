@@ -697,7 +697,7 @@
       '<div class="bpr-kicker">' + (kind === 'tech' ? 'Tech upgrade complete' : 'New factory level ready') + '</div>' +
       '<div class="bpr-title">' + (kind === 'tech' ? 'Tech ' + level : 'Factory level ' + level) + '</div>' +
       '<div class="bpr-art"><div class="bpr-tilt">' + art + '</div><div class="bpr-scan"></div></div>' +
-      '<div class="bpr-facts">' + ((info && info.facts) || []).map((f) => '<div><span>' + f[0] + '</span><b>' + f[1] + '</b></div>').join('') + '</div>' +
+      '<div class="bpr-facts">' + ((info && info.facts) || []).map((f) => '<div' + (f[2] ? ' class="' + f[2] + '"' : '') + '><span>' + f[0] + '</span><b>' + f[1] + '</b></div>').join('') + '</div>' +
       '</div>';
     document.body.appendChild(ov);
     void ov.offsetWidth;

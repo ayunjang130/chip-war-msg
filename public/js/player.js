@@ -122,12 +122,22 @@
     if (wafer) (id === 'screen-join' ? wafer.start() : wafer.stop());
     window.scrollTo(0, 0);
   }
-  // The sticky deck's bottom edge, for the right column that sticks under it.
+  // The sticky bar's height and the sticky deck's bottom edge: the deck
+  // sits right under the bar, the right column right under the deck.
   (function () {
     const deck = document.querySelector('.deck-top');
-    if (!deck) return;
-    const set = () => document.documentElement.style.setProperty('--deck-bottom', 63 + deck.offsetHeight + 'px');
-    if (typeof ResizeObserver !== 'undefined') new ResizeObserver(set).observe(deck);
+    const bar = $('session-bar');
+    if (!deck || !bar) return;
+    const set = () => {
+      const h = bar.offsetHeight || 63;
+      document.documentElement.style.setProperty('--bar-h', h + 'px');
+      document.documentElement.style.setProperty('--deck-bottom', h + deck.offsetHeight + 'px');
+    };
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(set);
+      ro.observe(deck);
+      ro.observe(bar);
+    }
     set();
   })();
   // ---------- small helpers ----------
@@ -241,7 +251,34 @@
   function setPhaseClasses(phase) {
     document.body.classList.toggle('in-round', phase === 'round_active' || phase === 'round_results' || phase === 'game_over');
     document.body.classList.toggle('is-live', phase === 'round_active');
-    if (phase !== 'round_active') document.body.dataset.stage = '';
+    if (phase !== 'round_active' && phase !== 'round_results') applyStage('');
+  }
+  // A new phase moves its panels to the top; on wide screens they glide
+  // there from where they were, so the move is easy to follow.
+  function applyStage(stage) {
+    const val = stage || '';
+    if (document.body.dataset.stage === val) return;
+    const grid = document.querySelector('.console-grid');
+    const glide = !!grid && $('screen-game').classList.contains('active') && window.innerWidth > 860 && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+    const panels = glide ? Array.from(grid.children).filter((el) => el.classList.contains('pnl') && !el.hidden && el.offsetParent) : [];
+    const before = panels.map((el) => el.getBoundingClientRect());
+    document.body.dataset.stage = val;
+    if (!glide) return;
+    panels.forEach((el, i) => {
+      const a = before[i];
+      const b = el.getBoundingClientRect();
+      const dx = a.left - b.left;
+      const dy = a.top - b.top;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) return;
+      el.style.transition = 'none';
+      el.style.transform = 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px)';
+      el.getBoundingClientRect();
+      requestAnimationFrame(() => {
+        el.style.transition = 'transform .5s cubic-bezier(.2,.7,.2,1), opacity .35s ease, filter .35s ease, box-shadow .35s ease, border-color .35s ease';
+        el.style.transform = '';
+        setTimeout(() => (el.style.transition = ''), 560);
+      });
+    });
   }
   function routeScreen(phase) {
     if (!myTeamId) return;
@@ -1118,7 +1155,30 @@
   // Cash in the top bar: counts to the new figure; spending floats away in red.
   let shownCash = null;
   let cashAnim = 0;
-  function setCash(v) {
+  // Why the cash moved since the last update (shown on the floating number).
+  let moneySeen = null;
+  function cashReason(st, me) {
+    const keys = ['buildSpendThisRound', 'madeCost', 'upkeepThisRound', 'interestThisRound', 'demolishFeeThisRound', 'stakesThisRound'];
+    const now = { round: st.round, practice: !!st.practice, phase: st.phase, tech: me.techLevel || 0, next: me.capacityNext || 0 };
+    keys.forEach((k) => (now[k] = me[k] || 0));
+    const prev = moneySeen && moneySeen.round === now.round && moneySeen.practice === now.practice ? moneySeen : null;
+    moneySeen = now;
+    const up = (k) => now[k] - (prev ? prev[k] : 0) > 0;
+    const parts = [];
+    if (up('buildSpendThisRound')) {
+      const techUp = prev && now.tech > prev.tech;
+      const capUp = prev && now.next > prev.next;
+      parts.push(techUp && capUp ? 'Tech + factory' : techUp ? 'Tech upgrade' : capUp ? 'factory build' : 'upgrades');
+    }
+    if (up('demolishFeeThisRound')) parts.push('tear-down');
+    if (up('madeCost')) parts.push('chips');
+    if (up('upkeepThisRound')) parts.push('upkeep');
+    if (up('interestThisRound')) parts.push('interest');
+    if (prev && now.stakesThisRound !== prev.stakesThisRound) parts.push('stakes');
+    if (!parts.length && st.phase === 'round_results' && (!prev || prev.phase !== 'round_results')) parts.push('sales');
+    return parts.join(' + ');
+  }
+  function setCash(v, why) {
     const el = $('hdr-cash');
     if (v == null) {
       shownCash = null;
@@ -1137,9 +1197,9 @@
     shownCash = v;
     const f = document.createElement('span');
     f.className = 'cash-float' + (d > 0 ? ' plus' : '');
-    f.textContent = (d > 0 ? '+' : '\u2212') + money(Math.abs(d));
+    f.innerHTML = (d > 0 ? '+' : '\u2212') + money(Math.abs(d)) + (why ? '<small>' + escapeHtml(why) + '</small>' : '');
     el.parentNode.appendChild(f);
-    setTimeout(() => f.remove(), 1700);
+    setTimeout(() => f.remove(), 2600);
     cancelAnimationFrame(cashAnim);
     const t0 = performance.now();
     const step = (now) => {
@@ -1358,6 +1418,22 @@
     return { sold: b.sold, offered: n, revenue: b.revenue, rank: b.rank, status, offers, marginal: out.marginalValue, shortage: out.shortage, rows: out.rows, order: out.order };
   }
 
+  // Market price: what Apple paid per chip last round, on average, with the
+  // change from the round before (red up, blue down).
+  function renderMarketPrice(payload) {
+    const mp = payload.marketPrice > 0 ? Math.round(payload.marketPrice) : null;
+    const hist = (lastHistory || []).filter((h) => !!h.practice === !!payload.practice && h.marketPrice > 0);
+    const last = hist.length ? hist[hist.length - 1] : null;
+    const prev = hist.length >= 2 ? Math.round(hist[hist.length - 2].marketPrice) : null;
+    const d = mp != null && prev != null ? mp - prev : 0;
+    $('hdr-mp').textContent = mp != null ? money(mp) : '\u2014';
+    const ch = $('hdr-mp-ch');
+    ch.textContent = d ? (d > 0 ? ' \u25b2' : ' \u25bc') + money(Math.abs(d)) : '';
+    ch.className = 'mp-ch ' + (d > 0 ? 'chg-up' : d < 0 ? 'chg-down' : '');
+    const when = last && last.practice ? 'the practice round' : 'round ' + (last ? last.round : Math.max(1, (payload.round || 1) - 1));
+    $('tip-mp').setAttribute('data-tip', mp != null ? 'The average price Apple paid per chip in ' + when + ', all companies together.' + (prev != null ? ' The round before: ' + money(prev) + '.' : '') : 'The average price Apple pays per chip. It appears after the first round.');
+    $('mk-mp').textContent = mp != null && payload.phase !== 'round_results' ? 'Market price ' + money(mp) + (d ? ' ' + (d > 0 ? '\u25b2' : '\u25bc') + money(Math.abs(d)) : '') : '';
+  }
   // ---------- the console ----------
   function renderGameState(payload) {
     if (payload.phase !== 'round_active' && payload.phase !== 'round_results') return;
@@ -1370,11 +1446,12 @@
     ps.hidden = !practice;
     if (practice) setHTML(ps, Icons.book + '<span><b>Practice round.</b> Nothing counts. Try every phase; then every company starts again for the real ' + payload.totalRounds + ' rounds.</span>');
     $('hdr-demand').textContent = payload.appleOrder != null ? Number(payload.appleOrder).toLocaleString('en-US') : '—';
+    renderMarketPrice(payload);
     if (payload.appleOrder != null) $('tip-demand').setAttribute('data-tip', 'Apple buys ' + payload.appleOrder + ' chips this round from ' + payload.companies + ' companies (about ' + Math.round(payload.appleOrder / Math.max(1, payload.companies)) + ' each). Fixed for the round. Best value for money first.');
     if (payload.timeLeft != null && lastTimeLeft == null) updateTimer(payload.timeLeft);
     if (payload.phase === 'round_active' && !newsHeroOn) renderShock(payload.shock);
     const stage = stageNow(payload);
-    document.body.dataset.stage = stage || '';
+    applyStage(stage);
     currentStage = stage;
     if (payload.stageLength && payload.phase === 'round_active') currentStageLength = payload.stageLength;
     document.querySelectorAll('#stage-track .ps').forEach((el) => {
@@ -1402,7 +1479,7 @@
     if (!me) return;
     $('hdr-me').textContent = me.teamName;
     $('bar-me-name').textContent = myMemberName || 'My team';
-    setCash(me.capital != null ? me.capital : null);
+    setCash(me.capital != null ? me.capital : null, me.capital != null ? cashReason(payload, me) : '');
     if (payload.phase === 'round_active' && DECIDE.includes(payload.stage)) syncDraft(payload, me);
     renderAlert(payload, me);
     renderFactory(payload, me);
@@ -1467,7 +1544,8 @@
     if (stage === 'invest' && closed) {
       b.hidden = false;
       b.className = 'ctl summary';
-      setHTML(b, start && me.capacityNext > start.next ? 'Building Lv <b>' + me.capacityNext + '</b>: ready next round.' : start && me.capacityNext < start.next ? 'Tore down a level this round.' : 'No factory change this round.');
+      const paidCap = start && me.capacityNext > start.next ? E.upgradeCost('capacity', start.next, me.capacityNext - start.next, mult(st).capCost) : 0;
+      setHTML(b, start && me.capacityNext > start.next ? 'Building Lv <b>' + me.capacityNext + '</b>: ready next round. <span class="spend-sm">Paid \u2212' + money(paidCap) + '</span>' : start && me.capacityNext < start.next ? 'Tore down a level this round. <span class="spend-sm">Fee \u2212' + money(me.demolishFeeThisRound || 0) + '</span>' : 'No factory change this round.');
     } else if (stage === 'invest' && draft && draft.stage === 'invest') {
       const v = draft.v;
       const next = me.capacityNext;
@@ -1482,10 +1560,10 @@
         '<div class="row"><span class="lbl">Add factory levels <b>(ready next round)</b></span>' +
           stepperHtml('cap', v.cap, 0, me.restructuring || v.demolish ? 0 : maxAdd, closed) + '</div>' +
           (v.cap
-            ? '<div class="cost-line"><b>' + money(cost.capCost) + '</b><span>Lv ' + (next + v.cap) + ' \u00b7 ' + E.calcCapacity(next + v.cap, mult(st).cap) + ' chips a round \u00b7 upkeep ' + money(upNow) + ' \u2192 ' + money(upThen) + '</span></div>'
-            : '<div class="cost-line">' + (maxAdd > 0 ? 'Next level: <b>' + money(E.upgradeCost('capacity', next, 1, mult(st).capCost)) + '</b><span>+' + Math.round(E.CONFIG.CAPACITY_PER_LEVEL * mult(st).cap) + ' chips a round, upkeep ' + money(E.calcUpkeep(next + 1)) + '/round</span>' : '<span>Top level reached.</span>') + '</div>') +
+            ? '<div class="cost-line"><span class="spend">\u2212' + money(cost.capCost) + '</span><span>Lv ' + (next + v.cap) + ': ' + E.calcCapacity(next + v.cap, mult(st).cap) + ' chips a round from next round \u00b7 upkeep <span class="spend-sm">\u2212' + money(upThen) + '</span> a round' + (upNow ? ' (now \u2212' + money(upNow) + ')' : '') + '</span></div>'
+            : '<div class="cost-line">' + (maxAdd > 0 ? '<span>Next level costs</span><b>' + money(E.upgradeCost('capacity', next, 1, mult(st).capCost)) + '</b><span>+' + Math.round(E.CONFIG.CAPACITY_PER_LEVEL * mult(st).cap) + ' chips a round, upkeep ' + money(E.calcUpkeep(next + 1)) + ' a round</span>' : '<span>Top level reached.</span>') + '</div>') +
           (lastRound(st) && maxAdd > 0 ? '<div class="note"><span class="warn">Last round: a new level would be ready only after the game ends.</span></div>' : '') +
-          (next > 0 ? '<div class="row"><button type="button" class="link-btn' + (v.demolish ? ' on' : '') + '" data-act="demolish"' + (closed || v.cap ? ' disabled' : '') + '>' + (v.demolish ? 'Tearing down Lv ' + next + ' (fee ' + money(cost.fee) + ') \u00b7 undo' : 'Tear down the top level (fee ' + money(E.demolishFee(next)) + ')') + '</button></div>' : '') +
+          (next > 0 ? '<div class="row"><button type="button" class="link-btn' + (v.demolish ? ' on' : '') + '" data-act="demolish"' + (closed || v.cap ? ' disabled' : '') + '>' + (v.demolish ? 'Tearing down Lv ' + next + ': fee <span class="spend-sm">\u2212' + money(cost.fee) + '</span> \u00b7 undo' : 'Tear down the top level (fee ' + money(E.demolishFee(next)) + ')') + '</button></div>' : '') +
           (me.restructuring ? '<div class="note"><span class="bad">Restructuring: no building until your debt is under the limit.</span></div>' : '')
       );
     } else {
@@ -1495,7 +1573,7 @@
     if (stage === 'produce' && closed) {
       m.hidden = false;
       m.className = 'ctl summary';
-      setHTML(m, 'Confirmed: <b>' + (me.make || 0) + '</b> chips at ' + money2(me.unitCost) + '. Your factory runs when this phase ends.');
+      setHTML(m, 'Confirmed: <b>' + (me.make || 0) + '</b> chips \u00d7 ' + money2(me.unitCost) + ' = <span class="spend-sm">\u2212' + money(Math.round((me.make || 0) * me.unitCost)) + '</span>, paid when this phase ends.');
     } else if (stage === 'produce' && draft && draft.stage === 'produce') {
       const v = draft.v;
       const max = me.maxMake || 0;
@@ -1523,7 +1601,7 @@
       }
       setHTML(
         $('mk-cost'),
-        '<b>' + money(cost) + '</b><span>' + (v.make || 0) + ' \u00d7 ' + money2(me.unitCost) + (loan ? ' \u00b7 <span class="loan">borrows ' + money(loan) + '</span>' : '') + '</span>'
+        '<span class="spend' + (cost ? '' : ' zero') + '">' + (cost ? '\u2212' : '') + money(cost) + '</span><span>' + (v.make || 0) + ' chips \u00d7 ' + money2(me.unitCost) + ', paid when Produce ends' + (loan ? ' \u00b7 <span class="loan">borrows ' + money(loan) + '</span>' : '') + '</span>'
       );
       if (document.activeElement !== $('mk-num')) $('mk-num').value = v.make || 0;
       if (document.activeElement !== $('mk-range')) $('mk-range').value = Math.min(max, v.make || 0);
@@ -1531,7 +1609,7 @@
     } else if (live && (stage === 'pricing' || st.stage === 'pricing') && me.made != null) {
       m.hidden = false;
       m.className = 'ctl summary';
-      setHTML(m, 'Made <b>' + me.made + '</b> Tech ' + me.techLevel + ' chips this round for ' + money(me.madeCost) + '.');
+      setHTML(m, 'Made <b>' + me.made + '</b> Tech ' + me.techLevel + ' chips this round: <span class="spend-sm">\u2212' + money(me.madeCost) + '</span>.');
     } else if (live && (stage === 'briefing' || stage === 'invest')) {
       m.hidden = false;
       m.className = 'ctl summary';
@@ -1574,7 +1652,7 @@
     if (live && st.stage === 'invest' && isClosed(st, me)) {
       c.hidden = false;
       c.className = 'ctl summary';
-      setHTML(c, start && t > start.tech ? 'Upgraded to <b>Tech ' + t + '</b> this round.' : 'No Tech upgrade this round.');
+      setHTML(c, start && t > start.tech ? 'Upgraded to <b>Tech ' + t + '</b> this round. <span class="spend-sm">Paid \u2212' + money(E.upgradeCost('tech', start.tech, t - start.tech, mult(st).tech)) + '</span>' : 'No Tech upgrade this round.');
     } else if (live && st.stage === 'invest' && draft && draft.stage === 'invest') {
       const v = draft.v;
       const closed = isClosed(st, me);
@@ -1587,9 +1665,9 @@
         c,
         '<div class="row"><span class="lbl">Upgrade Tech <b>(works this round)</b></span>' + stepperHtml('tech', v.tech, 0, me.restructuring ? 0 : 5 - t, closed) + '</div>' +
           (v.tech
-            ? '<div class="cost-line"><b>' + money(cost.techCost) + '</b><span>Tech ' + to + ': top price ' + money(me.priceCeiling) + ' \u2192 ' + money(E.calcPriceCeiling(to, st.params)) + ', chip ' + money2(me.unitCost) + ' \u2192 ' + money2(E.calcUnitCost(to, m.unit)) + '</span></div>'
+            ? '<div class="cost-line"><span class="spend">\u2212' + money(cost.techCost) + '</span><span>Tech ' + to + ' now: Apple pays up to ' + money(me.priceCeiling) + ' \u2192 ' + money(E.calcPriceCeiling(to, st.params)) + ', chip ' + money2(me.unitCost) + ' \u2192 ' + money2(E.calcUnitCost(to, m.unit)) + '</span></div>'
             : t < 5
-              ? '<div class="cost-line">Tech ' + (t + 1) + ': <b>' + money(E.upgradeCost('tech', t, 1, m.tech)) + '</b><span>top price ' + money(E.calcPriceCeiling(t + 1, st.params)) + ', chip ' + money2(E.calcUnitCost(t + 1, m.unit)) + '</span></div>'
+              ? '<div class="cost-line"><span>Tech ' + (t + 1) + ' costs</span><b>' + money(E.upgradeCost('tech', t, 1, m.tech)) + '</b><span>Apple pays up to ' + money(E.calcPriceCeiling(t + 1, st.params)) + ', chip ' + money2(E.calcUnitCost(t + 1, m.unit)) + '</span></div>'
               : '<div class="cost-line"><span>Top level reached.</span></div>') +
           (me.restructuring ? '<div class="note"><span class="bad">Restructuring: no upgrades until your debt is under the limit.</span></div>' : '')
       );
@@ -1758,16 +1836,18 @@
     if (newsHeroOn || revealOpen) return setTimeout(runMoments, 400);
     const m = moments.shift();
     momentBusy = true;
+    document.body.classList.add('moment-on');
     const st = lastState;
     const me = meOf(st);
     const done = () => {
       momentBusy = false;
+      document.body.classList.remove('moment-on');
       runMoments();
     };
     if (!st || !me || !window.Fab) return done();
     if (m.kind === 'tech') {
       Sound.reveal();
-      const facts = [['Apple pays up to', money(E.calcPriceCeiling(m.to, st.params))], ['Chip cost', money2(E.calcUnitCost(m.to, mult(st).unit))], ['Process', Fab.chipSpec(m.to).node]];
+      const facts = [['Paid', '\u2212' + money(E.upgradeCost('tech', m.from, m.to - m.from, mult(st).tech)), 'spent'], ['Apple pays up to', money(E.calcPriceCeiling(m.to, st.params))], ['Chip cost', money2(E.calcUnitCost(m.to, mult(st).unit))], ['Process', Fab.chipSpec(m.to).node]];
       Fab.reveal('tech', m.to, { facts }, $('chip-view'), () => {
         chipView.upgrade(m.from, m.to, () => {
           chipBusy = false;
@@ -1778,7 +1858,7 @@
     } else {
       Sound.reveal();
       const cap = E.calcCapacity(m.to, mult(st).cap);
-      const facts = [['Chips a round', String(cap)], ['Upkeep', money(E.calcUpkeep(m.to)) + '/round']];
+      const facts = [['Chips a round', String(cap)], ['Upkeep', '\u2212' + money(E.calcUpkeep(m.to, me.restructuring)) + ' a round', 'spent']];
       Fab.reveal('factory', m.to, { facts, capacity: cap }, $('fab-view'), () => {
         if (fabView) fabView.run(Math.min(cap, 90));
         done();
@@ -1792,8 +1872,48 @@
     const half = (me.creditLimit || 0) / 2;
     return (me.debt || 0) + loan > half ? Math.round(E.CONFIG.INTEREST_LOW * 100) + '\u2013' + Math.round(E.CONFIG.INTEREST_HIGH * 100) + '% a round' : Math.round(E.CONFIG.INTEREST_LOW * 100) + '% a round';
   }
+  // 10 seconds into a phase with the button still unpressed: flash it once.
+  let nudgedFor = '';
+  function maybeNudge(timeLeft) {
+    const st = lastState;
+    if (!st || st.phase !== 'round_active' || !currentStageLength || timeLeft == null) return;
+    const key = (st.practice ? 'p' : 'r') + st.round + ':' + st.stage;
+    if (nudgedFor === key || currentStageLength - timeLeft < 10) return;
+    const me = meOf(st);
+    const go = $('ab-go');
+    if (!me || !go || go.hidden || go.disabled || isClosed(st, me)) return;
+    nudgedFor = key;
+    go.classList.remove('nudge');
+    void go.offsetWidth;
+    go.classList.add('nudge');
+    setTimeout(() => go.classList.remove('nudge'), 2600);
+  }
   // ---------- the action box: the plan and the one button ----------
+  // Money that is about to leave, previewed under the cash in the top bar:
+  // a Build plan until it is confirmed (then it is paid), chips until the
+  // factory runs at the end of Produce.
+  function renderCashPreview(st, me) {
+    const el = $('hdr-cash-pre');
+    if (!el) return;
+    let spend = 0;
+    let when = '';
+    if (st.phase === 'round_active' && st.stage === 'invest' && !isClosed(st, me) && draft && draft.stage === 'invest') {
+      spend = buildCost(st, me, draft.v).total;
+    } else if (st.phase === 'round_active' && st.stage === 'produce' && me.made == null) {
+      const n = isClosed(st, me) || !draft || draft.stage !== 'produce' ? me.make || 0 : draft.v.make || 0;
+      spend = Math.round(n * me.unitCost);
+      when = isClosed(st, me) ? ' at phase end' : '';
+    }
+    if (!spend || me.capital == null) {
+      el.hidden = true;
+      return;
+    }
+    const after = me.capital - spend;
+    el.hidden = false;
+    el.innerHTML = '<span class="spend-sm">\u2212' + money(spend) + '</span> \u2192 <b class="' + (after < 0 ? 'neg' : '') + '">' + (after < 0 ? '\u2212' + money(-after) : money(after)) + '</b>' + (after < 0 ? ' <span class="loan">loan</span>' : '') + (when ? '<span class="when">' + when + '</span>' : '');
+  }
   function renderActionBox(st, me) {
+    renderCashPreview(st, me);
     const box = $('action-box');
     const go = $('ab-go');
     const plan = $('ab-plan');
@@ -1826,8 +1946,8 @@
       go.disabled = true;
       go.classList.add('done');
       box.classList.add('idle');
-      if (stage === 'invest') plan.textContent = 'Build confirmed';
-      else if (stage === 'produce') plan.textContent = 'Making ' + (me.make || 0) + ' chips · ' + money(Math.round((me.make || 0) * me.unitCost));
+      if (stage === 'invest') plan.innerHTML = 'Build confirmed' + (me.buildSpendThisRound ? ' \u00b7 <span class="spend-sm">paid \u2212' + money(me.buildSpendThisRound + (me.demolishFeeThisRound || 0)) + '</span>' : '');
+      else if (stage === 'produce') plan.innerHTML = 'Making ' + (me.make || 0) + ' chips \u00b7 <span class="spend-sm">\u2212' + money(Math.round((me.make || 0) * me.unitCost)) + '</span>';
       else {
         const pv = me.offers && me.offers.length ? me.offers : [];
         const n = pv.reduce((a, o) => a + o.units, 0);
@@ -1845,13 +1965,13 @@
       if (v.tech) parts.push('Tech +' + v.tech);
       if (v.cap) parts.push('Factory +' + v.cap);
       if (v.demolish) parts.push('Tear down a level');
-      plan.textContent = (parts.length ? parts.join(', ') : 'No upgrades') + (c.total ? ' \u00b7 ' + money(c.total) : '');
+      plan.innerHTML = (parts.length ? parts.join(', ') : 'No upgrades') + (c.total ? ' \u00b7 <span class="spend-sm">\u2212' + money(c.total) + '</span>' : '');
       loan = loanPart(me, c.total);
       sub.innerHTML = loan ? '<span class="warn">Borrows ' + money(loan) + ' \u00b7 interest ' + interestText(me, loan) + (closed ? '' : ' \u00b7 only if confirmed') + '</span>' : v.cap && lastRound(st) ? '<span class="warn">Last round: a new factory level would never run.</span>' : v.cap ? 'New factory level is ready next round.' : v.tech ? 'New Tech works this round.' : 'Keep the cash this round.';
       go.textContent = closed ? 'Confirmed' : amCaptain ? 'Confirm build' : 'Propose';
     } else if (stage === 'produce') {
       const cost = Math.round((v.make || 0) * me.unitCost);
-      plan.textContent = 'Make ' + (v.make || 0) + ' chips \u00b7 ' + money(cost);
+      plan.innerHTML = 'Make ' + (v.make || 0) + ' chips \u00b7 <span class="spend-sm">\u2212' + money(cost) + '</span>';
       loan = loanPart(me, cost);
       const fair = Math.round((st.appleOrder || 0) / Math.max(1, st.companies || 1));
       sub.innerHTML = loan ? '<span class="warn">' + (me.restructuring ? 'Runs on credit ' : 'Borrows ') + money(loan) + ' \u00b7 interest ' + interestText(me, loan) + (closed ? '' : ' \u00b7 only if confirmed') + '</span>' : 'Apple buys about ' + fair + ' per company.';
@@ -2006,6 +2126,15 @@
     }
   });
 
+  // Scroll a panel up under the sticky bar and deck if it is out of view.
+  function bringIntoView(el, always) {
+    if (!el) return;
+    const deck = document.querySelector('.deck-top');
+    const bar = $('session-bar');
+    const top = (bar && getComputedStyle(bar).position === 'sticky' ? bar.offsetHeight : 0) + (deck && getComputedStyle(deck).position === 'sticky' ? deck.offsetHeight : 0) + 8;
+    const r = el.getBoundingClientRect();
+    if (always || r.top < top || r.bottom > window.innerHeight) window.scrollTo({ top: Math.max(0, r.top + window.scrollY - top), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }
   // ---------- the round's results (over the floor) ----------
   function renderResults(payload) {
     lastResult = payload;
@@ -2081,6 +2210,11 @@
         '<div>' + right + '</div>'
     );
     $('pnl-results').hidden = false;
+    setTimeout(() => {
+      const el = $('pnl-results');
+      const r = el.getBoundingClientRect();
+      if (r.top < 0 || r.top > window.innerHeight * 0.45) bringIntoView(el, true);
+    }, 150);
     const best = payload.results.slice().sort((a, b) => b.sold - a.sold)[0];
     if (mine && best && best.teamId === myTeamId && mine.sold > 0) setTimeout(() => triggerCelebration(mine.sold + ' chips, ' + money(mine.revenue) + ' in sales'), 1600);
   }
@@ -2947,14 +3081,7 @@
     if (!copy) return;
     // small screens: bring the phase's first panel into view
     if (document.activeElement && !/INPUT|TEXTAREA/.test(document.activeElement.tagName)) {
-      setTimeout(() => {
-        const main = $({ invest: 'pnl-factory', produce: 'pnl-factory', pricing: 'pnl-sell' }[p.stage] || 'pnl-market');
-        if (!main) return;
-        const deck = document.querySelector('.deck-top');
-        const top = 64 + (deck && getComputedStyle(deck).position === 'sticky' ? deck.offsetHeight : 0) + 8;
-        const r = main.getBoundingClientRect();
-        if (r.top < top || r.bottom > window.innerHeight) window.scrollTo({ top: Math.max(0, r.top + window.scrollY - top), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-      }, 350);
+      setTimeout(() => bringIntoView($({ invest: 'pnl-factory', produce: 'pnl-factory', pricing: 'pnl-sell' }[p.stage] || 'pnl-market')), window.innerWidth > 860 ? 620 : 350);
     }
     const show = () => phaseBanner('Phase ' + (p.index + 1) + ' of 4 · ' + (p.seconds || p.timeLeft) + ' seconds', copy.name, copy.banner, POS_EMBLEM[myPosition] || 'ceo');
     if (revealOpen) {
@@ -2990,6 +3117,7 @@
     if (stage === 'draft') return updateDraftTimer(timeLeft);
     updateStageBar(timeLeft);
     updateTimer(timeLeft);
+    maybeNudge(timeLeft);
     if (lastState) lastState.timeLeft = timeLeft;
     if (lastTeamsSnapshot && currentStage === 'pricing') {
       sampleChartPoint(lastTeamsSnapshot);

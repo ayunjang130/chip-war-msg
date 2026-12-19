@@ -38,8 +38,9 @@
   </nav>
   <div class="stat stat-timer" data-show="live"><div class="k">Time left</div><div class="v timer" id="hdr-timer">0:00</div></div>
   <div class="stat" data-show="round"><div class="k">Apple buys <i class="info-tip" id="tip-demand" data-tip="Chips Apple buys this round, from every company together. Fixed for the round. Apple takes the best value for money first.">i</i></div><div class="v"><span id="hdr-demand">—</span><small> chips</small></div></div>
+  <div class="stat stat-mp" data-show="round"><div class="k">Market price <i class="info-tip" id="tip-mp" data-tip="The average price Apple paid per chip last round, all companies together. It appears after the first round.">i</i></div><div class="v"><span id="hdr-mp">—</span><small class="mp-ch" id="hdr-mp-ch"></small></div></div>
   <div class="spacer"></div>
-  <div class="stat stat-cash" data-show="round"><div class="k">Cash <i class="info-tip tip-left" id="tip-cash" data-tip="Your company's cash. Below $0 is a loan.">i</i></div><div class="v" id="hdr-cash">—</div></div>
+  <div class="stat stat-cash" data-show="round"><div class="k">Cash <i class="info-tip tip-left" id="tip-cash" data-tip="Your company's cash. Below $0 is a loan.">i</i></div><div class="v" id="hdr-cash">—</div><div class="cash-pre" id="hdr-cash-pre" hidden></div></div>
   <div class="stat stat-me" style="border-left:1px solid var(--line-soft);"><div class="k"><span class="icon-slot" data-icon="users"></span><span id="bar-me-name">—</span></div><div class="v" id="hdr-me">—</div></div>
   <div class="actions"><button class="btn btn-ghost btn-sm coach-toggle" id="btn-guide" type="button" aria-pressed="true"><span class="icon-slot" data-icon="target"></span>Guide</button><button class="btn btn-ghost btn-sm" id="btn-leave-room-bar" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave</button></div>
 </header>
@@ -264,7 +265,7 @@
     <div class="console-grid" id="console-grid">
       <!-- market: every company, and the graph -->
       <section class="pnl pnl-market" id="pnl-market" data-lit="briefing pricing results">
-        <header class="pnl-h"><h3>Market</h3><span class="pnl-sub" id="mk-sub">Apple buys the best value for money first</span><span class="pill sealed-pill" id="sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed</span></header>
+        <header class="pnl-h"><h3>Market</h3><span class="pnl-sub" id="mk-sub">Apple buys the best value for money first</span><span class="mk-mp" id="mk-mp"></span><span class="pill sealed-pill" id="sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed</span></header>
         <div class="mk-table" id="mk-table" role="table" aria-label="Every company"></div>
       </section>
       <section class="pnl pnl-graph" id="pnl-graph" data-lit="pricing results">
