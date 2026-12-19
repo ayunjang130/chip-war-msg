@@ -277,7 +277,7 @@ async function roomHopping() {
   tab2.pid = re.pid;
   ok(re.ok, 'the seat reopens in the new tab');
   ok(taken, 'the old tab is told the seat moved (instead of silently failing)');
-  const r1 = await call(mate, 'TEAM_PICK', { roomCode: A, teamId: j.teamId, choice: 'none' });
+  const r1 = await call(mate, 'TEAM_PICK', { roomCode: A, teamId: j.teamId, choice: { tech: 0, cap: 0 } });
   ok(!r1.ok, 'the old tab can no longer act');
   mate.room = null;
   const t3 = hA.last.state.teams.find((t) => t.teamId === j.teamId);
@@ -405,9 +405,9 @@ async function fullClass() {
         }
         const choice =
           stage === 'invest'
-            ? pick(['none', 'tech', 'capacity', 'both'])
+            ? pick([{ tech: 0, cap: 0 }, { tech: 1 }, { cap: 1 }, { tech: 1, cap: 1 }, { tech: 2 }, { demolish: 1 }, { tech: 'junk', cap: 1e9 }, 'tech', null])
             : stage === 'produce'
-              ? { extra: pick([0, 20, 40, 60, 999999, '30', -4]) }
+              ? { make: pick([0, 20, 40, 60, 120, 999999, '30', -4, 'abc']) }
               : rand() < 0.5
                 ? { price: pick([40, 45, 48, 50, 55, 60, 999999, '52']), qty: pick(['all', 'all', 30, 100000]) }
                 : { price: pick([44, 52, 61, 95, 120]), sell: (me.lots || []).reduce((o, l) => ((o[l.tech] = pick(['all', 0, Math.floor(l.units / 2), l.units + 50, 'junk'])), o), {}) };
@@ -499,8 +499,9 @@ async function fullClass() {
     ok(Math.abs(sw + sm - so) <= 2 * over.leaderboard.length, 'worth + outside investors\' part adds up to company value (' + sw + ' + ' + sm + ' vs ' + so + ')');
     ok(over.leaderboard.every((t, i, a) => i === 0 || a[i - 1].worth >= t.worth), 'ranked by worth');
     const rows = (over.history || []).flatMap((h) => h.results.map((x) => ({ x, h })));
-    ok(rows.length > 0 && rows.every(({ x, h }) => x.price <= engine.calcPriceCeiling(x.techLevel, h.params)), "every price within Apple's ceiling for its Tech");
-    ok(rows.every(({ x }) => (x.batches || []).reduce((s, b) => s + b.units, 0) === x.quantitySold), 'batch sales add up to chips sold, every round');
+    ok(rows.length > 0 && rows.every(({ x, h }) => x.batches.every((b) => b.price <= engine.calcPriceCeiling(b.tech, h.params))), "every price within Apple's top price for its Tech");
+    ok(rows.every(({ x }) => x.batches.reduce((s, b) => s + b.sold, 0) === x.sold && x.sold <= x.offered), 'batch sales add up to chips sold, every round');
+    ok((over.history || []).every((h) => h.sold <= h.order), 'Apple never buys more than its order');
   }
   const over2 = host2.last.over;
   ok(!!over2, 'the second room (practice round first) also finishes');

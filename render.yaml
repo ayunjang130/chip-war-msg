@@ -5,3 +5,10 @@ services:
     plan: free
     buildCommand: npm install
     startCommand: npm start
+    # MSX Cup (v16) reads these from Render -> this service -> Environment
+    # (set them there; nothing secret belongs in this file):
+    #   FIREBASE_SERVICE_ACCOUNT  service-account key JSON (accounts, teams, results)
+    #   FIREBASE_WEB_CONFIG       the web app's firebaseConfig (sign-in page)
+    #   ADMIN_EMAILS              organizer email(s), comma-separated
+    #   SESSION_SECRET            optional: 16+ random characters
+    # Never set CUP_DEV_LOGIN here (it is ignored on Render anyway).

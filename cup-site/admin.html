@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Organizer · MSX Cup</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/fonts.css">
+<link rel="stylesheet" href="/cup/cup.css">
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="brand" href="/cup/#/">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><rect x="7" y="7" width="18" height="18" rx="2" fill="none" stroke="#c8a45c" stroke-width="2"/><path d="M11 3v4M16 3v4M21 3v4M11 25v4M16 25v4M21 25v4M3 11h4M3 16h4M3 21h4M25 11h4M25 16h4M25 21h4" stroke="#7f8ba0" stroke-width="1.6"/><path d="M12.5 12.5h7v2.5a3.5 3.5 0 0 1-7 0zM16 18.5V21M13.5 21h5" fill="none" stroke="#e2c27f" stroke-width="1.6" stroke-linejoin="round"/></svg>
+    MSX Cup <small>Organizer</small>
+  </a>
+  <div class="nav-links"><a href="/cup/#/">Public site</a><a href="/guide/">Game guide</a></div>
+  <div class="nav-user" id="nav-user"></div>
+</nav>
+<div id="gate" class="page" hidden></div>
+<div class="adm" id="adm" hidden>
+  <aside class="adm-side" id="side" aria-label="Organizer sections"></aside>
+  <main class="adm-main" id="main" aria-live="polite"></main>
+</div>
+
+<dialog id="dlg-confirm" aria-labelledby="cf-title">
+  <div class="dlg">
+    <h2 id="cf-title"></h2>
+    <p id="cf-text"></p>
+    <div class="dlg-actions"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-gold" type="button" id="cf-ok">OK</button></div>
+  </div>
+</dialog>
+<dialog id="dlg-result" aria-labelledby="rs-title">
+  <div class="dlg">
+    <h2 id="rs-title">Enter the result</h2>
+    <p>Put the teams in finishing order (1st at the top). The top 4 move on; in the Final this sets the places and prizes.</p>
+    <ol class="orderlist" id="rs-list"></ol>
+    <div class="dlg-actions"><button class="btn btn-ghost" type="button" data-close>Cancel</button><button class="btn btn-gold" type="button" id="rs-ok">Save result</button></div>
+  </div>
+</dialog>
+
+<script src="/cup/common.js"></script>
+<script src="/cup/admin.js"></script>
+</body>
+</html>

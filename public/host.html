@@ -27,7 +27,7 @@
   <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="live-round">1</span><small id="live-round-of"> / 6</small></div><div class="round-track" id="round-track"></div></div>
   <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="live-timer">3:00</div></div>
   <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price</div><div class="v">$<span id="live-mp">—</span></div></div>
-  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple demand</div><div class="v" id="live-demand">—</div></div>
+  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple buys</div><div class="v" id="live-demand">—</div></div>
   <div class="spacer"></div>
   <div class="actions">
     <div class="seg" data-show="live" id="timer-controls">
@@ -48,7 +48,7 @@
       <div class="hero-copy">
         <div class="hero-kicker">Model Semiconductor Exchange</div>
         <h1 class="hero-title">Host<span class="line2">Console</span></h1>
-        <p class="hero-lede">Open a market, let 3 to 8 companies list, then run six rounds of live pricing for Apple's orders.</p>
+        <p class="hero-lede">Open a market for up to 8 companies (bots fill in to 4), then run six rounds of selling chips to Apple.</p>
       </div>
     </div>
     <div class="entry-console">
@@ -93,16 +93,16 @@
           <div class="panel-head"><h3><span class="icon-slot" data-icon="grid"></span>Listed companies</h3><span class="pill"><span id="team-count">0</span> / <span id="team-max">8</span></span></div>
           <div id="team-list"><div class="empty-state">No teams yet. Put the room code on screen and players will appear here as they join.</div></div>
           <div class="panel-body" style="border-top:1px solid var(--line-soft); display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            <span class="muted" style="font-size:13px;">Fill seats with a bot <i class="info-tip" data-tip="Bots play to make the most profit: they read the market, plan production against what rivals bring, price against how rivals will react, and invest only when it pays. The style only leans them toward Tech or Capacity.">i</i></span>
+            <span class="muted" style="font-size:13px;">Fill seats with a bot <i class="info-tip" data-tip="Bots play to make the most profit: they price against the board, make what they expect to sell, and upgrade only when it pays. The style only leans them toward Tech or a bigger factory. Fewer than 4 companies at the start: bots fill the market up to 4.">i</i></span>
             <div class="seg">
               <button data-bot="tech" type="button"><span class="icon-slot" data-icon="cpu"></span>Tech</button>
-              <button data-bot="capacity" type="button"><span class="icon-slot" data-icon="layers"></span>Capacity</button>
+              <button data-bot="capacity" type="button"><span class="icon-slot" data-icon="layers"></span>Factory</button>
               <button data-bot="balanced" type="button"><span class="icon-slot" data-icon="target"></span>Balanced</button>
             </div>
           </div>
         </div>
         <button class="btn btn-go btn-block btn-lg" id="btn-start-game" style="margin-top:14px;" disabled><span class="icon-slot" data-icon="bell"></span><span id="btn-start-label">Ring the opening bell</span></button>
-        <div class="error-text" id="start-error" style="text-align:center;"></div>
+        <div class="hint-text" id="start-error" role="status" style="text-align:center; margin-top:8px;"></div>
       </div>
 
       <div class="panel">
@@ -115,17 +115,16 @@
           </fieldset>
           <div class="field"><label for="cfg-maxteams">Max teams</label><input id="cfg-maxteams" type="text" inputmode="numeric" maxlength="1" value="8"><div class="hint-text">3 to 8 companies.</div></div>
           <div class="field">
-            <label class="check-label" for="cfg-draft"><input id="cfg-draft" type="checkbox" checked> Strategy draft <i class="info-tip" data-tip="Before round 1, every company picks a card at the same time: Cash Reserve (+$1,100), Innovator (Tech 1) or Mass Producer (Capacity 1 + $100). The captain locks it in. 40 seconds.">i</i></label>
+            <label class="check-label" for="cfg-draft"><input id="cfg-draft" type="checkbox" checked> Strategy draft <i class="info-tip" data-tip="Before round 1, every company picks a card at the same time: Cash Reserve (+$5,000), Innovator (Tech 1) or Mass Producer (factory Lv 1 + $2,000). The captain locks it in. 40 seconds.">i</i></label>
           </div>
           <div class="field">
-            <label class="check-label" for="cfg-lockbonus"><input id="cfg-lockbonus" type="checkbox" checked> Early lock-in bonus <i class="info-tip" data-tip="The first three companies to lock in their price get a 3%, 2% or 1% better deal in Apple's eyes. Rewards committing instead of stalling.">i</i></label>
           </div>
           <button class="btn btn-block" id="btn-save-config" style="margin-top:8px;">Save settings</button>
           <div class="fixed-rules">
             <div class="fr-title">Fixed for every match</div>
             <ul>
-              <li>6 rounds. Phases: Briefing 30s · Invest 40s · Produce 35s · Pricing 50s (the last 15s sealed). A phase ends early when every company has confirmed.</li>
-              <li>$5,000 to start. Apple orders about 70 chips per company and pays at most $90.</li>
+              <li>6 rounds. Phases: Briefing 30s · Build 45s · Produce 35s · Price 55s (the last 20s sealed). A phase ends early when every company has confirmed.</li>
+              <li>$5,000 to start. Apple buys about 45-58 chips per company a round, best value for money first; top price $60 (Tech 0) to $190 (Tech 5).</li>
               <li>Each team: the creator is captain and confirms; the second player is the investor; everyone proposes.</li>
             </ul>
             <p class="hint-text" id="investing-hint">—</p>
@@ -143,10 +142,10 @@
   <div class="wrap">
     <nav class="stage-track" id="stage-track" aria-label="Round phases">
       <div class="st-step" data-stage="briefing"><span class="st-n">1</span><span class="st-l">Briefing</span></div>
-      <div class="st-step" data-stage="invest"><span class="st-n">2</span><span class="st-l">Invest</span></div>
+      <div class="st-step" data-stage="invest"><span class="st-n">2</span><span class="st-l">Build</span></div>
       <div class="st-step" data-stage="produce"><span class="st-n">3</span><span class="st-l">Produce</span></div>
-      <div class="st-step" data-stage="pricing"><span class="st-n">4</span><span class="st-l">Pricing</span></div>
-      <div class="st-step" data-stage="settlement"><span class="st-n">5</span><span class="st-l">Settlement</span></div>
+      <div class="st-step" data-stage="pricing"><span class="st-n">4</span><span class="st-l">Price</span></div>
+      <div class="st-step" data-stage="settlement"><span class="st-n">5</span><span class="st-l">Results</span></div>
       <div class="st-bar"><span id="st-bar-fill"></span></div>
     </nav>
     <div class="panel host-draft" id="host-draft" hidden>
@@ -169,7 +168,7 @@
             <button class="btn btn-go btn-sm" id="btn-next-round" type="button"><span class="icon-slot" data-icon="play"></span><span id="btn-next-round-label">Start next round now</span></button></div>
           <div style="overflow-x:auto;">
             <table class="host-table">
-              <thead><tr><th>Company</th><th>Price</th><th>Deal</th><th>Share</th><th>Sold</th><th>Revenue</th><th>Profit</th><th>Unsold</th><th>Worth</th></tr></thead>
+              <thead><tr><th>Company</th><th>Price</th><th>Value</th><th>Share</th><th>Sold</th><th>Sales</th><th>Profit</th><th>Unsold</th><th>Worth</th></tr></thead>
               <tbody id="live-results-body"></tbody>
             </table>
           </div>
@@ -180,7 +179,7 @@
           <div class="panel-head"><h3><span class="icon-slot" data-icon="activity"></span>Live team status</h3><span class="pill sealed-pill" id="host-sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed for players</span><span class="hint-text" style="margin:0;">Cash is visible only to you and each team</span></div>
           <div style="overflow-x:auto;">
             <table class="host-table">
-              <thead><tr><th>Company</th><th>Status</th><th>Price</th><th>Unit cost</th><th>Making</th><th>Offer</th><th>Tech</th><th>Cap</th><th>Cash</th><th>Worth</th><th>Stakes</th><th></th></tr></thead>
+              <thead><tr><th>Company</th><th>Status</th><th>Price</th><th>Chip cost</th><th>Making</th><th>Offer</th><th>Tech</th><th>Factory</th><th>Cash</th><th>Worth</th><th>Stakes</th><th></th></tr></thead>
               <tbody id="live-table-body"></tbody>
             </table>
           </div>

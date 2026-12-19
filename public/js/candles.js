@@ -170,7 +170,6 @@
     // slot labels + placeholders for periods that haven't happened yet
     ctx.textAlign = 'center';
     ctx.textBaseline = 'alphabetic';
-    const every = opts.labelEvery || (slots > 8 && small ? Math.ceil(slots / 4) : 1);
     for (let i = 0; i < slots; i++) {
       const has = candles.some((c) => c.x === i);
       if (!has && opts.placeholders !== false) {
@@ -179,11 +178,29 @@
         ctx.strokeRect(xc(i) - bodyW / 2 + 0.5, padTop + priceH * 0.35, bodyW - 1, priceH * 0.3);
         ctx.setLineDash([]);
       }
-      if (opts.labels && opts.labels[i] != null && (i % every === 0 || (!small && i === slots - 1) || opts.live === i)) {
+    }
+    if (opts.labels) {
+      // thin the labels so they never run into each other on narrow cards;
+      // the live slot and (on big charts) the last slot win a tie
+      ctx.font = '700 ' + (small ? '10px' : '11.5px') + ' Archivo, sans-serif';
+      let widest = 0;
+      opts.labels.forEach((l) => l != null && (widest = Math.max(widest, ctx.measureText(String(l)).width)));
+      const need = Math.max(1, Math.ceil((widest + 6) / slotW));
+      const every = Math.max(opts.labelEvery || (slots > 8 && small ? Math.ceil(slots / 4) : 1), need);
+      const cand = [];
+      if (opts.live != null) cand.push(opts.live);
+      if (!small) cand.push(slots - 1);
+      for (let i = 0; i < slots; i += every) cand.push(i);
+      const shown = [];
+      cand.forEach((i) => {
+        if (i >= 0 && i < slots && opts.labels[i] != null && shown.indexOf(i) < 0 && shown.every((a) => Math.abs(a - i) >= need)) shown.push(i);
+      });
+      shown.forEach((i) => {
         ctx.fillStyle = opts.live === i ? GOLD : AXIS;
         ctx.font = (opts.live === i ? '700 ' : '500 ') + (small ? '10px' : '11.5px') + ' Archivo, sans-serif';
-        ctx.fillText(opts.labels[i], xc(i), h - 3);
-      }
+        const tw = ctx.measureText(String(opts.labels[i])).width;
+        ctx.fillText(opts.labels[i], Math.max(left + tw / 2, Math.min(left + plotW - tw / 2, xc(i))), h - 3);
+      });
     }
 
     // volume bars
@@ -262,6 +279,17 @@
     }
   }
 
+  // Columns follow the room there is: a narrow phone gets one card a row.
+  function boardCols(container) {
+    const n = container._cbN || 1;
+    const o = container._cbOpts || {};
+    let cols = o.cols || (n <= 2 ? n || 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4);
+    const cw = container.clientWidth || 0;
+    if (!o.cols && cw) cols = Math.min(cols, Math.max(1, Math.floor(cw / (o.minCard || 190))));
+    if (String(cols) !== container.style.getPropertyValue('--cb-cols')) container.style.setProperty('--cb-cols', cols);
+  }
+  const roBoard = typeof ResizeObserver !== 'undefined' ? new ResizeObserver((entries) => entries.forEach((e) => boardCols(e.target))) : null;
+
   // Small multiples: one card per series, all on the same scale so they
   // can be compared at a glance. Cards are reused between redraws.
   // items: [{id, name, color, candles, me}]
@@ -272,7 +300,13 @@
     const range = rangeOf(items.map((i) => i.candles), opts.minSpan);
     const n = items.length;
     container.classList.add('cboard');
-    container.style.setProperty('--cb-cols', opts.cols || (n <= 2 ? n || 1 : n <= 4 ? 2 : n <= 6 ? 3 : 4));
+    container._cbN = n;
+    container._cbOpts = opts;
+    boardCols(container);
+    if (roBoard && !container._cbObserved) {
+      roBoard.observe(container);
+      container._cbObserved = true;
+    }
     const keep = new Set(items.map((i) => String(i.id)));
     Array.from(container.children).forEach((el) => {
       if (!keep.has(el.dataset.id)) el.remove();

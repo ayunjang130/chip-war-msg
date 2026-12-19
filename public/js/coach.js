@@ -34,37 +34,33 @@
   // Each step belongs to one phase of the round (`stage`); the guide only
   // shows the steps of the phase that is open right now.
   const ROUND_STEPS = [
-    { id: 'practice', stage: 'briefing', practiceOnly: true, target: '#practice-strip', full: { en: ['Practice round', 'A free try before the real game: nothing here counts. Follow the gold outline; it always shows the one thing to do next.'] }, short: null },
-    { id: 'news', stage: 'briefing', target: '#shock-banner', full: { en: ['Market news', 'Each round opens with one news event. It changes a rule for this round only, such as chip cost, the size of Apple\u2019s order, or how much Apple values Tech.'] }, short: { en: ['Market news', 'Read this round\u2019s event.'] } },
-    { id: 'board', stage: 'briefing', target: '#panel-board', full: { en: ['Order board', 'Every company\u2019s price, chips and team worth. Highest worth after round 6 wins.'] }, short: null },
-    { id: 'chat', stage: 'briefing', target: '#panel-comms', full: { en: ['Team chat', 'Agree a plan here. The quick buttons send one-tap messages; proposals and the captain\u2019s confirmations show up here too.'] }, short: null },
-    { id: 'stakes', stage: 'briefing', investorOnly: true, target: '#stake-panel', optional: true, full: { en: ['Stake market', 'You can put cash into a company worth more than yours. Its value then counts toward your team worth.'] }, short: { en: ['Stake market', 'Open until the Invest phase ends.'] } },
-    { id: 'ready-b', stage: 'briefing', captainOnly: true, target: '#dc-confirm', ready: true, full: { en: ['Ready', 'Press Ready when your team has read the news. The phase ends early once every company is ready.'] }, short: { en: ['Ready', 'Press Ready to move on.'] } },
-    { id: 'inv-i', stage: 'invest', target: '#inv-panel', optional: true, full: { en: ['Your chips', 'Every chip keeps the Tech it was made at. This round\u2019s chips are made when Produce ends, so an upgrade now improves them, not the ones already in stock.'] }, short: null },
-    { id: 'pick-i', stage: 'invest', target: '#dc-options', full: { en: ['Upgrade?', 'Tech: Apple pays more for your new chips. Capacity: more chips at normal cost, each cheaper. Rivals see your choice only when this phase closes.'] }, crew: { en: ['Propose an upgrade', 'Tap an option to propose it. It shows in the team chat for your captain.'] }, short: { en: ['Upgrade?', 'Tech, Capacity, both, or none.'] } },
-    { id: 'ok-i', stage: 'invest', captainOnly: true, target: '#dc-confirm', ready: true, full: { en: ['Confirm', 'You make it final for the team. You\u2019ll get one last check before anything is spent.'] }, short: { en: ['Confirm', 'Make it final.'] } },
-    { id: 'pick-p', stage: 'produce', target: '#dc-options', full: { en: ['How many chips?', 'Your fab makes 50 chips automatically when this phase ends. Pick how many extra to add; each option shows the cost. Chips you never sell keep only half their cost.'] }, crew: { en: ['Propose production', 'Tap an option, or type a number, to propose it to your captain.'] }, short: { en: ['How many chips?', 'Pick the extra run.'] } },
-    { id: 'ok-p', stage: 'produce', captainOnly: true, target: '#dc-confirm', ready: true, full: { en: ['Confirm', 'You make the production plan final.'] }, short: { en: ['Confirm', 'Make it final.'] } },
-    { id: 'inv-$', stage: 'pricing', target: '#inv-panel', optional: true, full: { en: ['What to sell', 'All your chips are on sale. Use \u2212 and + to keep some back. Older chips sell for less, at the same value for Apple.'] }, crew: { en: ['What to sell', 'Use \u2212 and + to propose keeping some chips back.'] }, short: null },
-    { id: 'pick-$', stage: 'pricing', target: '#dc-options', full: { en: ['Set a price', 'Each option shows your margin a chip and how much would sell if rivals stay put. Higher Tech lets you charge more, up to Apple\u2019s top price.'] }, crew: { en: ['Propose a price', 'Tap a price to propose it. The captain\u2019s pick is what rivals see.'] }, short: { en: ['Set a price', 'Check the estimate under each option.'] } },
-    { id: 'custom-$', stage: 'pricing', target: '#dc-custom', optional: true, full: { en: ['Your own number', 'Want a different price? Type it here.'] }, short: null },
-    { id: 'lock', stage: 'pricing', captainOnly: true, target: '#dc-confirm', action: true, ready: true, full: { en: ['Lock in', 'Locking in makes the offer final. The first three to lock in get a 3%, 2% or 1% better deal in Apple\u2019s eyes.'] }, short: { en: ['Lock in', 'Lock in early for a better deal.'] } },
-    { id: 'ask', stage: 'pricing', target: '.analyst-fab', optional: true, full: { en: ['Ask the Analyst', 'Preset questions with exact numbers, such as the best price for your team right now.'] }, short: null }
+    { id: 'practice', stage: 'briefing', practiceOnly: true, target: '#practice-strip', full: { en: ['Practice round', 'Nothing here counts. The gold outline shows what to do next.'] }, short: null },
+    { id: 'news', stage: 'briefing', target: '#shock-banner', full: { en: ['Market news', 'One event a round. It changes this round only.'] }, short: { en: ['News', 'Read this round\u2019s event.'] } },
+    { id: 'market', stage: 'briefing', target: '#pnl-market', full: { en: ['The market', 'Every company. Apple buys the best value for money first, until its order is full.'] }, short: null },
+    { id: 'floor', stage: 'briefing', target: '#pnl-fabview', optional: true, full: { en: ['Your factory', 'It grows with every level you build. Chips travel to HQ when it runs.'] }, short: null },
+    { id: 'chat', stage: 'briefing', target: '#panel-comms', full: { en: ['Team chat', 'Plan here. Proposals and confirmations show up here too.'] }, short: null },
+    { id: 'stakes', stage: 'briefing', investorOnly: true, target: '#pnl-invest', optional: true, full: { en: ['Investors', 'Buy into a company worth more than yours.'] }, short: { en: ['Investors', 'Open until Build ends.'] } },
+    { id: 'ready-b', stage: 'briefing', captainOnly: true, target: '#ab-go', ready: true, full: { en: ['Ready', 'Press when your team has read the news.'] }, short: { en: ['Ready', 'Press to move on.'] } },
+    { id: 'tech-i', stage: 'invest', target: '#pnl-tech', full: { en: ['Tech', 'Works this round: Apple pays more per chip, each chip costs a little more.'] }, crew: { en: ['Tech', 'Set a plan, then press Propose.'] }, short: { en: ['Tech', 'Upgrade?'] } },
+    { id: 'fac-i', stage: 'invest', target: '#pnl-factory', full: { en: ['Factory', 'More chips a round from next round. Upkeep every round.'] }, short: { en: ['Factory', 'Build a level?'] } },
+    { id: 'ok-i', stage: 'invest', captainOnly: true, target: '#ab-go', ready: true, full: { en: ['Confirm', 'Makes the build final. A loan always asks first.'] }, short: { en: ['Confirm', 'Make it final.'] } },
+    { id: 'make-p', stage: 'produce', target: '#fc-make', full: { en: ['How many chips?', 'Up to your capacity. Unsold chips count at half the normal chip cost.'] }, crew: { en: ['How many chips?', 'Set a number, then press Propose.'] }, short: { en: ['How many?', 'Set the run.'] } },
+    { id: 'ok-p', stage: 'produce', captainOnly: true, target: '#ab-go', ready: true, full: { en: ['Confirm', 'Your factory runs when this phase ends.'] }, short: { en: ['Confirm', 'Make it final.'] } },
+    { id: 'price-$', stage: 'pricing', target: '#pnl-sell', full: { en: ['Set a price', 'Value = price \u00f7 Apple\u2019s top price. The lower your value, the sooner Apple buys.'] }, crew: { en: ['Set a price', 'Set one, then press Propose.'] }, short: { en: ['Price', 'Watch the forecast.'] } },
+    { id: 'lock', stage: 'pricing', captainOnly: true, target: '#ab-go', action: true, ready: true, full: { en: ['Lock in', 'Final for this round. The last 20 seconds are sealed.'] }, short: { en: ['Lock in', 'Make it final.'] } },
+    { id: 'ask', stage: 'pricing', target: '.analyst-fab', optional: true, full: { en: ['Analyst', 'Exact numbers for your team, such as the best price now.'] }, short: null }
   ];
 
-  const URGENT = { en: ['Lock in now', 'seconds remaining. Lock in, or your current figures will be submitted as they stand.'] };
+  const URGENT = { en: ['Lock in now', 'seconds left. Lock in, or your figures go as they stand.'] };
 
   const PHASE_STEPS = {
-    lobby: [{ id: 'lobby', target: '.team-setup', full: { en: ['How your team plays', 'Whoever created the team is the captain and confirms every decision. The second player is the investor. Everyone proposes options and talks in the team chat.'] } }],
+    lobby: [{ id: 'lobby', target: '.team-setup', full: { en: ['Your team', 'The creator is captain and confirms. The second player is the investor. Everyone proposes.'] } }],
     draft: [
-      { id: 'cards', target: '#strategy-cards', full: { en: ['Choose a strategy', 'Each card gives your company a different head start. Rivals\u2019 picks stay hidden until everyone has chosen.'] } },
-      { id: 'dlock', target: '#btn-draft-lock', captainOnly: true, full: { en: ['Lock it in', 'Only the captain locks the card. No pick by the deadline means the most-proposed card, or a random one.'] } }
+      { id: 'cards', target: '#strategy-cards', full: { en: ['Pick a strategy', 'A different head start each. Rivals\u2019 picks stay hidden until everyone has chosen.'] } },
+      { id: 'dlock', target: '#btn-draft-lock', captainOnly: true, full: { en: ['Lock it in', 'Only the captain locks the card.'] } }
     ],
-    results: [
-      { id: 'res-split', target: '#settle-panel', full: { en: ['How Apple split its order', 'The bar is Apple\u2019s whole order. A better deal (price, Tech, early lock-in) won a bigger slice. Unsold chips carry over to next round.'] }, short: { en: ['Settlement', 'Who sold what.'] } },
-      { id: 'res-value', target: '#standings-panel', full: { en: ['Standings', 'Team worth after each round. Open the full table below for revenue, cost and profit.'] }, short: null }
-    ],
-    gameover: [{ id: 'final', target: '#final-leaderboard', full: { en: ['Final standings', 'The highest team worth wins. The credit panel shows how each member contributed.'] } }]
+    results: [{ id: 'res-line', target: '#pnl-results', full: { en: ['Apple\u2019s line', 'Each bar is one offer. Apple bought from the left until its order was full.'] }, short: { en: ['Results', 'Who sold what.'] } }],
+    gameover: [{ id: 'final', target: '#final-leaderboard', notInCup: true, full: { en: ['Final standings', 'Highest team worth wins. Credit shows who drove each decision.'] } }]
   };
 
 
@@ -124,7 +120,7 @@
     function screenPhase() {
       const active = document.querySelector('.screen.active');
       const id = active ? active.id : '';
-      if (id === 'screen-game') return 'round';
+      if (id === 'screen-game') return document.body.dataset.stage === 'results' ? 'results' : 'round';
       if (id === 'screen-lobby') return 'lobby';
       if (id === 'screen-draft') return 'draft';
       if (id === 'screen-results') return 'results';
@@ -141,6 +137,7 @@
       const full = (st && st.practice) || (round <= 1 && !(st && st.practiceDone)) || phase === 'lobby' || phase === 'gameover' || phase === 'draft';
       return list
         .filter((s) => !s.practiceOnly || (st && st.practice))
+        .filter((s) => !s.notInCup || !(st && st.cup)) // the tournament banner says it
         .filter((s) => full || s.short)
         .filter((s) => !s.investorOnly || (st && st.amInvestor && st.investing && st.investing.open))
         .map((s) => {
@@ -355,7 +352,11 @@
         const gap = 14;
         const below = r.bottom + gap, above = r.top - gap - ch;
         const right = r.right + gap, leftSide = r.left - gap - cw;
-        if (below + ch <= vh - 8) {
+        if (r.right < vw * 0.3 && right + cw <= vw - 8) {
+          // a left-column card (Factory, Tech): beside it, over the drawings, not over the controls
+          left = right;
+          top = r.top + Math.min(r.height / 2, 120) - ch / 2;
+        } else if (below + ch <= vh - 8) {
           top = below;
           left = r.left + r.width / 2 - cw / 2;
         } else if (above >= 8) {

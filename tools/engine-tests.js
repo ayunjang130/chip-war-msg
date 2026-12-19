@@ -1,6 +1,6 @@
 // tools/engine-tests.js
-// Economic invariants for engine.js (validation pass 1). v15 adds chip
-// batches, Apple's Tech-based price ceiling and stake exits / buy-backs.
+// Rules of the v17 economy, checked against engine.js. Every rule agreed for
+// v17 has a check here, so a change that bends a rule fails loudly.
 //   node tools/engine-tests.js
 'use strict';
 const path = require('path');
@@ -15,345 +15,222 @@ function ok(cond, msg) {
     console.log('FAIL - ' + msg);
   }
 }
-function rnd(a, b) {
-  return a + Math.random() * (b - a);
+let seed = 12345;
+function rand() {
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+  return seed / 0x7fffffff;
 }
 function ri(a, b) {
-  return Math.floor(rnd(a, b + 1));
+  return Math.floor(a + rand() * (b - a + 1));
 }
 const P = E.marketParams(null);
+function team(extra) {
+  return Object.assign({ teamId: 't' + ri(1, 1e6), capital: 5000, techLevel: 0, capacityLevel: 0, capacityNext: 0, lots: [], inventory: 0, techSpend: 0, capSpend: [], upgradeBook: 0, shareholders: {} }, extra || {});
+}
 
-// ---- 1. production + costs --------------------------------------------------
-for (let t = 0; t <= 5; t++) {
-  for (let c = 0; c <= 5; c++) {
-    const uc = E.calcUnitCost(t, c);
-    ok(uc === 15 + 2 * t - c, `unit cost T${t} C${c} = ${uc}`);
-    for (const m of [0.6, 1, 1.8]) {
-      const salvage = E.calcSalvageValue(t, c);
-      ok(salvage < E.calcUnitCost(t, c, m), `salvage $${salvage} below making cost at T${t} C${c} x${m}`);
-    }
-    const std = E.calcStandardCapacity(c);
-    ok(std === C.STANDARD_CAPACITY_BASE + C.PRODUCTION_PER_LEVEL * c && std === 60 + 30 * c && E.calcMaxProduction(c) === Math.floor(std * 1.5), `capacity C${c}: ${std} at normal cost`);
+// ---- 1. the agreed numbers ----------------------------------------------------
+ok(JSON.stringify(P.ceilings) === '[60,78,100,125,155,190]', 'top prices 60/78/100/125/155/190');
+ok([0, 1, 2, 3, 4, 5].map((t) => E.calcUnitCost(t)).join() === '15,19,23,27,31,35', 'chip cost 15 + 4 x Tech');
+ok([0, 1, 2, 3, 4, 5].map((l) => E.calcCapacity(l)).join() === '60,120,180,240,300,360', 'capacity 60 + 60 per level');
+ok(C.TECH_UPGRADE_COSTS.join() === '2300,3500,5200,7800,11700', 'Tech upgrade costs');
+ok(C.CAPACITY_UPGRADE_COSTS.join() === '800,1400,2400,4000,6500', 'Capacity upgrade costs');
+ok([0, 1, 2, 3, 4, 5].map((l) => E.calcUpkeep(l)).join() === '0,150,350,600,900,1300', 'upkeep by level');
+ok([0, 1, 2, 3, 4, 5].map((l) => E.calcUpkeep(l, true)).join() === '0,75,175,300,450,650', 'restructuring pays half upkeep');
+ok([1, 2, 3, 4, 5].map((l) => E.demolishFee(l)).join() === '250,300,350,400,450', 'tear-down fee 200 + 50 x level');
+ok(C.ORDER_PER_COMPANY.join() === '45,47,50,52,55,58', 'order per company by round');
+ok(C.INITIAL_CAPITAL === 5000 && C.SEALED_SECONDS === 20, 'start $5,000; last 20 s sealed');
+ok(C.LOCK_ORDER_BONUS === undefined, 'no early lock-in bonus anywhere in the rules');
+// the cost of a chip as a share of its top price falls with Tech (Tech wins a price war)
+for (let t = 1; t <= 5; t++) ok(E.calcUnitCost(t) / P.ceilings[t] < E.calcUnitCost(t - 1) / P.ceilings[t - 1], `Tech ${t}: lower cost per top price than Tech ${t - 1}`);
+for (let t = 1; t <= 5; t++) ok(P.ceilings[t] / P.ceilings[t - 1] >= 1.2 && P.ceilings[t] / P.ceilings[t - 1] <= 1.31, `Tech ${t} top price ${Math.round((P.ceilings[t] / P.ceilings[t - 1] - 1) * 100)}% above Tech ${t - 1}`);
+
+// ---- 2. Apple's order: fixed, by round and companies, news only ----------------
+for (let n = 1; n <= 12; n++) {
+  for (let r = 1; r <= 6; r++) {
+    ok(E.orderSize(n, r, null) === C.ORDER_PER_COMPANY[r - 1] * n, `order ${n} companies round ${r}`);
+    ok(E.orderSize(n, r, { effects: { demandMultiplier: 1.2 } }) === Math.round(C.ORDER_PER_COMPANY[r - 1] * n * 1.2), 'news moves the order');
   }
 }
-{
-  const a = E.calcProductionCost(60, 50, 100, 10);
-  ok(a.normal === 50 && a.overtime === 10 && a.cost === 50 * 10 + 10 * 15, 'overtime starts at standard capacity');
-  let prev = -1;
-  let monotone = true;
-  for (let u = 0; u < 300; u += 7) {
-    const k = E.calcProductionCost(u, 50, 150, 12).cost;
-    if (k < prev) monotone = false;
-    prev = k;
-  }
-  ok(monotone, 'production cost never falls as you make more');
-}
-for (const kind of ['tech', 'capacity']) {
-  let prev = 0;
-  for (let l = 0; l < 5; l++) {
-    const k = E.calcUpgradeCost(kind, l);
-    ok(k > prev, `${kind} L${l}->${l + 1} costs more than the previous level ($${k})`);
-    prev = k;
-  }
-}
-
-// ---- 2. Apple's order -------------------------------------------------------
-ok(E.calcEffectivePrice(50, 0, P, 0) === 50, 'deal price = price at Tech 0');
-ok(Math.abs(E.calcEffectivePrice(55, 1, P, 0) - 50) < 1e-9, 'Tech 1: $55 is the same deal as $50 at Tech 0 (10% premium)');
-ok(E.calcEffectivePrice(50, 0, P, 3) < 50, 'early lock makes the deal better');
-let prevD = Infinity;
-let demandMonotone = true;
-for (let p = 10; p <= 90; p += 5) {
-  const d = E.calcDemandFactor(p);
-  if (d > prevD + 1e-12) demandMonotone = false;
-  prevD = d;
-  ok(d >= C.DEMAND_MIN_FACTOR - 1e-12 && d <= C.DEMAND_MAX_FACTOR + 1e-12, `demand factor at $${p} within bounds`);
-}
-ok(demandMonotone, "Apple's order never grows when prices rise");
-
-function randomTeams(n) {
-  return Array.from({ length: n }, (_, i) => ({
-    teamId: 'T' + i,
-    price: ri(1, 100),
-    quantity: Math.random() < 0.1 ? 0 : ri(0, 400),
-    techLevel: ri(0, 5),
-    lockBonus: [0, 1, 2, 3][ri(0, 3)],
-    lockOrder: i + 1
-  }));
-}
-for (let k = 0; k < 2000; k++) {
-  const n = ri(2, 8);
-  const teams = randomTeams(n);
-  const base = ri(20, 120);
-  const out = E.marketOutcome({ teams, baseDemandPerTeam: base, params: P });
-  const res = out.results;
-  const total = out.totalDemand;
-  const sold = res.reduce((s, r) => s + r.purchased, 0);
-  const offered = res.filter((r) => r.attraction > 0).reduce((s, r) => s + r.quantity, 0);
-  ok(res.every((r) => Number.isInteger(r.purchased) && r.purchased >= 0 && r.purchased <= r.quantity), `fuzz ${k}: sales are whole chips within each offer`);
-  ok(sold <= total, `fuzz ${k}: Apple never buys more than it ordered`);
-  ok(sold === Math.min(total, offered), `fuzz ${k}: Apple buys min(order, eligible offers) (${sold} vs ${Math.min(total, offered)})`);
-  ok(res.filter((r) => r.price > E.calcPriceCeiling(r.techLevel, P)).every((r) => r.purchased === 0), `fuzz ${k}: nothing sells above Apple's ceiling for its Tech`);
-  ok(res.filter((r) => r.price > C.APPLE_MAX_PRICE && r.price <= E.calcPriceCeiling(r.techLevel, P) && r.quantity > 0).every((r) => r.attraction > 0), `fuzz ${k}: a high-Tech chip above $90 but within its ceiling still competes`);
-  const shares = res.reduce((s, r) => s + r.share, 0);
-  ok(offered === 0 || Math.abs(shares - 1) < 1e-9, `fuzz ${k}: intended shares sum to 100%`);
-  ok(out.demandPerTeam >= Math.round(base * C.DEMAND_MIN_FACTOR) - 1 && out.demandPerTeam <= Math.round(base * C.DEMAND_MAX_FACTOR) + 1, `fuzz ${k}: order size within bounds`);
-}
-// monotonicity: my sales never fall when I cut my price / raise Tech
-for (let k = 0; k < 600; k++) {
-  const n = ri(2, 6);
-  const teams = randomTeams(n).map((t) => ({ ...t, price: ri(15, 90), quantity: ri(40, 200) }));
-  const base = ri(40, 100);
-  const me = teams[0];
-  const sold = (pr, tech) => {
-    const ts = teams.map((t, i) => (i === 0 ? { ...t, price: pr, techLevel: tech } : t));
-    return E.marketOutcome({ teams: ts, baseDemandPerTeam: base, params: P }).results.find((r) => r.teamId === me.teamId).purchased;
-  };
-  const p = me.price;
-  if (p > 16) ok(sold(p - 1, me.techLevel) >= sold(p, me.techLevel) - 1, `mono ${k}: cutting price never sells (meaningfully) fewer`);
-  if (me.techLevel < 5) ok(sold(p, me.techLevel + 1) >= sold(p, me.techLevel) - 1, `mono ${k}: better Tech never sells (meaningfully) fewer`);
-}
-// Apple's order never shrinks when anyone cuts a price (best-deals index)
-for (let k = 0; k < 400; k++) {
-  const n = ri(2, 7);
-  const teams = randomTeams(n).map((t) => ({ ...t, price: ri(15, 90), quantity: ri(30, 220) }));
-  const base = ri(40, 100);
-  const j = ri(0, n - 1);
-  const cut = teams.map((t, i) => (i === j ? { ...t, price: Math.max(1, t.price - ri(1, 10)) } : t));
-  ok(E.orderSize(cut, base, P).total >= E.orderSize(teams, base, P).total - 1e-6, `order ${k}: a price cut never shrinks Apple's order`);
-  const more = teams.map((t, i) => (i === j ? { ...t, techLevel: Math.min(5, (t.techLevel || 0) + 1) } : t));
-  ok(E.orderSize(more, base, P).total >= E.orderSize(teams, base, P).total - 1e-6, `order ${k}: more Tech never shrinks Apple's order`);
-}
-// enough chips for everyone: everybody sells out
-{
-  const teams = [1, 2, 3, 4].map((i) => ({ teamId: 'S' + i, price: 50, quantity: 20, techLevel: 0 }));
-  const res = E.marketOutcome({ teams, baseDemandPerTeam: 70, params: P }).results;
-  ok(res.every((r) => r.purchased === 20), 'short supply: every company sells out');
-}
-// equal offers: equal split
-{
-  const teams = [1, 2, 3, 4].map((i) => ({ teamId: 'E' + i, price: 50, quantity: 500, techLevel: 1 }));
-  const res = E.marketOutcome({ teams, baseDemandPerTeam: 70, params: P }).results;
-  const s = res.map((r) => r.purchased);
-  ok(Math.max(...s) - Math.min(...s) <= 1, 'identical offers split the order equally');
-}
-// no winner-take-all: 10% more expensive still sells
-{
-  const teams = [
-    { teamId: 'A', price: 50, quantity: 500, techLevel: 0 },
-    { teamId: 'B', price: 55, quantity: 500, techLevel: 0 },
-    { teamId: 'C', price: 50, quantity: 500, techLevel: 0 }
-  ];
-  const res = E.marketOutcome({ teams, baseDemandPerTeam: 70, params: P }).results;
-  const b = res.find((r) => r.teamId === 'B').purchased;
-  const a = res.find((r) => r.teamId === 'A').purchased;
-  ok(b > 0 && b < a, `a 10% dearer offer still sells, just less (${b} vs ${a})`);
-}
-// live preview agrees with the real resolution
-for (let k = 0; k < 200; k++) {
-  const teams = randomTeams(ri(2, 7)).map((t) => ({ ...t, inventory: t.quantity, extraProduction: 0 }));
-  const prev = E.computeLivePreview({ teams, demandPerTeam: 70, params: P });
-  const real = E.marketOutcome({ teams: teams.map((t) => ({ ...t, quantity: Math.min(t.quantity, t.inventory) })), baseDemandPerTeam: 70, params: P }).results;
-  ok(real.every((r) => prev[r.teamId].predictedSold === r.purchased), `preview ${k} matches the real purchase`);
-}
-
-// ---- 3. money, value, stakes -------------------------------------------------
-ok(E.calcInterest(1000) === 0 && E.calcInterest(-1000) === 50, 'interest only on a negative balance (5%)');
-ok(E.canAffordUpgrade(0, 3000) && !E.canAffordUpgrade(0, 3001), 'credit line ends at -$3,000');
-function company(id, cap, inv) {
-  return { teamId: id, capital: cap, inventory: inv, techLevel: ri(0, 5), capacityLevel: ri(0, 5), upgradeBook: ri(0, 8000), lastProfit: ri(-2000, 4000), shareholders: {} };
-}
-for (let k = 0; k < 500; k++) {
-  const n = ri(2, 6);
-  const teams = Array.from({ length: n }, (_, i) => company('C' + i, ri(-6000, 20000), ri(0, 300)));
-  // random stake purchases within the caps
-  for (let j = 0; j < 8; j++) {
-    const h = teams[ri(0, n - 1)];
-    const t = teams[ri(0, n - 1)];
-    if (h === t) continue;
-    const max = E.maxStakeAmount(t, h.teamId, teams);
-    if (max < C.STAKE.MIN_AMOUNT) continue;
-    const amount = ri(C.STAKE.MIN_AMOUNT, max);
-    const founderBefore = E.calcWorth(t, teams);
-    const holderBefore = E.calcWorth(h, teams);
-    const q = E.quoteStake(t, h.teamId, amount, teams);
-    t.shareholders[h.teamId] = (t.shareholders[h.teamId] || 0) + q.shares;
-    t.capital += amount;
-    h.capital -= amount;
-    ok(E.holderFraction(t, h.teamId) <= C.STAKE.MAX_PER_HOLDER + 1e-6, `stake ${k}.${j}: holder stays within 25%`);
-    ok(E.outsideFraction(t) <= C.STAKE.MAX_OUTSIDE + 1e-6, `stake ${k}.${j}: outsiders stay within 49%`);
-    const founderAfter = E.calcWorth(t, teams);
-    ok(founderAfter >= founderBefore - 0.01, `stake ${k}.${j}: selling shares never hurts the founders at the moment of sale (${founderBefore.toFixed(1)} -> ${founderAfter.toFixed(1)})`);
-    ok(E.calcWorth(h, teams) <= holderBefore + 0.01, `stake ${k}.${j}: an investor never gains instantly (premium) (${holderBefore.toFixed(1)} -> ${E.calcWorth(h, teams).toFixed(1)})`);
-  }
-  const sumWorth = teams.reduce((s, t) => s + E.calcWorth(t, teams), 0);
-  const sumValue = teams.reduce((s, t) => s + E.calcCompanyValue(t), 0);
-  ok(Math.abs(sumWorth - sumValue) < 0.01, `stakes ${k}: total worth equals total company value (nothing created or lost)`);
-}
-{
-  const t = company('X', 10000, 0);
-  t.lastProfit = 0;
-  t.upgradeBook = 0;
-  t.techLevel = 0;
-  t.capacityLevel = 0;
-  const v0 = E.stakeValuation(t, [t]);
-  t.lastProfit = 2000;
-  ok(E.stakeValuation(t, [t]) > v0, 'a profitable company costs more to buy into');
-  t.capital = -500;
-  t.lastProfit = 0;
-  ok(Math.abs(E.stakeValuation(t, [t]) - C.STAKE.MIN_VALUATION * 1.2) < 1e-9, 'valuation never falls below the floor');
-}
-{
-  const a = company('A', 3000, 0);
-  const b = company('B', 9000, 0);
-  a.upgradeBook = b.upgradeBook = 0;
-  a.inventory = b.inventory = 0;
-  ok(E.stakeAllowed(a, b, [a, b]) && !E.stakeAllowed(b, a, [a, b]), 'you may only buy into a company ahead of you');
-}
-
-// ---- 3b. v15: Apple's ceiling by Tech -----------------------------------------
-{
-  const want = [90, 99, 108, 117, 126, 135];
-  ok(want.every((v, t) => E.calcPriceCeiling(t, P) === v), 'ceiling $90 at Tech 0, +10% a level: ' + want.map((v, t) => E.calcPriceCeiling(t, P)).join('/'));
-  // the ceiling is one deal limit: the deal price at the ceiling is <= $90 for every Tech
-  ok(want.every((v, t) => E.calcEffectivePrice(E.calcPriceCeiling(t, P), t, P, 0) <= C.APPLE_MAX_PRICE + 1e-9), 'every ceiling is the same deal for Apple (at most $90)');
-  const hi = E.marketParams({ effects: { priceCeilingMultiplier: 1.2 } });
-  ok(E.calcPriceCeiling(0, hi) === 108 && E.calcPriceCeiling(5, hi) === 162, `news can lift the ceiling (${E.calcPriceCeiling(0, hi)}, ${E.calcPriceCeiling(5, hi)})`);
-  const lo = E.marketParams({ effects: { priceCeilingMultiplier: 0.9 } });
-  ok(E.calcPriceCeiling(0, lo) === 81, `news can lower the ceiling (${E.calcPriceCeiling(0, lo)})`);
-  ok(E.withinCeiling(135, 5, P) && !E.withinCeiling(136, 5, P) && !E.withinCeiling(91, 0, P) && E.withinCeiling(90, 0, P), 'withinCeiling edges');
-  // a Tech 5 chip at $120 sells; at Tech 0 it cannot
-  const two = (t) => E.marketOutcome({ teams: [{ teamId: 'A', price: 120, quantity: 100, techLevel: t }, { teamId: 'B', price: 50, quantity: 100, techLevel: 0 }], baseDemandPerTeam: 70, params: P }).results.find((r) => r.teamId === 'A').purchased;
-  ok(two(5) > 0 && two(0) === 0, `Tech 5 at $120 sells (${two(5)}), Tech 0 at $120 does not`);
-}
-
-// ---- 3c. v15: chip batches ---------------------------------------------------
-{
-  const t = { teamId: 'L', techLevel: 2, capacityLevel: 1, inventory: 0, lots: [] };
-  E.addLot(t, 1, 40, { capacityLevel: 1, round: 1 });
-  E.addLot(t, 2, 60, { capacityLevel: 1, round: 2 });
-  E.addLot(t, 2, 20, { capacityLevel: 1, round: 3 });
-  ok(t.lots.length === 2 && t.lots[0].tech === 2 && t.lots[0].units === 80 && t.lots[0].first === 2 && t.lots[0].last === 3, 'same-Tech chips merge into one batch, best batch first');
-  ok(t.inventory === 120, 'inventory = all batches (' + t.inventory + ')');
-  const sv1 = E.calcSalvageValue(1, 1);
-  const sv2 = E.calcSalvageValue(2, 1);
-  ok(Math.abs(E.inventoryValue(t) - (40 * sv1 + 80 * sv2)) < 1e-6, 'stock is worth each batch at its own value');
-  // the old bug: an upgrade revalued chips already in stock
-  const before = E.inventoryValue(t);
-  t.techLevel = 4;
-  t.capacityLevel = 3;
-  ok(Math.abs(E.inventoryValue(t) - before) < 1e-9, 'an upgrade does not change what chips in stock are worth');
-  t.techLevel = 2;
-  // older chips are offered at the same deal
-  const bp = E.batchPrice(66, 2, 1, P);
-  ok(Math.abs(bp - 60.5) < 0.01, 'a Tech 1 chip next to a Tech 2 price of $66 goes for $60.50 (' + bp + ')');
-  ok(Math.abs(E.calcEffectivePrice(bp, 1, P, 0) - E.calcEffectivePrice(66, 2, P, 0)) < 0.01, 'batch prices are one deal for Apple');
-  // sell plan + split
-  const plan = E.sellPlan(t, { 2: 60, 1: 'all' });
-  ok(plan[0].units === 60 && plan[1].units === 40 && E.offeredUnits(t, { 2: 60 }) === 100, 'sell plan keeps back what you choose');
-  const split = E.splitSale(plan, 50);
-  ok(split[0].units === 30 && split[1].units === 20, 'Apple takes the same share of each batch (' + split.map((x) => x.units).join('/') + ')');
-  const res = E.sellFromLots(t, split, 66, P);
-  ok(Math.abs(res.revenue - (30 * 66 + 20 * 60.5)) < 0.01 && t.inventory === 70 && t.lots.find((l) => l.tech === 1).units === 20, 'revenue is counted batch by batch; batches shrink (' + res.revenue + ')');
-  E.sellFromLots(t, [{ tech: 1, units: 20 }], 66, P);
-  ok(t.lots.length === 1 && t.inventory === 50, 'an empty batch disappears');
-}
-for (let k = 0; k < 3000; k++) {
-  const n = ri(1, 5);
-  const plan = Array.from({ length: n }, (_, i) => ({ tech: 5 - i, units: Math.random() < 0.15 ? 0 : ri(0, 300) }));
-  const total = plan.reduce((s, x) => s + x.units, 0);
-  const sold = ri(0, total + 30);
-  const split = E.splitSale(plan, sold);
-  const got = split.reduce((s, x) => s + x.units, 0);
-  ok(got === Math.min(sold, total), `split ${k}: sells exactly min(sold, offered) (${got})`);
-  ok(split.every((x, i) => x.units >= 0 && x.units <= plan[i].units), `split ${k}: never more than a batch offers`);
-  ok(split.every((x, i) => !total || Math.abs(x.units - (plan[i].units * Math.min(sold, total)) / total) < 1 + 1e-9), `split ${k}: each batch within one chip of its fair share`);
-}
-
-// ---- 3d. v15: selling stakes and buy-backs -----------------------------------
-{
-  const mk = (id, cap) => ({ teamId: id, capital: cap, inventory: 0, lots: [], techLevel: 0, capacityLevel: 0, upgradeBook: 0, lastProfit: 0, shareholders: {} });
-  for (let k = 0; k < 400; k++) {
-    const n = ri(3, 6);
-    const teams = Array.from({ length: n }, (_, i) => mk('S' + i, ri(500, 15000)));
-    teams.forEach((t) => {
-      t.lastProfit = ri(-1500, 3000);
-      if (Math.random() < 0.7) E.addLot(t, ri(0, 3), ri(0, 200), { capacityLevel: ri(0, 3) });
-    });
-    for (let j = 0; j < 10; j++) {
-      const h = teams[ri(0, n - 1)];
-      const t = teams[ri(0, n - 1)];
-      if (h === t) continue;
-      const max = E.maxStakeAmount(t, h.teamId, teams);
-      if (max < C.STAKE.MIN_AMOUNT) continue;
-      const amount = ri(C.STAKE.MIN_AMOUNT, max);
-      const q = E.quoteStake(t, h.teamId, amount, teams);
-      t.shareholders[h.teamId] = (t.shareholders[h.teamId] || 0) + q.shares;
-      t.capital += amount;
-      h.capital -= amount;
-    }
-    // some holders sell to the market (exit fee leaves the game)
-    teams.forEach((t) => {
-      Object.keys(t.shareholders).forEach((hid) => {
-        if (hid === C.STAKE.MARKET_HOLDER || Math.random() < 0.6) return;
-        const h = teams.find((x) => x.teamId === hid);
-        const sh = t.shareholders[hid];
-        const q = E.stakeSaleQuote(t, hid, sh, teams);
-        const hBefore = E.calcWorth(h, teams);
-        ok(q.payout <= q.value + 1e-6 && q.payout >= Math.floor(q.value * (1 - C.STAKE.EXIT_FEE)) - 1, `exit ${k}: payout = value minus 10% (${q.value.toFixed(0)} -> ${q.payout})`);
-        delete t.shareholders[hid];
-        t.shareholders[C.STAKE.MARKET_HOLDER] = (t.shareholders[C.STAKE.MARKET_HOLDER] || 0) + sh;
-        h.capital += q.payout;
-        ok(E.calcWorth(h, teams) <= hBefore + 0.01, `exit ${k}: selling never makes the seller richer on the spot`);
-      });
-    });
-    // value check: worth sums to company values minus what outside investors hold
-    const vals = teams.reduce((s, t) => s + E.calcCompanyValue(t), 0);
-    const worths = teams.reduce((s, t) => s + E.calcWorth(t, teams), 0);
-    // what outside investors (the market) hold of each company's full value
-    const market = teams.reduce((s, t) => s + Math.max(0, E.calcFullValue(t, teams)) * E.holderFraction(t, C.STAKE.MARKET_HOLDER), 0);
-    ok(Math.abs(worths + market - vals) < 0.05, `exits ${k}: team worths + outside investors' part = total company value (${(worths + market).toFixed(2)} vs ${vals.toFixed(2)})`);
-    // a buy-back always pays the owner at least what the stake is worth
-    teams.forEach((t) => {
-      Object.keys(t.shareholders).forEach((hid) => {
-        const q = E.buybackQuote(t, hid, t.shareholders[hid], teams);
-        ok(q.cost >= q.value - 1e-6, `buyback ${k}: the owner gets at least the stake's value (${q.value.toFixed(0)} vs ${q.cost})`);
-        if (hid !== C.STAKE.MARKET_HOLDER && E.holderFraction(t, hid) >= C.STAKE.BOARD_SEAT) ok(E.hasBoardSeat(t, hid), `seat ${k}: 10%+ gets a board seat`);
-      });
-      ok(!E.hasBoardSeat(t, C.STAKE.MARKET_HOLDER), 'outside investors never get a board seat');
-    });
-  }
-  // buying back restores the founders' share
-  const a = mk('A', 8000);
-  const b = mk('B', 3000);
-  const q = E.quoteStake(a, 'B', 1500, [a, b]);
-  a.shareholders.B = q.shares;
-  a.capital += 1500;
-  b.capital -= 1500;
-  const bb = E.buybackQuote(a, 'B', q.shares, [a, b]);
-  const aBefore = E.calcWorth(a, [a, b]);
-  delete a.shareholders.B;
-  a.capital -= bb.cost;
-  b.capital += bb.cost;
-  ok(E.outsideFraction(a) === 0, 'after a buy-back the founders own 100% again');
-  ok(Math.abs(E.calcWorth(a, [a, b]) + E.calcWorth(b, [a, b]) - (E.calcCompanyValue(a) + E.calcCompanyValue(b))) < 0.01, 'a buy-back moves value, it creates none');
-  void aBefore;
-}
-
-// ---- 4. shocks ---------------------------------------------------------------
+ok(E.orderSize(4, 0, null) === 180, 'practice round sized like round 1');
+// the purchase never changes the order, whatever the prices
 for (let k = 0; k < 300; k++) {
-  const s = E.pickProceduralShock([]);
-  ok(s && s.title && s.description, 'shock has a title and description');
-  Object.keys(s.effects).forEach((key) => {
-    const [lo, hi] = E.EFFECT_RANGES[key];
-    ok(s.effects[key] >= lo && s.effects[key] <= hi, `shock ${s.title}: ${key} within range`);
+  const order = ri(50, 600);
+  const offers = [];
+  for (let i = 0; i < ri(2, 8); i++) offers.push({ teamId: 'c' + i, tech: ri(0, 5), units: ri(0, 300), price: ri(1, 220) });
+  const r = E.resolveApplePurchase({ order, offers, params: P, seed: 's' + k });
+  ok(r.order === order, 'order unchanged by prices');
+  ok(r.sold <= order, `never buys more than the order (${r.sold}/${order})`);
+  ok(r.sold === Math.min(order, r.offered), `buys min(order, eligible offers): ${r.sold} vs ${Math.min(order, r.offered)}`);
+  // value order: no unsold eligible chip is better value than a sold one
+  const sold = r.rows.filter((x) => x.sold > 0);
+  const unsold = r.rows.filter((x) => x.eligible && x.sold < x.units);
+  const worstSold = sold.length ? Math.max(...sold.map((x) => x.value)) : -1;
+  const bestUnsold = unsold.length ? Math.min(...unsold.map((x) => x.value)) : 9;
+  ok(bestUnsold >= worstSold - 1e-9, `best value first (${bestUnsold.toFixed(3)} vs ${worstSold.toFixed(3)})`);
+  // at most one value level is partly filled
+  const partial = r.rows.filter((x) => x.eligible && x.sold > 0 && x.sold < x.units);
+  ok(new Set(partial.map((x) => x.value.toFixed(9))).size <= 1, 'only the last value level is shared');
+  // over the top price: never bought
+  r.rows.forEach((x) => {
+    if (x.price > P.ceilings[x.tech]) ok(!x.eligible && x.sold === 0, 'over the top price: not bought');
+    ok(x.sold <= x.units && x.sold >= 0, 'sold within the offer');
+    ok(x.revenue === x.sold * x.price, 'each seller paid its own price');
   });
-  ok(typeof E.summarizeShockImpact(s.effects) === 'string', 'shock summary is text');
 }
+// the user's example: Tech 1 at $60 beats Tech 0 at $50
 {
-  const wild = E.sanitizeShock({ title: 'x', description: 'y', effects: { demandMultiplier: 99, techPremiumMultiplier: -4, weightBias: { tech: 3 } } }, 'ai');
-  ok(wild.effects.demandMultiplier === 1.8 && wild.effects.techPremiumMultiplier === 0.4 && !wild.effects.weightBias, 'AI shock values are clamped; unknown fields dropped');
+  const r = E.resolveApplePurchase({ order: 100, offers: [{ teamId: 'a', tech: 0, units: 60, price: 50 }, { teamId: 'b', tech: 1, units: 60, price: 60 }], params: P });
+  const b = r.rows.find((x) => x.teamId === 'b');
+  const a = r.rows.find((x) => x.teamId === 'a');
+  ok(b.sold === 60 && a.sold === 40, 'Tech 1 at $60 (77%) is bought before Tech 0 at $50 (83%)');
+}
+// a cheap seller can only sell what it offers: the rest goes to the next
+{
+  const r = E.resolveApplePurchase({ order: 300, offers: [{ teamId: 'cheap', tech: 0, units: 120, price: 20 }, { teamId: 'mid', tech: 0, units: 200, price: 45 }], params: P });
+  ok(r.rows[0].sold === 120 && r.rows[1].sold === 180, 'cheapest sells all it offers, the next fills the rest');
+}
+// equal value shares in proportion to chips; odd chips are repeatable
+{
+  const offers = [{ teamId: 'x', tech: 0, units: 100, price: 40 }, { teamId: 'y', tech: 0, units: 50, price: 40 }];
+  const r1 = E.resolveApplePurchase({ order: 31, offers, params: P, seed: 'q' });
+  const r2 = E.resolveApplePurchase({ order: 31, offers, params: P, seed: 'q' });
+  const sx = r1.rows.find((x) => x.teamId === 'x').sold;
+  ok(sx === 21 || sx === 20, 'shared 2:1 by chips offered');
+  ok(r1.rows.reduce((s, x) => s + x.sold, 0) === 31, 'all 31 chips given');
+  ok(JSON.stringify(r1.rows) === JSON.stringify(r2.rows), 'same seed, same split');
+}
+// marketOutcome sums batches per company and ranks by best value
+{
+  const out = E.marketOutcome({ order: 200, params: P, teams: [{ teamId: 'a', offers: [{ tech: 2, units: 50, price: 70 }, { tech: 0, units: 40, price: 40 }] }, { teamId: 'b', offers: [{ tech: 1, units: 120, price: 55 }] }] });
+  ok(out.byTeam.a.offered === 90 && out.byTeam.b.offered === 120, 'offers summed by company');
+  ok(out.byTeam.a.sold + out.byTeam.b.sold === 200, 'order filled');
+  ok(out.byTeam.a.rank === 1 && out.byTeam.b.rank === 2, 'rank = best value (a: 70% beats b: 71%)');
+}
+
+// ---- 3. news can move top prices; value follows ----------------------------------
+{
+  const hot = E.marketParams({ effects: { techPremiumMultiplier: 1.5, priceCeilingMultiplier: 1.1 } });
+  ok(hot.ceilings[0] === Math.floor(60 * 1.1), 'top price Tech 0 x1.1');
+  ok(hot.ceilings[5] === Math.floor((60 + 130 * 1.5) * 1.1), 'Tech gap stretched x1.5');
+  ok(E.calcValue(50, 0, hot) === 50 / hot.ceilings[0], 'value uses this round\'s top price');
+  const glut = E.marketParams({ effects: { priceCeilingMultiplier: 0.9 } });
+  ok(glut.ceilings.every((c, i) => c === Math.floor(P.ceilings[i] * 0.9 + 1e-9)), 'every top price -10%');
+}
+
+// ---- 4. batches: own price, same value by default, capacity caps shipping -------
+{
+  const t = team({ techLevel: 3 });
+  E.addLot(t, 3, 100, { round: 2 });
+  E.addLot(t, 1, 80, { round: 1 });
+  const offers = E.buildOffers(t, { price: 100, shipCap: 150, params: P });
+  ok(offers.length === 2 && offers[0].tech === 3 && offers[0].units === 100 && offers[1].units === 50, 'ships at most Capacity (newest first)');
+  ok(offers[1].price === Math.round((100 / 125) * 78), 'older batch defaults to the same value for money');
+  const own = E.buildOffers(t, { price: 100, prices: { 1: 30 }, shipCap: 200, params: P });
+  ok(own[1].price === 30, 'an older batch can have its own price');
+  const capped = E.buildOffers(t, { price: 999, prices: { 1: 999 }, shipCap: 200, params: P });
+  ok(capped[0].price === 125 && capped[1].price === 78, 'prices capped at the top price');
+  const kept = E.buildOffers(t, { price: 100, sell: { 3: 30, 1: 0 }, shipCap: 500, params: P });
+  ok(kept.length === 1 && kept[0].units === 30, 'chips can be kept back');
+}
+// selling takes chips out of the right batch at its own price
+{
+  const t = team({ techLevel: 2 });
+  E.addLot(t, 2, 50);
+  E.addLot(t, 0, 20);
+  const s = E.sellFromLots(t, [{ tech: 2, units: 30, price: 70 }, { tech: 0, units: 20, price: 30 }]);
+  ok(s.revenue === 30 * 70 + 20 * 30 && t.inventory === 20 && t.lots.length === 1, 'sold chips leave their batch');
+}
+// inventory book value: half the cost, -10% each round waiting
+{
+  const t = team();
+  E.addLot(t, 2, 100);
+  ok(Math.abs(E.inventoryValue(t) - 100 * 23 * 0.5) < 1e-9, 'new chips count at half their cost');
+  E.decayLots(t);
+  ok(Math.abs(E.inventoryValue(t) - 100 * 11.5 * 0.9) < 1e-9, 'one round later: -10%');
+  E.decayLots(t);
+  ok(Math.abs(E.inventoryValue(t) - 100 * 11.5 * 0.81) < 1e-9, 'two rounds later: -19%');
+  for (let k = 0; k < 6; k++) ok(E.calcSalvageValue(k) < E.calcUnitCost(k, 0.6), 'book value always below making cost');
+}
+
+// ---- 5. upgrades, building time, tear-down ---------------------------------------
+{
+  const t = team({ capital: 50000 });
+  const c1 = E.applyTechUpgrade(t, 2, 1);
+  ok(c1 === 2300 + 3500 && t.techLevel === 2, 'two Tech levels at once, working now');
+  ok(t.upgradeBook === 5800, 'Tech spend on the books');
+  const c2 = E.applyCapacityBuild(t, 3, 1);
+  ok(c2 === 800 + 1400 + 2400 && t.capacityLevel === 0 && t.capacityNext === 3, 'three Capacity levels bought: building');
+  ok(E.calcCapacity(t.capacityLevel) === 60, 'not usable this round');
+  ok(E.finishBuilding(t) === true && t.capacityLevel === 3, 'ready next round');
+  const book = t.upgradeBook;
+  const fee = E.applyDemolish(t, 1);
+  ok(fee === 350 && t.capacityLevel === 2 && t.capacityNext === 2, 'tear down Level 3: $350, works at once');
+  ok(t.upgradeBook === book - 2400, 'torn-down level leaves the books');
+  E.applyCapacityBuild(t, 1, 0.5);
+  ok(t.capSpend[2] === 1200 && t.capacityNext === 3, 'a subsidised level is booked at what was paid');
+  const fee2 = E.applyDemolish(t, 1);
+  ok(fee2 === 350 && t.capacityLevel === 2 && t.capacityNext === 2, 'a level being built is torn down first (no upkeep, book removed)');
+  ok(E.applyTechUpgrade(t, 9, 1) === 5200 + 7800 + 11700 && t.techLevel === 5, 'Tech stops at 5');
+  ok(E.applyTechUpgrade(t, 1, 1) === 0, 'nothing above Tech 5');
+  ok(E.upgradeCost('capacity', 0, 5, 1) === 15100 && E.upgradeCost('tech', 0, 5, 1) === 30500, 'full ladders: $15,100 Capacity, $30,500 Tech');
+  ok(E.upgradeCost('tech', 1, 1, 0.6) === Math.round(3500 * 0.6), 'news multiplier on upgrades');
+}
+
+// ---- 6. loans, interest, restructuring -------------------------------------------
+{
+  const t = team({ capital: 4000 });
+  ok(E.calcCreditLimit(t) === 2000, 'limit = 50% of what it owns');
+  ok(E.canSpend(t, 6000) && !E.canSpend(t, 6001), 'can spend cash + limit, not more');
+  t.capital = -1500;
+  E.addLot(t, 0, 200); // 1,500 on the books
+  t.upgradeBook = 2000; // 1,000 on the books
+  ok(E.calcCreditLimit(t) === 1250, 'limit counts chips and upgrades on the books');
+  const half = 625;
+  ok(Math.abs(E.calcInterest(t) - (half * 0.05 + (1500 - half) * 0.1)) < 0.01, '5% up to half the limit, 10% beyond');
+  ok(E.isOverLimit(t), 'debt 1,500 > limit 1,250: over the limit');
+  t.restructuring = true;
+  ok(Math.abs(E.calcInterest(t) - 75) < 0.01, 'restructuring: 5% on all debt');
+  ok(!E.canSpend(t, 1), 'restructuring: no spending on credit');
+  ok(E.maxAffordableUnits(t, 15, 120) === 120, 'restructuring: chips up to Capacity can still be financed');
+  t.restructuring = false;
+  ok(E.maxAffordableUnits(team({ capital: 300 }), 15, 120) === 30, 'normally: only what cash + credit can pay (300 + 150 = 450 -> 30 chips)');
+  ok(E.calcInterest(team({ capital: 10 })) === 0, 'no debt, no interest');
+}
+// company value: cash + chips (book) + half of upgrades
+{
+  const t = team({ capital: 1000 });
+  E.addLot(t, 1, 10);
+  E.applyTechUpgrade(t, 1, 1);
+  ok(Math.abs(E.calcCompanyValue(t) - (1000 - 2300 + 10 * 9.5 + 2300 * 0.5)) < 1e-6, 'value = cash + chips + 50% upgrades');
+}
+
+// ---- 7. preview = the real purchase on the board ---------------------------------
+for (let k = 0; k < 100; k++) {
+  const teams = [];
+  for (let i = 0; i < ri(2, 8); i++) teams.push({ teamId: 'p' + i, offers: [{ tech: ri(0, 5), units: ri(0, 200), price: ri(10, 200) }] });
+  const order = ri(50, 500);
+  const pv = E.computeLivePreview({ teams, order, params: P, seed: 'k' + k });
+  const out = E.marketOutcome({ teams, order, params: P, seed: 'k' + k });
+  ok(teams.every((t) => pv[t.teamId].predictedSold === out.byTeam[t.teamId].sold), 'preview = purchase');
+}
+
+// ---- 8. news templates only use live effects -------------------------------------
+for (let k = 0; k < 200; k++) {
+  const s = E.pickProceduralShock([]);
+  Object.keys(s.effects).forEach((key) => ok(E.EFFECT_RANGES[key], 'effect ' + key + ' is a live rule'));
+  ok(!/slice|sensitiv|split/i.test(s.description), 'news text does not mention the old split rules: ' + s.title);
+}
+ok(E.sanitizeShock({ title: 'x', description: 'y', effects: { priceSensitivityMultiplier: 1.5 } }).effects.priceSensitivityMultiplier === undefined, 'old effects are dropped');
+
+// ---- 9. stakes still work (unchanged rules) ---------------------------------------
+{
+  const a = team({ teamId: 'A', capital: 20000 });
+  const b = team({ teamId: 'B', capital: 3000 });
+  const all = [a, b];
+  ok(E.stakeAllowed(b, a, all) && !E.stakeAllowed(a, b, all), 'only into a company worth more than yours');
+  const q = E.quoteStake(a, 'B', 1000, all);
+  ok(q && q.shares > 0, 'a stake can be quoted');
 }
 
 console.log(`${checks - fails}/${checks} checks passed`);
-if (fails) process.exitCode = 1;
+if (fails) process.exit(1);

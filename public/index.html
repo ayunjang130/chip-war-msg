@@ -7,6 +7,7 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/fonts.css">
 <link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/game.css">
 <script src="/js/icons.js"></script>
 <script src="/js/sound.js"></script>
 <script src="/js/juice.js"></script>
@@ -16,6 +17,7 @@
 <div class="reveal-overlay" id="reveal-overlay" role="dialog" aria-live="polite"><div class="ro-inner"><div class="ro-kicker" id="ro-kicker">Reveal</div><div class="ro-title" id="ro-title">—</div><div class="ro-grid" id="ro-grid"></div><button class="btn btn-ghost btn-sm" id="ro-close" type="button">Continue</button></div></div>
 <script src="/js/engine.js"></script>
 <script src="/js/art.js"></script>
+<script src="/js/fab.js"></script>
 <script src="/js/candles.js"></script>
 <script src="/js/analyst.js"></script>
 <script src="/js/coach.js"></script>
@@ -30,11 +32,15 @@
   <div class="brand"><span class="icon-slot" data-icon="brand"></span><div><div class="brand-name">MSX</div><div class="brand-sub">Model Semiconductor Exchange</div></div></div>
   <div class="stat"><div class="k">Room</div><div class="v mono" id="bar-room" style="font-family:var(--mono); letter-spacing:.1em;">—</div></div>
   <div class="stat" data-show="round"><div class="k">Round</div><div class="v"><span id="hdr-round">1</span><small> / <span id="hdr-total-rounds">6</span></small></div><div class="round-track" id="round-track"></div></div>
-  <div class="stat" data-show="live"><div class="k"><span class="icon-slot" data-icon="clock"></span>Time left</div><div class="v timer" id="hdr-timer">3:00</div></div>
-  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="dollar"></span>Market price <i class="info-tip" data-tip="The average price Apple actually paid per chip last round. Apple's top price depends on a chip's Tech: $90 for Tech 0, about 10% more for each Tech level, and the news can move it.">i</i></div><div class="v">$<span id="hdr-mp">—</span></div></div>
-  <div class="stat" data-show="round"><div class="k"><span class="icon-slot" data-icon="package"></span>Apple demand <i class="info-tip" id="tip-demand" data-tip="Apple buys this many chips in total this round from one shared pool, best-scoring sellers first. It moves live: the cheaper the average price on the board, the more Apple buys.">i</i></div><div class="v" id="hdr-demand">—</div></div>
+  <nav class="phase-steps" data-show="live" id="stage-track" aria-label="Round phases">
+    <span class="ps" data-stage="briefing">Briefing</span><span class="ps" data-stage="invest">Build</span><span class="ps" data-stage="produce">Produce</span><span class="ps" data-stage="pricing">Price</span><span class="ps" data-stage="results">Results</span>
+    <span class="ps-bar"><span id="st-bar-fill"></span></span>
+  </nav>
+  <div class="stat stat-timer" data-show="live"><div class="k">Time left</div><div class="v timer" id="hdr-timer">0:00</div></div>
+  <div class="stat" data-show="round"><div class="k">Apple buys <i class="info-tip" id="tip-demand" data-tip="Chips Apple buys this round, from every company together. Fixed for the round. Apple takes the best value for money first.">i</i></div><div class="v"><span id="hdr-demand">—</span><small> chips</small></div></div>
   <div class="spacer"></div>
-  <div class="stat" style="border-left:1px solid var(--line-soft);"><div class="k"><span class="icon-slot" data-icon="users"></span><span id="bar-me-name">—</span></div><div class="v" id="hdr-me">—</div></div>
+  <div class="stat stat-cash" data-show="round"><div class="k">Cash <i class="info-tip tip-left" id="tip-cash" data-tip="Your company's cash. Below $0 is a loan.">i</i></div><div class="v" id="hdr-cash">—</div></div>
+  <div class="stat stat-me" style="border-left:1px solid var(--line-soft);"><div class="k"><span class="icon-slot" data-icon="users"></span><span id="bar-me-name">—</span></div><div class="v" id="hdr-me">—</div></div>
   <div class="actions"><button class="btn btn-ghost btn-sm coach-toggle" id="btn-guide" type="button" aria-pressed="true"><span class="icon-slot" data-icon="target"></span>Guide</button><button class="btn btn-ghost btn-sm" id="btn-leave-room-bar" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave</button></div>
 </header>
 
@@ -47,7 +53,7 @@
       <div class="hero-copy">
         <div class="hero-kicker">Model Semiconductor Exchange</div>
         <h1 class="hero-title">MSX</h1>
-        <p class="hero-lede">Run a semiconductor company for six rounds. Set your price in front of every rival, invest in Tech and Capacity, and win Apple's orders.</p>
+        <p class="hero-lede">Run a chip company for six rounds. Build your factory, push your Tech, and win Apple's orders with the best value for money.</p>
         <div class="hero-legend"><span><i style="background:var(--up)"></i>Price up</span><span><i style="background:var(--down)"></i>Price down</span><span><i style="background:var(--gold)"></i>Inspection sweep</span></div>
       </div>
     </div>
@@ -136,6 +142,7 @@
         <div class="console-foot">
           <span>New to MSX? <a href="/guide/" id="link-guide" target="_blank" rel="noopener">Read the game guide</a></span>
           <span>Running the match? <a href="/host">Open the host console</a></span>
+          <span>Playing in a tournament? <a href="/cup/">Go to MSX Cup</a></span>
         </div>
       </div>
     </div>
@@ -145,6 +152,10 @@
 <!-- ============ SCREEN: LOBBY ============ -->
 <section id="screen-lobby" class="screen">
   <div class="wrap" style="max-width:1080px;">
+    <div class="cup-strip" id="lobby-cup" hidden>
+      <div class="cup-strip-what"><span class="cup-strip-mark">MSX Cup</span><b id="lobby-cup-match">—</b><span id="lobby-cup-rule"></span></div>
+      <div class="cup-strip-when"><span id="lobby-cup-start">—</span><b id="lobby-cup-count">—</b></div>
+    </div>
     <div class="lobby-hero">
       <div>
         <div class="team-name" id="lobby-company">—</div>
@@ -205,6 +216,21 @@
   </div>
 </section>
 
+<!-- ============ SCREEN: MSX CUP MATCH GATE ============ -->
+<section id="screen-cup" class="screen">
+  <div class="wrap cup-gate">
+    <div class="panel"><div class="panel-body">
+      <p class="cup-gate-kicker">MSX Cup</p>
+      <h1 id="cup-gate-title">Opening your match…</h1>
+      <p id="cup-gate-text">Finding your seat.</p>
+      <div class="cup-gate-actions">
+        <button class="btn btn-primary" id="btn-cup-retry" type="button" hidden>Try again</button>
+        <a class="btn btn-ghost" id="btn-cup-home" href="/cup/">Back to MSX Cup</a>
+      </div>
+    </div></div>
+  </div>
+</section>
+
 <!-- ============ SCREEN: JOIN BLOCKED ============ -->
 <section id="screen-blocked" class="screen">
   <div class="wrap" style="max-width:480px; padding-top:120px;">
@@ -216,161 +242,110 @@
   </div>
 </section>
 
-<!-- ============ SCREEN: GAME ============ -->
+<!-- ============ SCREEN: GAME (every phase on one screen) ============ -->
 <section id="screen-game" class="screen">
-  <div class="wrap">
-    <nav class="stage-track" id="stage-track" aria-label="Round phases">
-      <div class="st-step" data-stage="briefing"><span class="st-n">1</span><span class="st-l">Briefing</span></div>
-      <div class="st-step" data-stage="invest"><span class="st-n">2</span><span class="st-l">Invest</span></div>
-      <div class="st-step" data-stage="produce"><span class="st-n">3</span><span class="st-l">Produce</span></div>
-      <div class="st-step" data-stage="pricing"><span class="st-n">4</span><span class="st-l">Pricing</span></div>
-      <div class="st-step" data-stage="settlement"><span class="st-n">5</span><span class="st-l">Settlement</span></div>
-      <div class="st-bar"><span id="st-bar-fill"></span></div>
-    </nav>
-    <div class="practice-strip" id="practice-strip" hidden></div>
-    <div id="shock-loading" class="shock-loading" style="display:none;"><span class="spin"></span>Reading this round's market news…</div>
-    <div id="shock-banner" class="news-strip">
-      <div class="category-tag" id="shock-tag">MARKET</div>
-      <div class="title" id="shock-title">—</div>
-      <div class="desc" id="shock-desc">—</div>
-      <div class="impact" id="shock-impact">—</div>
-    </div>
-
-    <div class="game-layout">
-      <!-- market: graphs and the board -->
-      <div class="col-market">
-        <div class="panel" id="panel-live">
-          <div class="panel-head">
-            <h3><span class="icon-slot" data-icon="trending"></span>Live price action <i class="info-tip" data-tip="Each company's price through the Pricing phase. Red if it rose, blue if it fell. A new price shows once it has held for 2 seconds, or at once when the company locks in.">i</i></h3>
-            <span class="live-badge"><span class="dot"></span>Live</span>
-          </div>
-          <div class="live-board" id="live-board"></div>
-        </div>
-        <div class="panel" id="panel-board">
-          <div class="panel-head"><h3><span class="icon-slot" data-icon="grid"></span>Order board <i class="info-tip" data-tip="Every company's price and chips for sale. Share = the slice of Apple's order each would win if the round ended now. T·C = Tech and Capacity levels. Worth = what decides the winner. The padlock turns green on lock-in; 3% / 2% / 1% marks the early-lock bonus. In the sealed window at the end, rival figures freeze.">i</i></h3><span class="pill sealed-pill" id="sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed</span></div>
-          <div class="watchlist-scroll">
-            <div class="watchlist-cols">
-              <div class="watchlist-head"><div>Company</div><div>Price</div><div>Chips</div><div>Share</div><div>T · C</div><div>Worth</div><div></div></div>
-              <div id="ticker" class="contents-slot"></div>
-            </div>
-          </div>
-        </div>
+  <div class="console">
+    <div class="deck-top">
+      <div class="practice-strip" id="practice-strip" hidden></div>
+      <div id="shock-loading" class="shock-loading" style="display:none;"><span class="spin"></span>Reading this round's news…</div>
+      <div id="shock-banner" class="news-strip">
+        <div class="category-tag" id="shock-tag">MARKET</div>
+        <div class="title" id="shock-title">—</div>
+        <div class="desc" id="shock-desc">—</div>
+        <div class="impact" id="shock-impact">—</div>
       </div>
+      <div class="action-box" id="action-box">
+        <div class="ab-text"><div class="ab-plan" id="ab-plan">—</div><div class="ab-sub" id="ab-sub"></div></div>
+        <button class="btn btn-primary btn-lg ab-go" id="ab-go" type="button">Confirm</button>
+      </div>
+    </div>
+    <div class="alert-strip" id="alert-strip" hidden></div>
 
-      <!-- the decision, then the team chat -->
-      <div class="col-ticket">
-        <div class="panel decide-panel" id="decide-panel">
-          <div class="stage-hero" id="stage-hero">
-            <div class="sh-emblem" id="sh-emblem"></div>
-            <div class="sh-body">
-              <div class="sh-kicker" id="sh-kicker">Phase</div>
-              <div class="sh-title" id="sh-title">—</div>
-              <div class="sh-text" id="sh-text">—</div>
-            </div>
-          </div>
-          <div class="pos-strip" id="pos-strip"></div>
-          <div class="stake-panel" id="stake-panel" hidden></div>
-          <div class="decide" id="decide">
-            <div class="inv-panel" id="inv-panel" hidden aria-label="Your chips"></div>
-            <div class="dc-options" id="dc-options" role="group" aria-label="Options"></div>
-            <form class="dc-custom" id="dc-custom" novalidate hidden>
-              <span class="dc-custom-label" id="dc-custom-label">Or enter your own</span>
-              <div class="dc-custom-fields" id="dc-custom-fields"></div>
-              <button class="btn btn-sm" type="submit" id="dc-custom-btn">Propose</button>
-              <div class="dc-msg" id="dc-msg" role="status" aria-live="polite"></div>
-            </form>
-            <div class="dc-status" id="dc-status" aria-live="polite"></div>
-            <button class="btn btn-primary btn-block btn-lg" id="dc-confirm" type="button"><span id="dc-confirm-label">Confirm</span></button>
-            <div class="dc-note" id="dc-note"></div>
-            <div class="dc-wait" id="dc-wait"></div>
-            <div class="dc-mini" id="dc-mini"></div>
-          </div>
-        </div>
+    <div class="console-grid" id="console-grid">
+      <!-- market: every company, and the graph -->
+      <section class="pnl pnl-market" id="pnl-market" data-lit="briefing pricing results">
+        <header class="pnl-h"><h3>Market</h3><span class="pnl-sub" id="mk-sub">Apple buys the best value for money first</span><span class="pill sealed-pill" id="sealed-pill" hidden><span class="icon-slot" data-icon="lock"></span>Sealed</span></header>
+        <div class="mk-table" id="mk-table" role="table" aria-label="Every company"></div>
+      </section>
+      <section class="pnl pnl-graph" id="pnl-graph" data-lit="pricing results">
+        <header class="pnl-h"><h3 id="gr-title">Team worth by round</h3><div class="seg" id="gr-seg"><button type="button" data-gr="worth" class="on">Worth</button><button type="button" data-gr="prices">Prices</button></div></header>
+        <div class="gr-box" id="gr-box"></div>
+      </section>
 
-        <div class="panel chat-panel" id="panel-comms">
-          <button class="chat-sheet-bar" id="chat-sheet-bar" type="button" aria-expanded="false" aria-controls="chat-body">
-            <span class="icon-slot" data-icon="message"></span><span class="csb-title">Team chat</span><span class="csb-last" id="csb-last">Talk it through with your team</span><i class="ct-badge" id="csb-badge"></i>
-          </button>
-          <div class="chat-body" id="chat-body">
-            <div class="chat-head">
-              <div class="tabs" role="tablist">
-                <button class="channel-tab active" id="tab-team" data-channel="team" type="button" role="tab"><span class="icon-slot" data-icon="users"></span>Team<i class="ct-badge" id="badge-team"></i></button>
-                <button class="channel-tab" id="tab-global" data-channel="global" type="button" role="tab"><span class="icon-slot" data-icon="message"></span>All teams<i class="ct-badge" id="badge-global"></i></button>
-                <button class="channel-tab" id="tab-contrib" data-channel="contrib" type="button" role="tab"><span class="icon-slot" data-icon="award"></span>Credit</button>
+      <!-- your factory: build, make chips -->
+      <section class="pnl pnl-factory" id="pnl-factory" data-lit="invest produce">
+        <header class="pnl-h"><h3>Factory</h3><span class="lvl" id="fc-lvl">Lv 0</span><span class="pnl-sub" id="fc-sub"></span></header>
+        <div class="kv3" id="fc-stats"></div>
+        <div class="ctl" id="fc-build" data-ctl="invest"></div>
+        <div class="ctl" id="fc-make" data-ctl="produce"></div>
+        <div class="ledger" id="fc-ledger"></div>
+      </section>
+      <section class="pnl pnl-fabview" id="pnl-fabview" data-lit="invest produce">
+        <div class="view-h"><span>Factory floor</span><span id="fv-note"></span></div>
+        <div class="view" id="fab-view"></div>
+      </section>
+
+      <!-- your Tech -->
+      <section class="pnl pnl-tech" id="pnl-tech" data-lit="invest">
+        <header class="pnl-h"><h3>Tech</h3><span class="lvl" id="tc-lvl">T0</span><span class="pnl-sub" id="tc-sub"></span></header>
+        <div class="kv3" id="tc-stats"></div>
+        <div class="ctl" id="tc-build" data-ctl="invest"></div>
+      </section>
+      <section class="pnl pnl-chipview" id="pnl-chipview" data-lit="invest">
+        <div class="view-h"><span>Chip blueprint</span><span id="cv-note"></span></div>
+        <div class="view" id="chip-view"></div>
+      </section>
+
+      <!-- selling to Apple -->
+      <section class="pnl pnl-sell" id="pnl-sell" data-lit="pricing">
+        <header class="pnl-h"><h3>Sell to Apple</h3><span class="pnl-sub" id="sl-sub"></span></header>
+        <div class="sell" id="sell"></div>
+      </section>
+
+      <!-- results of the round (over the floor views) -->
+      <section class="pnl pnl-results" id="pnl-results" hidden>
+        <header class="pnl-h"><h3 id="rs-title">Round results</h3><span class="pnl-sub" id="rs-sub"></span><span class="pnl-sub rs-next" id="res-waiting-text"></span></header>
+        <div class="rs-body" id="rs-body"></div>
+      </section>
+
+      <!-- investors and the team chat -->
+      <aside class="side" id="side">
+        <section class="pnl pnl-invest" id="pnl-invest" data-lit="briefing invest">
+          <header class="pnl-h"><h3>Investors</h3><span class="pnl-sub" id="iv-sub"></span></header>
+          <div class="stake-panel" id="stake-panel"></div>
+        </section>
+        <div class="side-chat" id="side-chat">
+          <div class="panel chat-panel" id="panel-comms">
+            <button class="chat-sheet-bar" id="chat-sheet-bar" type="button" aria-expanded="false" aria-controls="chat-body">
+              <span class="icon-slot" data-icon="message"></span><span class="csb-title">Team chat</span><span class="csb-last" id="csb-last">Talk it through with your team</span><i class="ct-badge" id="csb-badge"></i>
+            </button>
+            <div class="chat-body" id="chat-body">
+              <div class="chat-head">
+                <div class="tabs" role="tablist">
+                  <button class="channel-tab active" id="tab-team" data-channel="team" type="button" role="tab"><span class="icon-slot" data-icon="users"></span>Team<i class="ct-badge" id="badge-team"></i></button>
+                  <button class="channel-tab" id="tab-global" data-channel="global" type="button" role="tab"><span class="icon-slot" data-icon="message"></span>All teams<i class="ct-badge" id="badge-global"></i></button>
+                  <button class="channel-tab" id="tab-contrib" data-channel="contrib" type="button" role="tab"><span class="icon-slot" data-icon="award"></span>Credit</button>
+                </div>
+                <span class="chat-online" id="chat-online"></span>
               </div>
-              <span class="chat-online" id="chat-online"></span>
-            </div>
-            <div id="comms-chat">
-              <div class="chat-log" id="chat-log-team" aria-live="polite"></div>
-              <div class="chat-log" id="chat-log-global" style="display:none;"></div>
-              <div class="quick-chips" id="quick-chips" aria-label="Quick messages"></div>
-              <div class="chat-row">
-                <input id="chat-input" maxlength="240" placeholder="Message your team" aria-label="Chat message" autocomplete="off">
-                <button class="btn btn-sm btn-icon" id="btn-chat-send" type="button"><span class="icon-slot" data-icon="send"></span>Send</button>
+              <div id="comms-chat">
+                <div class="chat-log" id="chat-log-team" aria-live="polite"></div>
+                <div class="chat-log" id="chat-log-global" style="display:none;"></div>
+                <div class="quick-chips" id="quick-chips" aria-label="Quick messages"></div>
+                <div class="chat-row">
+                  <input id="chat-input" maxlength="240" placeholder="Message your team" aria-label="Chat message" autocomplete="off">
+                  <button class="btn btn-sm btn-icon" id="btn-chat-send" type="button"><span class="icon-slot" data-icon="send"></span>Send</button>
+                </div>
               </div>
-            </div>
-            <div id="comms-contrib" style="display:none;">
-              <div class="contrib-legend"><span><i class="c-pricing"></i>Ideas used</span><span><i class="c-execution"></i>Decisions</span><span><i class="c-investment"></i>Investing</span><span><i class="c-communication"></i>Talk</span><i class="info-tip tip-left" data-tip="Ideas used: the team went with your proposal (3). Decisions: the captain confirmed a phase (1). Investing: bought a stake that round (3). Talk: chat, capped per round.">i</i></div>
-              <div class="contrib-list" id="contrib-list"></div>
+              <div id="comms-contrib" style="display:none;">
+                <div class="contrib-legend"><span><i class="c-pricing"></i>Ideas used</span><span><i class="c-execution"></i>Decisions</span><span><i class="c-investment"></i>Investing</span><span><i class="c-communication"></i>Talk</span><i class="info-tip tip-left" data-tip="Ideas used: the team went with your proposal (3). Decisions: the captain confirmed a phase (1). Investing: bought a stake that round (3). Talk: chat, capped per round.">i</i></div>
+                <div class="contrib-list" id="contrib-list"></div>
+              </div>
             </div>
           </div>
         </div>
-      </div>
+      </aside>
     </div>
-  </div>
-</section>
-
-<!-- ============ SCREEN: RESULTS ============ -->
-<section id="screen-results" class="screen">
-  <div class="wrap" style="max-width:1200px;">
-    <div class="page-head">
-      <div>
-        <div class="kicker">Market closed</div>
-        <h1>Round <span id="res-round">1</span> results</h1>
-      </div>
-      <div class="summary-strip" id="res-summary">
-        <div><div class="k">Market price</div><div class="v">$<span id="res-mp">—</span></div></div>
-        <div><div class="k">You sold</div><div class="v" id="res-my-sold">—</div></div>
-        <div><div class="k">Profit</div><div class="v" id="res-my-profit">—</div></div>
-        <div><div class="k">Team worth</div><div class="v" id="res-my-worth">—</div></div>
-      </div>
-    </div>
-    <div class="practice-strip" id="res-practice" hidden></div>
-    <p class="res-batches" id="res-batches" hidden></p>
-    <div class="news-strip" id="res-shock-banner">
-      <div class="category-tag" id="res-shock-tag">MARKET</div>
-      <div class="title" id="res-shock-title">—</div>
-      <div class="desc" id="res-shock-desc">—</div>
-      <div class="impact" id="res-shock-impact">—</div>
-    </div>
-    <div class="panel settle-panel" id="settle-panel">
-      <div class="panel-head"><h3><span class="icon-slot" data-icon="package"></span>How Apple split its order <i class="info-tip" data-tip="Apple splits its order by deal: your price, made cheaper by Tech (10% of value per level) and by an early lock-in. The better the deal, the bigger the slice - but nobody gets everything. A company that runs out of chips passes the rest of its slice to the others.">i</i></h3><span class="pill" id="settle-demand">—</span></div>
-      <div class="order-split" id="order-split" aria-hidden="true"></div>
-      <div class="settle-rows" id="settle-rows"></div>
-    </div>
-    <div class="panel standings-panel" id="standings-panel">
-      <div class="panel-head"><h3><span class="icon-slot" data-icon="award"></span>Standings: team worth <i class="info-tip" data-tip="Team worth = your company (cash + unsold chips at half their cost + half of what upgrades cost) plus the value of your stakes in other companies, minus the slice outside investors own of yours. Highest after round 6 wins.">i</i></h3></div>
-      <div class="live-board" id="standings-board"></div>
-    </div>
-    <details class="res-details">
-    <summary>Full results table and team activity</summary>
-    <div class="results-grid">
-      <div class="panel" id="res-table-panel">
-        <div class="panel-head"><h3><span class="icon-slot" data-icon="trending"></span>All companies</h3></div>
-        <div style="overflow-x:auto;">
-          <table>
-            <thead><tr><th>Company</th><th>Price</th><th>Deal</th><th>Share</th><th>Sold</th><th>Revenue</th><th>Cost</th><th>Profit</th><th>Unsold</th><th>Worth</th></tr></thead>
-            <tbody id="res-table-body"></tbody>
-          </table>
-        </div>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h3><span class="icon-slot" data-icon="award"></span>Your team this round</h3></div>
-        <div class="contrib-list" id="res-contrib"></div>
-      </div>
-    </div>
-    </details>
-    <div class="next-round-line" id="res-waiting-msg"><span class="spin"></span><span id="res-waiting-text">Next round opens automatically.</span></div>
   </div>
 </section>
 
@@ -387,6 +362,7 @@
         <button class="btn btn-outline-danger" id="btn-leave-room-final" type="button"><span class="icon-slot" data-icon="logOut"></span>Leave game</button>
       </div>
     </div>
+    <div class="cup-outcome" id="final-cup" hidden></div>
     <div class="results-grid">
       <div class="panel">
         <div class="panel-head"><h3><span class="icon-slot" data-icon="star"></span>Final standings <i class="info-tip" data-tip="Team worth = own company (cash + unsold chips at half their cost + half of upgrade spending) + stakes in other companies - the slice outside investors own.">i</i></h3></div>

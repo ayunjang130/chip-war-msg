@@ -1,335 +1,266 @@
 // bots.js
-// Profit-maximising company bots. Pure functions: they read a "view" of the
-// market (only what a real team could see) and return a decision. The server
-// and the balance simulator (tools/sim.js) both use this file, so the bots
-// tested offline are exactly the bots that play in class.
+// Company bots for the v17 market. Pure functions: they read a "view" (only
+// what a real team could see) and return a decision. The server and the
+// balance simulator (tools/sim.js) build the view with the same function
+// (buildView), so the bots tested offline are exactly the bots in class.
 //
 // How a bot thinks
-//  - Planning (production, upgrades): Apple's order shrinks as prices rise,
-//    so the more chips everyone brings, the lower the price that sells them
-//    all (a market-clearing price). The bot estimates what rivals will bring,
-//    then picks the amount that maximises its own profit at the price that
-//    clears the market - the classic "how much should we make" trade-off.
-//  - Pricing: the bot runs Apple's real purchase (engine.marketOutcome) for
-//    every candidate price. It does not assume rivals sit still: it first
-//    works out how each rival that has not locked in would best respond to
-//    the board, then best-responds to that (with a little weight on "they
-//    don't move"). It also values unsold chips: worth making again next
-//    round only up to what it can sell, salvage beyond that.
-//  - Upgrades: one round of profit with and without the upgrade, times the
-//    rounds left, plus the half that stays on the books, minus the cost and
-//    any loan interest. It buys only when that clearly pays.
-//  - Stakes: buys into a company whose expected growth beats the 20% premium
-//    by a margin, using only spare cash. Sells a stake (10% fee) when that
-//    company looks set to shrink by more than the fee; buys its own shares
-//    back (at today's share price) only when its own growth clearly beats it.
-// Personalities (tech / capacity / balanced) only nudge these sums.
+//  - Pricing: Apple buys the best value for money first (price / top price
+//    for the chip's Tech) and pays each seller its own price. The bot tries
+//    every price on the board it can see (rivals that have locked are final;
+//    the others may still undercut a little) and keeps the one that earns
+//    the most, counting what unsold chips are still worth.
+//  - Making chips: as many as it expects to sell (Capacity at most), less
+//    what is already in the warehouse, never more than it can pay for.
+//  - Upgrades: the extra profit an upgrade should bring over the rounds left
+//    against what it really costs (half stays on the books). Capacity is
+//    judged against the forecast: next round's order vs every factory.
+//    A factory level that keeps standing idle is torn down.
+//  - Stakes: buys into a company (worth more than itself) whose expected
+//    growth beats the 20% premium by a margin, using only spare cash.
+// Personalities (tech / capacity / balanced) only lean on these sums.
 'use strict';
 const engine = require('./engine');
 const C = engine.CONFIG;
 
 function rng(seed) {
   if (seed == null) return Math.random;
-  let s = seed >>> 0 || 1;
-  return () => {
+  // mix the seed first: small or neighbouring seeds would otherwise start
+  // with tiny, correlated numbers (which quietly favoured the first seat)
+  let s = (seed >>> 0) ^ 0x9e3779b9;
+  s = Math.imul(s ^ (s >>> 16), 0x85ebca6b);
+  s = Math.imul(s ^ (s >>> 13), 0xc2b2ae35);
+  s = (s ^ (s >>> 16)) >>> 0 || 1;
+  const next = () => {
     s ^= s << 13;
     s ^= s >>> 17;
     s ^= s << 5;
-    return ((s >>> 0) % 1e9) / 1e9;
+    return (s >>> 0) / 4294967296; // uniform in [0, 1)
   };
+  next();
+  next();
+  return next;
+}
+const LEAN = {
+  tech: { tech: 1.0, cap: 0.35, appetite: 0.6, aggr: 0.01 },
+  capacity: { tech: 0.2, cap: 1.0, appetite: 0.6, aggr: 0.02 },
+  balanced: { tech: 0.6, cap: 0.6, appetite: 0.5, aggr: 0.0 }
+};
+function leanOf(view) {
+  return LEAN[view.personality] || LEAN.balanced;
 }
 
-// ---- unsold chips ---------------------------------------------------------
-function salvageOf(unitCost) {
-  return (unitCost || 15) * C.INVENTORY_SALVAGE_RATE;
-}
-function holdValue(view, unitCost) {
-  const uc = unitCost || view.me.unitCost;
-  if (view.round >= view.totalRounds) return salvageOf(uc);
-  return Math.max(salvageOf(uc), Math.min(uc * 0.7, 25));
-}
-// Value of u unsold chips: useful carry-over up to what we can sell next
-// round on top of the automatic 50, salvage-minus beyond that.
-function holdSchedule(view, unitCost, expectedSales) {
-  const salvage = salvageOf(unitCost || view.me.unitCost);
-  if (view.round >= view.totalRounds) return (u) => u * salvage;
-  const useful = Math.max(0, Math.round((expectedSales || view.baseDemandPerTeam || 60) - C.MIN_PRODUCTION));
-  const hv = holdValue(view, unitCost);
-  return (u) => Math.min(u, useful) * hv + Math.max(0, u - useful) * salvage * 0.8;
-}
-
-// ---- planning: market-clearing price for a total supply --------------------
-// Apple's order at deal price P: N x base x (1 + e (ref - P)/ref), clamped.
-// Inverse: the deal price at which Apple takes S chips.
-function clearing(view, totalSupply) {
-  const N = (view.rivals ? view.rivals.length : 0) + 1;
-  const Dref = N * view.baseDemandPerTeam;
-  const f = Math.max(C.DEMAND_MIN_FACTOR, Math.min(C.DEMAND_MAX_FACTOR, totalSupply / Math.max(1, Dref)));
-  const P = C.DEMAND_REFERENCE_PRICE * (1 - (f - 1) / C.DEMAND_ELASTICITY);
-  const maxSold = C.DEMAND_MAX_FACTOR * Dref;
-  return { dealPrice: P, sellFraction: Math.min(1, maxSold / Math.max(1, totalSupply)) };
-}
-// Rivals' supply before they decide: what they hold + last round's extra run.
-function rivalSupply(view) {
-  return view.rivals.reduce((s, r) => {
-    if (r.sellable != null) return s + r.sellable;
-    const lastExtra = r.lastMade != null ? Math.max(0, r.lastMade - C.MIN_PRODUCTION) : Math.max(0, (r.lastSold || 0) - C.MIN_PRODUCTION);
-    return s + Math.max(C.MIN_PRODUCTION, (r.inventory || 0) + lastExtra);
-  }, 0);
-}
 /**
- * Best extra production for a setup, Cournot style.
- * setup: { techLevel, unitCost, standardCapacity, maxProduction,
- *          producedThisRound, inventory, forcedCost }
- * Returns { extra, profit, price, sold }.
+ * What a team can see, in one shape for the server and the simulator.
+ * me / rivals: team objects (engine shape). market: { round, totalRounds,
+ * params, order, companies, marketValue (last round's marginal value),
+ * unitCostMult, capMult, techCostMult, capCostMult, sealed }.
+ * offers: { [teamId]: [{ tech, units, price }] } as shown on the board now
+ * (frozen for rivals in the sealed window), locked: { [teamId]: bool }.
  */
-function planRound(view, setup, otherSupply) {
-  const premium = view.params.techPremium;
-  const tf = 1 + premium * setup.techLevel;
-  const maxP = view.maxPrice || C.APPLE_MAX_PRICE;
-  const maxExtra = Math.max(0, setup.maxProduction - setup.producedThisRound);
-  const So = otherSupply != null ? otherSupply : rivalSupply(view);
-  const hold = holdSchedule(view, setup.unitCost, setup.expectedSales != null ? setup.expectedSales : view.me.expectedSales);
-  let best = { extra: 0, profit: -Infinity, price: 0, sold: 0 };
-  for (let e = 0; e <= maxExtra; e += 5) {
-    const q = setup.inventory + e;
-    const cl = clearing(view, So + q);
-    // a company with better Tech gets the same deal at a higher sticker price
-    const price = Math.min(maxP, cl.dealPrice * tf);
-    const sold = q * cl.sellFraction;
-    const cost = engine.calcProductionCost(e, setup.producedThisRound, setup.standardCapacity, setup.unitCost).cost;
-    const profit = price * sold + hold(q - sold) - cost - (setup.forcedCost || 0);
-    if (profit > best.profit + 1e-6) best = { extra: e, profit, price: Math.round(price), sold: Math.round(sold) };
-  }
-  return best;
-}
-
-// Everyone is planning at the same time. Instead of assuming rivals repeat
-// last round (which makes everyone over- then under-produce, round after
-// round), find the supplies where each company's plan is the best answer to
-// everyone else's plan (a Cournot equilibrium), using only public facts:
-// each rival's chips on hand, levels and therefore costs.
-function equilibriumPlans(view, mySetup) {
-  const rivals = view.rivals.map((r) => {
-    const s = view.costAt(r.techLevel, r.capacityLevel || 0);
-    return {
-      techLevel: r.techLevel,
-      unitCost: s.unitCost,
-      standardCapacity: s.standardCapacity,
-      maxProduction: s.maxProduction,
-      producedThisRound: C.MIN_PRODUCTION,
-      inventory: r.inventory != null ? r.inventory : C.MIN_PRODUCTION,
-      forcedCost: 0,
-      expectedSales: r.lastSold || view.baseDemandPerTeam,
-      fixed: r.sellable != null ? r.sellable : null // already known (revealed)
-    };
+function buildView({ me, rivals, market, offers, locked, personality }) {
+  const m = market || {};
+  const capNow = engine.calcCapacity(me.capacityLevel, m.capMult);
+  const nextIdx = Math.min(C.ORDER_PER_COMPANY.length - 1, (m.round || 1));
+  const nextOrder = (m.round || 1) >= (m.totalRounds || C.ROUNDS) ? 0 : C.ORDER_PER_COMPANY[nextIdx] * (m.companies || 1 + (rivals || []).length);
+  const teamView = (t) => ({
+    teamId: t.teamId,
+    techLevel: t.techLevel || 0,
+    capacityLevel: t.capacityLevel || 0,
+    capacityNext: engine.capacityNextOf(t),
+    capacity: engine.calcCapacity(t.capacityLevel, m.capMult),
+    inventory: t.inventory || 0,
+    lastSold: t.lastSold || 0,
+    lastOffered: t.lastOffered || 0,
+    offers: offers && offers[t.teamId] ? offers[t.teamId] : null,
+    locked: !!(locked && locked[t.teamId])
   });
-  const all = [mySetup].concat(rivals);
-  let supply = all.map((s, i) => (s.fixed != null ? s.fixed : s.inventory + (i === 0 ? 0 : Math.max(0, (view.rivals[i - 1].lastMade || C.MIN_PRODUCTION) - C.MIN_PRODUCTION))));
-  let plans = [];
-  for (let k = 0; k < 10; k++) {
-    const total = supply.reduce((a, b) => a + b, 0);
-    plans = all.map((s, i) => (s.fixed != null ? { extra: s.fixed - s.inventory } : planRound(view, s, total - supply[i])));
-    const next = all.map((s, i) => (s.fixed != null ? s.fixed : s.inventory + plans[i].extra));
-    const moved = next.reduce((m, x, i) => Math.max(m, Math.abs(x - supply[i])), 0);
-    supply = supply.map((x, i) => 0.5 * x + 0.5 * next[i]);
-    if (moved < 3) break;
-  }
-  const total = supply.reduce((a, b) => a + b, 0);
-  return { mine: planRound(view, mySetup, total - supply[0]), otherSupply: total - supply[0] };
+  return {
+    round: m.round || 1,
+    totalRounds: m.totalRounds || C.ROUNDS,
+    params: m.params || engine.marketParams(null),
+    order: m.order || 0,
+    nextOrder,
+    companies: m.companies || 1 + (rivals || []).length,
+    marketValue: m.marketValue != null ? m.marketValue : null,
+    sealed: !!m.sealed,
+    personality: personality || 'balanced',
+    mult: { unit: m.unitCostMult || 1, cap: m.capMult || 1, tech: m.techCostMult || 1, capCost: m.capCostMult || 1 },
+    me: Object.assign(teamView(me), {
+      capital: me.capital,
+      lots: (me.lots || []).map((l) => ({ tech: l.tech, units: l.units, salvage: l.salvage })),
+      restructuring: !!me.restructuring,
+      capacity: capNow,
+      unitCost: engine.calcUnitCost(me.techLevel, m.unitCostMult),
+      creditLimit: engine.calcCreditLimit(me),
+      spendRoom: engine.spendRoom(me),
+      team: me
+    }),
+    rivals: (rivals || []).map(teamView)
+  };
 }
 
-// ---- pricing: Apple's real purchase, level-k ---------------------------------
-function outcomeFor(view, players) {
-  return engine.marketOutcome({
-    teams: players.map((p) => ({ teamId: p.teamId, price: p.price, quantity: p.quantity, techLevel: p.techLevel, lockBonus: p.lockBonus || 0 })),
-    baseDemandPerTeam: view.baseDemandPerTeam,
-    params: view.params
-  }).results;
+// Every bot wants an upgrade to pay for itself; a personality only makes it
+// a little keener on its own kind (x0.92 .. x1.2 of the expected gain).
+function eager(lean) {
+  return 0.85 + 0.35 * (lean || 0);
 }
-// Best price for players[i] given everyone else's prices (several boards
-// with weights). Returns { price, value, sold }.
-function bestResponse(view, players, i, boards, step) {
-  const me = players[i];
-  const maxP = me.maxPrice || view.maxPrice || C.APPLE_MAX_PRICE;
-  const lo = Math.max(1, Math.ceil(holdValue(view, me.unitCost)) + 1);
-  const hold = holdSchedule(view, me.unitCost, me.expectedSales);
-  const pf = me.priceFactor || 1; // older batches sell below the asked price
-  const evalAt = (p) => {
-    let value = 0;
-    let sold = 0;
-    boards.forEach((b) => {
-      const ps = b.players.map((x, j) => (j === i ? { ...x, price: p } : x));
-      const s = (outcomeFor(view, ps).find((r) => r.teamId === me.teamId) || { purchased: 0 }).purchased;
-      value += b.weight * (p * pf * s + hold(me.quantity - s));
-      sold += b.weight * s;
-    });
-    return { price: p, value, sold };
-  };
-  let best = { price: Math.min(maxP, Math.max(lo, me.price || lo)), value: -Infinity, sold: 0 };
-  if (me.quantity <= 0) return { price: best.price, value: 0, sold: 0 };
-  const st = step || 1;
-  for (let p = lo; p <= maxP; p += st) {
-    const r = evalAt(p);
-    if (r.value > best.value + 1e-6) best = r;
+// The value level the market is likely to clear at (share of top price).
+function expectedValue(view) {
+  return view.marketValue != null ? Math.max(0.3, Math.min(1, view.marketValue)) : 0.65;
+}
+function lastFill(view) {
+  const me = view.me;
+  return me.lastOffered > 0 ? me.lastSold / me.lastOffered : 1;
+}
+function expectedSales(view) {
+  const me = view.me;
+  const fair = view.order / Math.max(1, view.companies);
+  if (view.round <= 1 || !me.lastOffered) return Math.min(me.capacity, Math.round(fair * 1.15));
+  const fill = lastFill(view);
+  if (fill >= 0.999) return me.capacity;
+  return Math.max(10, Math.min(me.capacity, Math.round(me.lastSold * 1.1 + 8)));
+}
+
+/** Upgrades: { tech, cap, demolish } (levels). */
+function decideUpgrades(view, seed) {
+  const me = view.me;
+  const lean = leanOf(view);
+  const R = Math.max(1, view.totalRounds - view.round + 1); // rounds left, this one included
+  const out = { tech: 0, cap: 0, demolish: 0 };
+  const m = expectedValue(view);
+  const fill = lastFill(view);
+  const ceil = view.params.ceilings;
+  const unitStep = C.TECH_UNIT_COST_STEP * view.mult.unit;
+  // tear down a top level that keeps standing idle
+  const capLevel = me.capacityNext;
+  if (capLevel > 0 && view.round > 1 && fill < 0.6) {
+    const marginChip = Math.max(0, m * ceil[me.techLevel] - me.unitCost);
+    const idleCost = engine.calcUpkeep(capLevel, me.restructuring) - engine.calcUpkeep(capLevel - 1, me.restructuring);
+    const topEarns = C.CAPACITY_PER_LEVEL * view.mult.cap * Math.max(0.1, fill) * marginChip;
+    if (idleCost > topEarns || me.restructuring) out.demolish = 1;
   }
-  if (st > 1) {
-    for (let p = Math.max(lo, best.price - st + 1); p <= Math.min(maxP, best.price + st - 1); p++) {
-      const r = evalAt(p);
-      if (r.value > best.value + 1e-6) best = r;
+  if (me.restructuring || out.demolish) return out;
+  let room = me.spendRoom - me.creditLimit * (1 - lean.appetite); // keep part of the credit line unused
+  const sales = Math.max(10, expectedSales(view));
+  // Tech: more per chip (and a better place in Apple's queue) for the rounds left
+  if (me.techLevel < C.TECH_MAX && lean.tech > 0) {
+    const nt = me.techLevel + 1;
+    const cost = engine.upgradeCost('tech', me.techLevel, 1, view.mult.tech);
+    const gain = (m * (ceil[nt] - ceil[me.techLevel]) - unitStep) * sales * R * 1.15;
+    const real = cost * (1 - C.UPGRADE_BOOK_RATE);
+    if (gain * eager(lean.tech) > real && cost <= room) {
+      out.tech = 1;
+      room -= cost;
     }
   }
-  return best;
+  // Capacity: ready next round, so only worth it when the forecast is tight
+  if (capLevel < C.CAPACITY_MAX && lean.cap > 0 && R > 1 && view.nextOrder > 0) {
+    const nl = capLevel + 1;
+    const cost = engine.upgradeCost('capacity', capLevel, 1, view.mult.capCost);
+    // Apple buys the best value first: the extra chips sell if the chips of
+    // the rivals ahead of us in the queue (better Tech, half of equal Tech)
+    // plus ours leave room in next round's order.
+    const myTech = me.techLevel + out.tech;
+    const ahead = view.rivals.reduce((s, r) => s + engine.calcCapacity(r.capacityNext) * (r.techLevel > myTech ? 0.9 : r.techLevel === myTech ? 0.45 : 0.1), 0);
+    const queueRoom = view.nextOrder - ahead - engine.calcCapacity(capLevel) * 0.9;
+    const everyone = view.rivals.reduce((s, r) => s + engine.calcCapacity(r.capacityNext), 0) + engine.calcCapacity(nl);
+    // ...softened by how oversupplied the whole industry will be (others build too)
+    const T = (0.9 * everyone) / view.nextOrder;
+    const industry = Math.max(0.15, Math.min(1, (1.45 - T) / 0.45));
+    const p = Math.max(0.05, Math.min(0.9, queueRoom / C.CAPACITY_PER_LEVEL)) * industry * (fill >= 0.95 ? 1 : 0.5 + 0.5 * fill);
+    const mGlut = everyone > view.nextOrder * 1.35 ? Math.max(0, m - 0.08) : m; // a glut pushes prices down
+    const margin = Math.max(0, mGlut * ceil[me.techLevel + out.tech] - me.unitCost - out.tech * unitStep);
+    const gain = (C.CAPACITY_PER_LEVEL * p * margin - (engine.calcUpkeep(nl) - engine.calcUpkeep(capLevel))) * (R - 1);
+    const real = cost * (1 - C.UPGRADE_BOOK_RATE);
+    if (gain * eager(lean.cap) > real && cost <= room) {
+      out.cap = 1;
+      room -= cost;
+    }
+  }
+  return out;
 }
 
-// What a full board is worth to player i: sales at its price plus the value
-// of whatever it does not sell.
-function valueOn(view, board, i, hold) {
-  const me = board[i];
-  const s = (outcomeFor(view, board).find((r) => r.teamId === me.teamId) || { purchased: 0 }).purchased;
-  return { value: me.price * (me.priceFactor || 1) * s + hold(me.quantity - s), sold: s };
-}
-function decidePrice(view) {
+/** Making chips: { make }. */
+function decideProduction(view) {
   const me = view.me;
-  const maxP = view.maxPrice || C.APPLE_MAX_PRICE;
-  const players = [
-    { teamId: me.teamId, price: Math.min(maxP, me.price || view.marketPrice || C.DEMAND_REFERENCE_PRICE), quantity: me.sellable, techLevel: me.techLevel, lockBonus: view.expectedLockBonus || 0, unitCost: me.unitCost, expectedSales: me.expectedSales, locked: false, maxPrice: maxP, priceFactor: me.priceFactor || 1 }
-  ].concat(
-    view.rivals.map((r) => ({
-      teamId: r.teamId,
-      maxPrice: r.maxPrice || maxP,
-      price: Math.min(r.maxPrice || maxP, r.price > 0 ? r.price : view.marketPrice || C.DEMAND_REFERENCE_PRICE),
-      quantity: r.quantity != null ? r.quantity : r.sellable != null ? r.sellable : Math.max(C.MIN_PRODUCTION, r.inventory || 0),
-      techLevel: r.techLevel,
-      lockBonus: r.lockBonus || 0,
-      unitCost: engine.calcUnitCost(r.techLevel, r.capacityLevel || 0),
-      expectedSales: r.lastSold || view.baseDemandPerTeam,
-      locked: !!r.locked
-    }))
-  );
-  if (me.sellable <= 0) return { price: Math.min(maxP, Math.round(players[0].price)), quantity: 0, expectedSold: 0 };
-  const movers = players.map((p, j) => j > 0 && !p.locked);
-  const level1 = (board) =>
-    board.map((p, j) => (movers[j] ? { ...p, price: bestResponse(view, board, j, [{ players: board, weight: 1 }], 3).price } : p));
-
-  // Sealed window (or nobody left to react): rivals cannot see our price, so
-  // best-respond to what they are likely to do anyway.
-  if (view.sealed || !movers.some(Boolean)) {
-    const board = players.map((p) => ({ ...p }));
-    const boards = movers.some(Boolean) ? [{ players: level1(board), weight: 0.7 }, { players: board, weight: 0.3 }] : [{ players: board, weight: 1 }];
-    const br = bestResponse(view, boards[0].players, 0, boards, 1);
-    return { price: br.price, quantity: me.sellable, expectedSold: Math.round(br.sold) };
-  }
-
-  // Open board: we lock now, and everyone who has not locked yet will see
-  // our price before they decide (we move first). So for each price we
-  // might post, work out how each of them would answer it, then score the
-  // price on: they answer (60%), they answer and shade 6% lower (20%),
-  // nobody reacts (20%). A sky-high price looks good only if rivals cannot
-  // cover Apple's order even after they have seen it - which is rare.
-  const hold = holdSchedule(view, me.unitCost, me.expectedSales);
-  const lo = Math.max(1, Math.ceil(holdValue(view, me.unitCost)) + 1);
-  const score = (p, answered) => {
-    const a = answered.map((x, j) => (j === 0 ? { ...x, price: p } : x));
-    const u = a.map((x, j) => (movers[j] ? { ...x, price: Math.max(1, Math.round(x.price * 0.94)) } : x));
-    const n = players.map((x, j) => (j === 0 ? { ...x, price: p } : x));
-    const A = valueOn(view, a, 0, hold);
-    const U = valueOn(view, u, 0, hold);
-    const N = valueOn(view, n, 0, hold);
-    return { value: 0.6 * A.value + 0.2 * U.value + 0.2 * N.value, sold: 0.6 * A.sold + 0.2 * U.sold + 0.2 * N.sold };
-  };
-  const anchors = [];
-  for (let p = lo; p < maxP; p += 4) anchors.push(p);
-  anchors.push(maxP);
-  let best = null;
-  anchors.forEach((p) => {
-    const posted = players.map((x, j) => (j === 0 ? { ...x, price: p, locked: true } : x));
-    const answered = level1(posted);
-    const r = score(p, answered);
-    if (!best || r.value > best.value + 1e-6) best = { price: p, value: r.value, sold: r.sold, answered };
-  });
-  for (let p = Math.max(lo, best.price - 3); p <= Math.min(maxP, best.price + 3); p++) {
-    const r = score(p, best.answered);
-    if (r.value > best.value + 1e-6) best = { ...best, price: p, value: r.value, sold: r.sold };
-  }
-  return { price: best.price, quantity: me.sellable, expectedSold: Math.round(best.sold) };
+  const cap = me.capacity;
+  const stock = Math.min(me.inventory, cap);
+  const m = expectedValue(view);
+  const price = m * view.params.ceilings[me.techLevel];
+  let target = expectedSales(view);
+  if (view.round >= view.totalRounds) target = Math.min(target, Math.round(view.order / Math.max(1, view.companies) * 1.3));
+  if (price < me.unitCost * 1.05) target = Math.round(target * 0.5); // chips would barely pay
+  let make = Math.max(0, Math.min(cap, target) - stock);
+  make = Math.min(make, engine.maxAffordableUnits(me.team, me.unitCost, cap));
+  return { make: Math.max(0, Math.floor(make)) };
 }
 
-// ---- decisions ----------------------------------------------------------------
+// What an unsold chip is still worth to us (book value, or a sale next round).
+function holdValue(view, lot) {
+  const salvage = lot.salvage;
+  if (view.round >= view.totalRounds) return salvage;
+  const m = expectedValue(view);
+  return Math.max(salvage * C.INVENTORY_DECAY, Math.min(view.me.unitCost * 0.9, m * view.params.ceilings[lot.tech] * 0.6));
+}
+
+/**
+ * Pricing: { price, prices, sell }. price is for chips of the current Tech;
+ * older batches go at the same value for money (prices: none).
+ */
+function decidePrice(view, seed) {
+  const me = view.me;
+  const lean = leanOf(view);
+  const r = rng(seed);
+  const P = view.params;
+  const lots = me.lots.filter((l) => l.units > 0);
+  if (!lots.length) return { price: Math.round(expectedValue(view) * P.ceilings[me.techLevel]), prices: null, sell: null };
+  // rivals as seen: locked = final; open ones may still shave a little off
+  const rivalTeams = view.rivals
+    .filter((x) => x.offers && x.offers.length)
+    .map((x) => ({
+      teamId: x.teamId,
+      offers: x.offers.map((o) => ({ tech: o.tech, units: o.units, price: x.locked || view.sealed ? o.price : Math.max(1, Math.round(o.price * (0.97 + r() * 0.02))) }))
+    }));
+  const topNew = P.ceilings[me.techLevel];
+  const cheapest = Math.max(1, Math.ceil(me.unitCost * 1.02));
+  const minV = Math.min(1, cheapest / topNew);
+  const team = me.team;
+  const cands = [];
+  for (let v = minV; v <= 1.0001; v += 0.01) {
+    const price = Math.max(cheapest, Math.min(topNew, Math.round(v * topNew)));
+    const offers = engine.buildOffers(team, { price, shipCap: me.capacity, params: P });
+    const out = engine.marketOutcome({ teams: rivalTeams.concat([{ teamId: me.teamId, offers }]), order: view.order, params: P, seed: 'bot' });
+    const mine = out.byTeam[me.teamId];
+    let value = mine.revenue;
+    // unsold chips keep some value
+    mine.batches.forEach((b) => {
+      const lot = lots.find((l) => l.tech === b.tech);
+      if (lot) value += (b.units - b.sold) * holdValue(view, lot);
+    });
+    lots.forEach((l) => {
+      const offered = offers.find((o) => o.tech === l.tech);
+      const kept = l.units - (offered ? offered.units : 0);
+      if (kept > 0) value += kept * holdValue(view, l);
+    });
+    cands.push({ price, value, sold: mine.sold });
+  }
+  cands.sort((a, b) => b.value - a.value);
+  const best = cands[0];
+  // a little variety: any price within 1.5% of the best, leaning cheaper for
+  // aggressive personalities
+  const near = cands.filter((c) => c.value >= best.value * (1 - 0.015));
+  near.sort((a, b) => a.price - b.price);
+  const pick = near[Math.min(near.length - 1, Math.floor(r() * near.length * (1 - lean.aggr * 10)))] || best;
+  return { price: pick.price, prices: null, sell: null, expectedSold: pick.sold };
+}
+
 function decideDraft(view, seed) {
   const r = rng(seed)();
   const bias = view.personality || 'balanced';
   if (bias === 'tech') return r < 0.7 ? 'innovator' : r < 0.85 ? 'cost' : 'scale';
   if (bias === 'capacity') return r < 0.7 ? 'scale' : r < 0.85 ? 'cost' : 'innovator';
   return r < 0.5 ? 'cost' : r < 0.75 ? 'innovator' : 'scale';
-}
-
-function setupFor(view, techLevel, capacityLevel) {
-  const s = view.costAt(techLevel, capacityLevel);
-  return {
-    techLevel,
-    capacityLevel,
-    unitCost: s.unitCost,
-    standardCapacity: s.standardCapacity,
-    maxProduction: s.maxProduction,
-    producedThisRound: C.MIN_PRODUCTION,
-    // a steady round: the automatic run is part of the cost of operating
-    forcedCost: C.MIN_PRODUCTION * s.unitCost,
-    inventory: C.MIN_PRODUCTION
-  };
-}
-
-/**
- * Upgrades: 'none' | 'tech' | 'capacity' | 'both'.
- * NPV = (steady profit per round with - without) x rounds left
- *       + half the cost (stays on the books) - cost - loan interest.
- */
-function decideUpgrades(view) {
-  const me = view.me;
-  const roundsLeft = Math.max(0, view.totalRounds - view.round + 1);
-  const bias = view.personality || 'balanced';
-  const opts = [{ key: 'none', t: me.techLevel, c: me.capacityLevel, cost: 0 }];
-  const techOk = me.techLevel < C.TECH_MAX && me.nextTechCost != null;
-  const capOk = me.capacityLevel < C.CAPACITY_MAX && me.nextCapacityCost != null;
-  if (techOk) opts.push({ key: 'tech', t: me.techLevel + 1, c: me.capacityLevel, cost: me.nextTechCost });
-  if (capOk) opts.push({ key: 'capacity', t: me.techLevel, c: me.capacityLevel + 1, cost: me.nextCapacityCost });
-  if (techOk && capOk) opts.push({ key: 'both', t: me.techLevel + 1, c: me.capacityLevel + 1, cost: me.nextTechCost + me.nextCapacityCost });
-  const steady = { ...view, round: Math.min(view.round, view.totalRounds - 1) };
-  const profit = {};
-  opts.forEach((o) => {
-    profit[o.key] = equilibriumPlans(steady, setupFor(view, o.t, o.c)).mine.profit;
-  });
-  const npv = { none: 0 };
-  let best = { key: 'none', value: 0 };
-  opts.forEach((o) => {
-    if (o.key === 'none') return;
-    if (!engine.canAffordUpgrade(me.capital, o.cost)) return;
-    const gain = (profit[o.key] - profit.none) * roundsLeft;
-    const borrowed = Math.max(0, o.cost - Math.max(0, me.capital));
-    const interest = borrowed * C.DEBT_INTEREST_RATE * roundsLeft;
-    let value = gain + o.cost * C.UPGRADE_BOOK_RATE - o.cost - interest;
-    if (bias === 'tech' && (o.key === 'tech' || o.key === 'both')) value += 0.1 * o.cost;
-    if (bias === 'capacity' && (o.key === 'capacity' || o.key === 'both')) value += 0.1 * o.cost;
-    npv[o.key] = Math.round(value);
-    if (value > Math.max(150, 0.1 * o.cost) && value > best.value) best = { key: o.key, value };
-  });
-  return { choice: best.key, npv, profit };
-}
-
-/** Extra chips to make this round. */
-function decideProduction(view) {
-  const me = view.me;
-  const plan = equilibriumPlans(view, {
-    techLevel: me.techLevel,
-    unitCost: me.unitCost,
-    standardCapacity: me.standardCapacity,
-    maxProduction: me.maxProduction,
-    producedThisRound: me.producedThisRound,
-    inventory: me.inventory,
-    forcedCost: 0,
-    expectedSales: me.expectedSales
-  }).mine;
-  return { extra: plan.extra, plannedPrice: plan.price };
 }
 
 /**
@@ -339,7 +270,7 @@ function decideProduction(view) {
 function decideStakes(view) {
   const me = view.me;
   const targets = view.stakeTargets || [];
-  if (!targets.length) return [];
+  if (!targets.length || me.restructuring) return [];
   const roundsLeft = Math.max(0, view.totalRounds - view.round + 1);
   const reserve = 1500 + (view.plannedUpgradeSpend || 0);
   let spare = Math.max(0, Math.min(me.capital - reserve, C.STAKE.MAX_PER_ROUND - (view.investedThisRound || 0)));
@@ -361,12 +292,10 @@ function decideStakes(view) {
   }
   return out;
 }
-
 /**
  * Selling stakes. view.holdings: [{ teamId, value, recentProfit, opValue,
  * locked }]. Sells all of a stake whose company looks set to lose more
- * than the 10% fee by the end (never in the last round: the fee is a sure
- * loss and the stake counts at full value anyway).
+ * than the 10% fee by the end (never in the last round).
  */
 function decideStakeSales(view) {
   const roundsLeft = Math.max(0, view.totalRounds - view.round + 1);
@@ -377,15 +306,14 @@ function decideStakeSales(view) {
     .map((h) => ({ teamId: h.teamId, pct: 'all' }));
 }
 /**
- * Buying own shares back. view.owners: [{ holderId, fraction, cost,
- * locked }]; view.me.opValue = own company value, view.me.recentProfit.
- * Buys an owner out only when what that slice should be worth at the end
- * beats today's share price by 10%, with cash to spare.
+ * Buying own shares back. view.owners: [{ holderId, fraction, cost, locked }];
+ * view.me.opValue, view.me.recentProfit. Only when that slice should be
+ * worth 10% more than today's price at the end, with cash to spare.
  */
 function decideBuybacks(view) {
   const me = view.me;
   const roundsLeft = Math.max(0, view.totalRounds - view.round + 1);
-  if (roundsLeft <= 1) return [];
+  if (roundsLeft <= 1 || me.restructuring) return [];
   const endValue = Math.max(0, me.opValue || 0) + Math.max(0, me.recentProfit || 0) * roundsLeft * 0.8;
   let spare = Math.max(0, me.capital - 1500 - (view.plannedUpgradeSpend || 0));
   const out = [];
@@ -401,4 +329,4 @@ function decideBuybacks(view) {
   return out;
 }
 
-module.exports = { equilibriumPlans, decideDraft, decideUpgrades, decideProduction, decidePrice, decideStakes, decideStakeSales, decideBuybacks, planRound, clearing, rivalSupply, bestResponse, holdValue, holdSchedule };
+module.exports = { buildView, decideDraft, decideUpgrades, decideProduction, decidePrice, decideStakes, decideStakeSales, decideBuybacks, expectedSales, expectedValue, holdValue, LEAN };

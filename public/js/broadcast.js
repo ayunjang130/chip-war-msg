@@ -400,7 +400,7 @@
           (t) =>
             '<div class="open-card" data-id="' + t.teamId + '"><div class="top"><span class="dot" style="background:' + colorFor(t.teamId) + '"></span><span class="nm">' + escapeHtml(t.teamName) + '</span><span class="st"></span></div>' +
             '<div class="bid"><div><div class="k">Price</div><div class="v f-price">—</div></div><div><div class="k">Offering</div><div class="v f-qty">—</div></div><div><div class="k">Value</div><div class="v f-val">—</div></div></div>' +
-            '<div class="pips"><span>Tech <span class="levels f-tech"></span></span><span>Capacity <span class="levels f-cap"></span></span></div><div class="spark-label">Price this session</div><canvas></canvas></div>'
+            '<div class="pips"><span>Tech <span class="levels f-tech"></span></span><span>Factory <span class="levels f-cap"></span></span></div><div class="spark-label">Price this session</div><canvas></canvas></div>'
         )
         .join('');
     }
@@ -413,7 +413,7 @@
       st.className = 'st' + (t.locked ? ' locked' : '');
       st.innerHTML = (t.locked ? Icons.lock + 'Locked in' : Icons.unlock + 'Quoting');
       card.querySelector('.f-price').textContent = '$' + t.price;
-      card.querySelector('.f-qty').textContent = t.quantity;
+      card.querySelector('.f-qty').textContent = t.offered != null ? t.offered : '—';
       const v = currentValue(t);
       const d = v - ipo;
       card.querySelector('.f-val').innerHTML = compact(v) + (d ? ' <span style="font-size:14px; color:' + (d > 0 ? UP : DOWN) + '">' + arrow(d) + '</span>' : '');
@@ -494,7 +494,7 @@
         return (
           '<div class="index-row' + (i === 0 && phase !== 'lobby' ? ' first' : '') + '"><span class="rk">' + (i + 1) + '</span>' +
           '<div style="min-width:0;"><div class="nm"><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:6px;"></span>' + escapeHtml(t.teamName) + '</div>' +
-          '<div class="sub">Tech ' + t.techLevel + ' · Capacity ' + t.capacityLevel + (t.isBot ? ' · bot' : '') + '</div></div>' +
+          '<div class="sub">Tech ' + t.techLevel + ' · Factory ' + t.capacityLevel + (t.restructuring ? ' · restructuring' : '') + (t.isBot ? ' · bot' : '') + '</div></div>' +
           '<div class="val">' + money(v) + '<small class="' + dirClass(d) + '">' + (phase === 'lobby' ? 'Listing' : arrow(d) + ' ' + pctText(d, base)) + '</small></div></div>'
         );
       })
@@ -505,7 +505,7 @@
     $('bc-round').textContent = state.practice ? 'Practice' : state.round || '—';
     $('bc-round-of').hidden = !!state.practice;
     $('bc-mp').textContent = state.marketPrice ? '$' + Math.round(state.marketPrice) : '—';
-    $('bc-demand').textContent = state.totalDemand != null && phase !== 'lobby' ? state.totalDemand.toLocaleString() + ' chips' : '—';
+    $('bc-demand').textContent = state.appleOrder != null && phase !== 'lobby' ? state.appleOrder.toLocaleString() + ' chips' : '—';
     const pill = $('bc-phase');
     const text = $('bc-phase-text');
     pill.className = 'bc-phase';
@@ -518,7 +518,7 @@
     } else if (phase === 'round_active') {
       pill.classList.add('live');
       const sealedBids = state.sealed && (state.sealedKind || 'pricing') === 'pricing';
-      const STAGE_TEXT = { briefing: 'Briefing', invest: 'Invest phase', produce: 'Produce phase', pricing: 'Market open' };
+      const STAGE_TEXT = { briefing: 'Briefing', invest: 'Build phase', produce: 'Produce phase', pricing: 'Market open' };
       text.textContent = state.paused ? 'Paused' : sealedBids ? 'Sealed bids' : STAGE_TEXT[state.stage] || 'Market open';
       if (sealedBids) pill.classList.add('sealed');
     } else if (phase === 'round_results') {
@@ -613,9 +613,9 @@
   // ---- phases: big banner when one opens, reveal tables when one closes
   const STAGE_INFO = {
     briefing: ['Briefing', 'Read the news. Plan with your team.', 'intel'],
-    invest: ['Invest', 'Tech or Capacity? Hidden until the phase ends.', 'investment'],
+    invest: ['Build', 'Tech works now; a factory level is ready next round. Hidden until the phase ends.', 'investment'],
     produce: ['Produce', 'How many chips to make? Hidden until the phase ends.', 'production'],
-    pricing: ['Pricing', 'Prices go up on the board live. Early lock-ins get a better deal.', 'sales']
+    pricing: ['Price', 'Prices go up on the board live. Apple buys the best value first. The last 20 seconds are sealed.', 'sales']
   };
   let bannerTimer = null;
   function bcBanner(kicker, key) {
@@ -659,10 +659,10 @@
         const cell = (a, b) => '<div class="' + (b > a ? 'up' : '') + '">' + (b !== a ? a + ' → ' + b : 'Lv ' + b) + '</div>';
         return '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div>' + cell(t.techFrom, t.techTo) + cell(t.capFrom, t.capTo) + '<div></div><div></div></div>';
       }
-      return '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div><div>' + (t.extra > 0 ? '+' + t.extra : '—') + '</div><div>' + t.total + '</div><div></div><div></div></div>';
+      return '<div class="bc-results-row"><div class="rank">' + (i + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div><div>' + (t.made > 0 ? t.made : '—') + '</div><div>' + t.total + '</div><div></div><div></div></div>';
     });
-    if (p.stage === 'invest') showOverlay('Invest phase closed', 'Upgrades revealed', ['', 'Company', 'Tech', 'Capacity', '', ''], rows, 'Next: Produce.', 3600);
-    else showOverlay('Produce phase closed', 'Production revealed', ['', 'Company', 'Extra made', 'For sale', '', ''], rows, 'Next: Pricing.', 3600);
+    if (p.stage === 'invest') showOverlay('Build phase closed', 'Upgrades revealed', ['', 'Company', 'Tech', 'Factory', '', ''], rows, 'Next: Produce. New factory levels are ready next round.', 3600);
+    else showOverlay('Produce phase closed', 'Production revealed', ['', 'Company', 'Made', 'In stock', '', ''], rows, 'Next: Price.', 3600);
     setTimeout(hideOverlayThen, 3650);
   });
   onRoom('DRAFT_START', ({ timeLeft }) => {
@@ -708,7 +708,7 @@
       const d = c ? c.c - c.o : 0;
       return (
         '<div class="bc-results-row' + (idx === 0 ? ' first' : '') + '"><div class="rank">' + (idx + 1) + '</div><div class="name">' + escapeHtml(r.teamName) + '</div>' +
-        '<div>$' + r.price + '</div><div>' + r.quantitySold + ' <small style="font-size:14px; color:var(--ink-dim)">' + r.share + '%</small></div><div class="' + (r.profit != null ? dirClass(r.profit) : '') + '">' + (r.profit != null ? money(r.profit) : money(r.revenue)) + '</div>' +
+        '<div>$' + r.price + '</div><div>' + r.sold + ' <small style="font-size:14px; color:var(--ink-dim)">' + r.share + '%</small></div><div class="' + (r.profit != null ? dirClass(r.profit) : '') + '">' + (r.profit != null ? money(r.profit) : money(r.revenue)) + '</div>' +
         '<div class="' + dirClass(d) + '">' + money(r.worth) + ' ' + arrow(d) + '</div></div>'
       );
     });
@@ -726,13 +726,14 @@
     phase = 'game_over';
     if (payload.candles && state) state.candles = payload.candles;
     const rows = (payload.leaderboard || []).map((t, idx) => {
+      const rank = payload.cup ? t.place || null : idx + 1; // tournament bots are unranked
       const cs = (payload.candles && payload.candles[t.teamId]) || [];
       const base = cs.length ? cs[0].o : 0;
       const d = t.worth - base;
       const mvp = (t.contributions || []).slice().sort((a, b) => b.total - a.total)[0];
       return (
-        '<div class="bc-results-row' + (idx === 0 ? ' first' : '') + '"><div class="rank">' + (idx + 1) + '</div><div class="name">' + escapeHtml(t.teamName) + '</div>' +
-        '<div>T' + t.techLevel + ' C' + t.capacityLevel + '</div><div>' + t.inventory + '</div><div style="font-size:16px; color:var(--ink-2)">' + (mvp && mvp.total > 0 ? escapeHtml(mvp.memberName) : '—') + '</div>' +
+        '<div class="bc-results-row' + (rank === 1 ? ' first' : '') + '"><div class="rank">' + (rank || '\u2013') + '</div><div class="name">' + escapeHtml(t.teamName) + (t.isBot ? ' <small>(bot)</small>' : '') + '</div>' +
+        '<div>T' + t.techLevel + ' F' + t.capacityLevel + '</div><div>' + t.inventory + '</div><div style="font-size:16px; color:var(--ink-2)">' + (mvp && mvp.total > 0 ? escapeHtml(mvp.memberName) : '—') + '</div>' +
         '<div class="' + dirClass(d) + '">' + money(t.worth) + ' <small>' + pctText(d, base) + '</small></div></div>'
       );
     });

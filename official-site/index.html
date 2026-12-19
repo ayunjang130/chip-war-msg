@@ -127,16 +127,16 @@
 <header class="hero" id="top">
   <div>
     <h1>MSX<span>Model Semiconductor Exchange</span></h1>
-    <p class="lede">A live multiplayer market simulation. Each team runs a semiconductor company, sets its price in plain view of every rival, invests in technology and factories, and fights for one buyer: Apple.</p>
+    <p class="lede">A live multiplayer market simulation. Each team runs a chip company: build the factory, push the Tech, set a price in plain view of every rival, and win one buyer, Apple, which buys the best value for money first.</p>
     <div class="actions">
       <a class="btn primary" href="/" data-game-link="play">Join a match</a>
       <a class="btn" href="/host" data-game-link="host">Host a match</a>
     </div>
     <div class="facts">
       <div><b>6</b>rounds</div>
-      <div><b>3–8</b>teams</div>
+      <div><b>4–8</b>companies</div>
       <div><b>1–4</b>players per team</div>
-      <div><b>~25</b>minutes</div>
+      <div><b>~20</b>minutes</div>
     </div>
   </div>
   <figure class="hero-chart" aria-label="Example: one team's worth over a match, drawn as candles">
@@ -182,227 +182,202 @@
   <main>
     <section id="premise">
       <h2>The premise</h2>
-      <p>Apple needs chips, and your company makes them. So do your rivals. Every chip costs money to make, Apple only wants so many, and it splits its order between the companies by how good each deal is. Price too high and your slice shrinks; make too many and you're stuck with chips you already paid for.</p>
-      <p>You control four things: <strong>what you invest in</strong>, <strong>how many chips you make</strong>, <strong>what you charge</strong>, and, from round 2, <strong>whether to buy a stake in a company that's ahead</strong>. Prices go up on everyone's board live, as they're set.</p>
-      <p>After six rounds, the team with the highest <strong>team worth</strong> wins.</p>
+      <p>Apple needs chips, and your company makes them. So do your rivals. Apple needs a fixed number each round, and it buys the <strong>best value for money first</strong>. Make chips nobody buys and you're stuck with them; build a factory you can't fill and you pay its upkeep for nothing.</p>
+      <p>You decide four things: <strong>what to build</strong> (Tech, factory), <strong>how many chips to make</strong>, <strong>what to charge</strong>, and, from round 2, <strong>whether to buy into a company that's ahead</strong>. After 6 rounds, the highest <strong>team worth</strong> wins.</p>
     </section>
 
     <section id="round">
       <h2>How a round works</h2>
-      <p>Before round 1, every company picks a <strong>strategy card</strong> at the same time: <b>Cash Reserve</b> (+$1,100), <b>Innovator</b> (starts at Tech 1) or <b>Mass Producer</b> (starts at Capacity 1, +$100). Picks are revealed together. In thousands of simulated matches each card wins about as often as the others.</p>
-      <p>Each round has four phases that every company plays at the same time. Every phase has a fixed clock, and ends early only when every company has confirmed it. A round takes about two and a half minutes.</p>
+      <p>Before round 1, every company picks a <strong>strategy card</strong> at the same time: <b>Cash Reserve</b> (+$5,000), <b>Innovator</b> (starts at Tech 1) or <b>Mass Producer</b> (starts with factory level 1, +$2,000). In thousands of simulated matches each card wins about as often as the others.</p>
+      <p>Every phase has a fixed clock and ends early only when every company has confirmed it. The whole round stays on one screen; the phase you're in lights up.</p>
       <ol class="timeline">
-        <li><b>Briefing · 30s</b><span>The round's market news fills the screen, then settles at the top of the page. Any debt costs 5% interest. Investors may buy, sell or buy back stakes (from round 2). Agree a plan in the team chat.</span></li>
-        <li><b>Invest · 40s</b><span>Tech, Capacity, both, or neither. Rivals see your choice only when the phase closes. Investors can still trade stakes until this phase ends.</span></li>
-        <li><b>Produce · 35s</b><span>How many extra chips to make on top of the automatic 50. When the phase closes your fab makes the whole run, at the Tech and Capacity you have after this round's upgrades, and pays for it. Hidden from rivals until then.</span></li>
-        <li><b>Pricing · 50s</b><span>Choose which of your chips to sell, and your captain's price shows on every board at once. In the last 15 seconds the board is sealed, so nobody can wait and undercut. The first three companies to lock in get a 3%, 2% or 1% better deal in Apple's eyes.</span></li>
-        <li><b>Apple buys</b><span>Apple decides how many chips to order, then splits the order by deal. Revenue lands in your cash; unsold chips stay in stock, each keeping the Tech it was made at.</span></li>
+        <li><b>Round start</b><span>Last round's new factory levels are ready. Unsold chips lose 10% of their book value. Interest and factory upkeep are paid. The news sets Apple's order and top prices for the whole round.</span></li>
+        <li><b>Briefing · 30s</b><span>Read the news, agree a plan. Investors may trade stakes (from round 2).</span></li>
+        <li><b>Build · 45s</b><span>Tech works at once. A factory level is ready next round. Or tear the top level down. Rivals see your choices when the phase closes.</span></li>
+        <li><b>Produce · 35s</b><span>How many chips to make, up to your factory's capacity. Your factory runs when the phase closes, at your new Tech.</span></li>
+        <li><b>Price · 55s</b><span>Your captain's price shows on every board at once. The last 20 seconds are sealed: rival figures freeze.</span></li>
+        <li><b>Apple buys</b><span>Best value first, until its order is full. Sales land in your cash; unsold chips stay in stock.</span></li>
       </ol>
-      <p>First time playing? The guide marks what to do next in each phase. Turn it off with <strong>Guide</strong> in the top bar. If the host picks <strong>Practice first</strong>, one guided practice round comes before round 1: longer clocks, calm news, the guide on. It doesn't count: afterwards every company starts again from $5,000 with no chips and no upgrades.</p>
+      <p>First time? The guide marks what to do next (turn it off with <strong>Guide</strong>). With <strong>Practice first</strong>, one slower practice round comes before round 1; it doesn't count.</p>
     </section>
 
     <section id="teams">
       <h2>Playing as a team</h2>
-      <p>Up to four people can run one company. Teammates join with the same room code and pick your team from the list.</p>
+      <p>Up to four people can run one company. Teammates join with the same room code.</p>
       <ul>
-        <li><strong>Captain</strong>: whoever created the team. The captain confirms every decision: the strategy card, upgrades, production and the price. If the captain goes offline, the next player online stands in.</li>
-        <li><strong>Investor</strong>: the second player to join (the captain can hand the job to someone else in the lobby). From round 2, the investor can buy stakes in companies worth more than yours. Investing is only on when every company has two or more players: a solo player would have too much to do in a round.</li>
-        <li><strong>Everyone</strong>: tap any option to propose it. Proposals show on the options as initials, and in the team chat with a <strong>Use</strong> button for the captain.</li>
-        <li><strong>If time runs out</strong>, the captain's pick counts; with no pick, the option most teammates proposed; with nothing at all, the safe default (no upgrade, no extra chips, last round's price for everything you have).</li>
-        <li><strong>Team chat</strong> stays on screen in the lobby, the draft and every phase, with one-tap quick messages. On a phone it sits at the bottom of the screen. The <strong>All teams</strong> channel is for everyone in the room.</li>
+        <li><strong>Captain</strong> (the creator) confirms every decision. If they drop out, the next player online stands in.</li>
+        <li><strong>Investor</strong> (the second player) buys stakes from round 2. Investing is on only when every company has 2+ players.</li>
+        <li><strong>Everyone</strong> can set a plan and press <strong>Propose</strong>; it goes to the team chat with a <strong>Use</strong> button for the captain.</li>
+        <li><strong>Time runs out?</strong> The captain's pick counts; with none, the most-proposed plan; with nothing, the default (no upgrades, the same number of chips as last round, last round's value for money). Nothing is borrowed without a confirm: a build that needs a loan is skipped, and the factory makes what your cash covers.</li>
       </ul>
     </section>
 
     <section id="scoring">
       <h2>How Apple buys</h2>
-      <h3>How many chips Apple orders</h3>
-      <p>Apple wants about 70 chips per company (the news can change that). It looks at the best deals on the table: the cheaper it would be to fill an order, the more it orders, from 40% to 160% of the base. A price cut anywhere can only make Apple order more, never less.</p>
-      <div class="formula">Order = 70 × companies × (1 + 0.8 × (50 − average of the best deals) ÷ 50)<span class="c">&nbsp;&nbsp;kept between 40% and 160%</span></div>
-      <h3>How Apple splits the order</h3>
-      <p>Apple compares <strong>deals</strong>: your price, made cheaper by Tech and by an early lock-in.</p>
-      <div class="formula">
-        Deal = price ÷ (1 + 0.10 × Tech level) × (1 − early-lock bonus)<br>
-        <span class="c">&nbsp;&nbsp;Tech 2 at $60 is the same deal as Tech 0 at $50.</span><br>
-        Slice ∝ (50 ÷ deal)³<br>
-        <span class="c">&nbsp;&nbsp;10% cheaper wins about a third more of the order; nobody wins all of it.</span>
-      </div>
-      <p>A company that runs out of chips passes the rest of its slice to the others. Example with four companies offering 100 chips each:</p>
+      <h3>How many chips</h3>
+      <p>Apple's order is fixed for the round: chips per company &times; companies (fewer than 4 companies: bots fill the market to 4). The news can move it when the round starts, never during it.</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Company</th><th class="n">Price</th><th class="n">Tech</th><th class="n">Deal</th><th class="n">Slice</th><th class="n">Sold</th></tr></thead>
+        <thead><tr><th>Round</th><th class="n">1</th><th class="n">2</th><th class="n">3</th><th class="n">4</th><th class="n">5</th><th class="n">6</th></tr></thead>
+        <tbody><tr><td>Chips per company</td><td class="n">45</td><td class="n">47</td><td class="n">50</td><td class="n">52</td><td class="n">55</td><td class="n">58</td></tr></tbody>
+      </table></div>
+      <h3>Who sells</h3>
+      <p>Apple lines up every offer by <strong>value for money</strong> and buys from the best, all of it, until its order is full.</p>
+      <div class="formula">Value = your price &divide; Apple's top price for that chip's Tech<span class="c">&nbsp;&nbsp;lower is better</span></div>
+      <ul>
+        <li>Offers at exactly the same value share what is left, in proportion to chips offered.</li>
+        <li>Each seller is paid <strong>its own price</strong>.</li>
+        <li>Over the top price: no sale.</li>
+      </ul>
+      <p>Example, Apple needs 180 chips, everyone at Tech 1 (top price $78):</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Company</th><th class="n">Price</th><th class="n">Value</th><th class="n">Offered</th><th class="n">Sold</th></tr></thead>
         <tbody>
-          <tr><td><b>A</b></td><td class="n">$45</td><td class="n">0</td><td class="n">$45.00</td><td class="n">35%</td><td class="n">100 (sold out)</td></tr>
-          <tr><td><b>B</b></td><td class="n">$50</td><td class="n">0</td><td class="n">$50.00</td><td class="n">25%</td><td class="n">73</td></tr>
-          <tr><td><b>C</b></td><td class="n">$55</td><td class="n">1</td><td class="n">$50.00</td><td class="n">25%</td><td class="n">73</td></tr>
-          <tr><td><b>D</b></td><td class="n">$60</td><td class="n">0</td><td class="n">$60.00</td><td class="n">15%</td><td class="n">42</td></tr>
+          <tr><td><b>A</b></td><td class="n">$47</td><td class="n">60%</td><td class="n">60</td><td class="n">60</td></tr>
+          <tr><td><b>B</b></td><td class="n">$53</td><td class="n">68%</td><td class="n">100</td><td class="n">100</td></tr>
+          <tr><td><b>C</b></td><td class="n">$55</td><td class="n">71%</td><td class="n">60</td><td class="n">20</td></tr>
+          <tr><td><b>D</b></td><td class="n">$60</td><td class="n">77%</td><td class="n">60</td><td class="n">0</td></tr>
         </tbody>
       </table></div>
-      <div class="note">Apple ordered 288 chips. A's slice was more than its 100 chips, so the rest went to B, C and D. When companies offer fewer chips than Apple wants, everyone sells out, and that is when a higher price pays off.</div>
-      <h3>Apple's top price</h3>
-      <p>Apple won't pay more than a set amount for a chip, and the limit depends on the chip: <strong>$90 for a Tech 0 chip</strong>, and 10% of that more for every Tech level. It is one deal limit for everyone (a $90 deal), so a better chip may ask proportionally more, and nobody gets a bigger allowance than their Tech earns. Some news moves the limit up or down for that round.</p>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Chip's Tech</th><th class="n">0</th><th class="n">1</th><th class="n">2</th><th class="n">3</th><th class="n">4</th><th class="n">5</th></tr></thead>
-        <tbody><tr><td>Apple's top price</td><td class="n">$90</td><td class="n">$99</td><td class="n">$108</td><td class="n">$117</td><td class="n">$126</td><td class="n">$135</td></tr></tbody>
-      </table></div>
+      <div class="note">Apple filled its 180 from the left: A, then B, then the first 20 of C. D's chips stay in stock.</div>
     </section>
 
     <section id="money">
       <h2>Money, chips and upgrades</h2>
       <p>Every company starts with <strong>$5,000</strong>.</p>
-      <h3>Making chips</h3>
-      <div class="formula">Chip cost = $15 + $2 × Tech level − $1 × Capacity level</div>
-      <p>Every round your fab makes at least 50 chips (the cost of keeping it running), plus any extra you choose. It makes the whole run when the Produce phase closes, after this round's upgrades, and pays for it then.</p>
+      <h3>Tech</h3>
+      <p>Each level raises Apple's top price far more than it raises your chip cost, so better Tech wins a price war. It works the round you buy it; you can buy several levels at once.</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Capacity level</th><th class="n">Normal-cost output</th><th class="n">Most you can make</th></tr></thead>
-        <tbody>
-          <tr><td>0</td><td class="n">60</td><td class="n">90</td></tr>
-          <tr><td>1</td><td class="n">90</td><td class="n">135</td></tr>
-          <tr><td>2</td><td class="n">120</td><td class="n">180</td></tr>
-          <tr><td>3</td><td class="n">150</td><td class="n">225</td></tr>
-          <tr><td>5</td><td class="n">210</td><td class="n">315</td></tr>
-        </tbody>
+        <thead><tr><th>Tech</th><th class="n">Top price</th><th class="n">Chip cost</th><th class="n">Cost &divide; top</th><th class="n">Upgrade to it</th></tr></thead>
+        <tbody><tr><td>0</td><td class="n">$60</td><td class="n">$15</td><td class="n">25%</td><td class="n">—</td></tr><tr><td>1</td><td class="n">$78</td><td class="n">$19</td><td class="n">24%</td><td class="n">$2,300</td></tr><tr><td>2</td><td class="n">$100</td><td class="n">$23</td><td class="n">23%</td><td class="n">$3,500</td></tr><tr><td>3</td><td class="n">$125</td><td class="n">$27</td><td class="n">22%</td><td class="n">$5,200</td></tr><tr><td>4</td><td class="n">$155</td><td class="n">$31</td><td class="n">20%</td><td class="n">$7,800</td></tr><tr><td>5</td><td class="n">$190</td><td class="n">$35</td><td class="n">18%</td><td class="n">$11,700</td></tr></tbody>
       </table></div>
-      <p>Beyond normal output, chips are <strong>overtime at 1.5×</strong>. Example: Tech 0, Capacity 0, the automatic 50 plus 30 extra: 60 at $15 and 20 at $22.50, $1,350 for the run.</p>
-      <h3>Upgrades</h3>
-      <p>Each upgrade costs 1.5× the previous one of the same kind; both stop at level 5.</p>
+      <h3>The factory</h3>
+      <p>A level adds 60 chips a round. It is ready <strong>next round</strong> and has upkeep every round. You can build several at once, or tear the top one down (fee; its book value goes).</p>
       <div class="table-wrap"><table>
-        <thead><tr><th>Level</th><th class="n">Tech</th><th class="n">Capacity</th></tr></thead>
-        <tbody>
-          <tr><td>0 → 1</td><td class="n">$1,000</td><td class="n">$800</td></tr>
-          <tr><td>1 → 2</td><td class="n">$1,500</td><td class="n">$1,200</td></tr>
-          <tr><td>2 → 3</td><td class="n">$2,250</td><td class="n">$1,800</td></tr>
-          <tr><td>3 → 4</td><td class="n">$3,375</td><td class="n">$2,700</td></tr>
-          <tr><td>4 → 5</td><td class="n">$5,063</td><td class="n">$4,050</td></tr>
-        </tbody>
+        <thead><tr><th>Level</th><th class="n">Chips a round</th><th class="n">Upkeep</th><th class="n">Build</th><th class="n">Tear down</th></tr></thead>
+        <tbody><tr><td>0</td><td class="n">60</td><td class="n">$0</td><td class="n">—</td><td class="n">—</td></tr><tr><td>1</td><td class="n">120</td><td class="n">$150</td><td class="n">$800</td><td class="n">$250</td></tr><tr><td>2</td><td class="n">180</td><td class="n">$350</td><td class="n">$1,400</td><td class="n">$300</td></tr><tr><td>3</td><td class="n">240</td><td class="n">$600</td><td class="n">$2,400</td><td class="n">$350</td></tr><tr><td>4</td><td class="n">300</td><td class="n">$900</td><td class="n">$4,000</td><td class="n">$400</td></tr><tr><td>5</td><td class="n">360</td><td class="n">$1,300</td><td class="n">$6,500</td><td class="n">$450</td></tr></tbody>
       </table></div>
-      <p><strong>Tech</strong>: Apple values the chips you make from now on 10% more per level, so the same price is a better deal (or you can charge more for the same slice, up to a higher top price). Each chip costs $2 more to make, so Tech pays only on chips you actually sell well. It is the margin plan. <strong>Capacity</strong>: every chip $1 cheaper, and 30 more chips a round at normal cost. It is the volume plan: it pays when you make and sell many chips.</p>
-      <h3>Debt</h3>
-      <p>You can spend into debt for upgrades, down to <strong>−$3,000</strong> cash. Debt costs <strong>5% interest</strong> at the start of every round and counts against your worth.</p>
+      <p>You choose how many chips to make (0 to capacity). Your factory also ships at most its capacity a round, old and new chips together, newest Tech first.</p>
       <h3>Unsold chips</h3>
-      <p>Unsold chips stay in stock for next round, kept by batch: a chip keeps the Tech it was made at, and an upgrade never changes chips you already have. For your worth they count at <strong>half</strong> of what they cost to make ($7.50 at Tech 0, Capacity 0), so making far more than you can sell loses money.</p>
-      <p>In Pricing, <strong>Your chips</strong> lists every batch, and you choose how many of each to offer (all of them unless you keep some back). Your price is for chips of your current Tech; an older batch goes at the same deal for Apple, so for less. Example: Tech 2 at $66, so a Tech 1 chip goes for $60.50. If Apple buys less than you offer, it takes the same share of every batch.</p>
+      <p>They stay in stock, each batch with the Tech it was made at. They count at <strong>half their making cost</strong> and lose 10% of that every round. Older chips go on sale at the same value for money as your newest, unless you set their own price. Selling old stock cheap usually beats keeping it.</p>
+      <h3>Loans</h3>
+      <p>You can borrow up to <strong>half of what you own</strong> (cash, chips, half your upgrades). Every loan asks you to confirm first. If time runs out before your captain confirms, nothing is borrowed: a build that needs a loan is skipped, and the factory makes only what your cash covers.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Debt</th><th class="n">Interest a round</th></tr></thead>
+        <tbody><tr><td>Up to half your credit limit</td><td class="n">5%</td></tr><tr><td>Above that</td><td class="n">10%</td></tr></tbody>
+      </table></div>
+      <p>Debt over the limit puts the company in <strong>restructuring</strong>: no upgrades, loans or stakes; interest at 5%; upkeep halved; the factory can still run on credit so you can earn your way out. You leave restructuring as soon as the debt is back under the limit. Nobody is eliminated.</p>
     </section>
 
     <section id="investing">
       <h2>Investing in other companies</h2>
-      <p>The catch-up move. From round 2, in the Briefing and Invest phases, your investor can put cash into any company <strong>worth more than yours</strong>. The leader can't buy anyone.</p>
-      <ul>
-        <li>The cash goes <strong>into that company</strong>, which can spend it. In return you own a slice of it.</li>
-        <li>Your slice of their worth counts toward yours. If they keep growing, you grow with them; if they stumble, so does your stake (but it can never be worth less than zero).</li>
-        <li>New shares are priced at the company's value plus twice its last round's profit, plus 20%. You pay for their growth, so a stake only pays off if they keep doing well.</li>
-        <li><strong>Selling</strong>: from the round after you buy, your investor can sell all or part of a stake to outside investors, for what it is worth now minus a <strong>10% fee</strong>. Use it to get out of a company that has stopped growing.</li>
-        <li><strong>Buying back</strong>: a company can buy its own shares back from any owner, outside investors included, at today's share price (what a new investor would pay), with its cash. The owner always gets at least what the stake is worth. Not in the round the stake was bought.</li>
-        <li><strong>Board seat</strong>: own 10% or more of a company and you see its cash, its chips and its plans as they make them, on your board. Its sealed final price stays sealed.</li>
-        <li>Limits: $100 to $2,000 a round, cash only (no borrowing); one company may own at most 25% of another; outsiders together at most 49%.</li>
-      </ul>
-      <div class="formula">Team worth = your company (cash + unsold chips at half cost + half of upgrade spending)<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ your stakes in others − the slice others own of you</div>
-      <p>Stakes move value between teams; they never create it. Added up over every team, worth always equals the total of all the companies, minus whatever outside investors hold.</p>
+      <p>The catch-up move. From round 2, in Briefing and Build, your investor can put cash into any company <strong>worth more than yours</strong>.</p>
+      <div class="table-wrap"><table>
+        <thead><tr><th>Rule</th><th>What it means</th></tr></thead>
+        <tbody>
+          <tr><td>Price</td><td>value + 2&times; last profit, +20%: you pay for their growth</td></tr>
+          <tr><td>Per round</td><td>$100 to $2,000, cash only</td></tr>
+          <tr><td>Limits</td><td>one investor up to 25%; outsiders together up to 49%</td></tr>
+          <tr><td>Sell</td><td>from the next round, for its value minus a 10% fee</td></tr>
+          <tr><td>Buy back</td><td>a company can buy its shares back at today's share price</td></tr>
+          <tr><td>Board seat</td><td>own 10%+ and you see that company's cash, chips and plans</td></tr>
+        </tbody>
+      </table></div>
+      <div class="formula">Team worth = cash + unsold chips (book value) + half of upgrade spending<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;+ your stakes in others &minus; the slice others own of you</div>
     </section>
 
     <section id="winning">
       <h2>Winning</h2>
-      <p>The highest team worth after round 6 wins. What the formula implies: an upgrade loses half its price the moment you buy it, and has to earn that back before the match ends, so late upgrades are hard to justify. So is a warehouse full of chips nobody bought.</p>
+      <p>The highest team worth after round 6 wins. An upgrade loses half its price on the books the moment you buy it, so it has to earn that back before the end: late upgrades are hard to justify, and so is a warehouse full of chips nobody bought.</p>
     </section>
 
     <section id="shocks">
       <h2>Market news</h2>
-      <p>Each round opens with one news event that bends a rule for that round only, so no single strategy wins every match. Its strength is rolled fresh each time. If the server has an AI key, the news is written live and may target whatever strategy is dominating the room.</p>
+      <p>Each round opens with one news event that changes this round only. With an AI key on the server, the news is written live.</p>
       <div class="shock-list">
-        <div><b>Supply Chain Crisis</b>Capacity levels add 25–55% less normal-cost output</div>
-        <div><b>Logistics Breakthrough</b>Capacity levels add 15–45% more normal-cost output</div>
-        <div><b>Wafer Shortage</b>Every chip costs 25–50% more to make</div>
-        <div><b>Yield Breakthrough</b>Every chip costs 18–30% less to make</div>
-        <div><b>Chip Glut</b>Apple wants 22–40% fewer chips; its top price is 8–15% lower</div>
-        <div><b>Emergency Restock</b>Apple wants 25–60% more chips and pays up to 10–25% more</div>
-        <div><b>Rush Order</b>Apple wants 20–40% more chips, cares less about price, pays up to 10–20% more</div>
-        <div><b>Apple's Quality Push</b>Tech is worth 50–100% more to Apple</div>
-        <div><b>Rival's Quality Scandal</b>Tech is worth 40–60% less to Apple</div>
-        <div><b>Apple's Value Push</b>A cheaper deal wins an even bigger slice; top price 5–12% lower</div>
-        <div><b>Budget Slack</b>Price differences matter less; Apple pays up to 5–12% more</div>
-        <div><b>Talent War</b>Tech upgrades cost 40–90% more</div>
-        <div><b>R&amp;D Grant</b>Tech upgrades cost 30–50% less</div>
-        <div><b>Factory Subsidy</b>Capacity upgrades cost 30–50% less</div>
-        <div><b>Import Tariff</b>Capacity upgrades cost 40–90% more</div>
+        <div><b>Supply Chain Crisis</b>Each factory level adds 20&ndash;45% fewer chips</div>
+        <div><b>Logistics Breakthrough</b>Each factory level adds 10&ndash;30% more chips</div>
+        <div><b>Wafer Shortage</b>Every chip costs 20&ndash;40% more to make</div>
+        <div><b>Yield Breakthrough</b>Every chip costs 15&ndash;25% less to make</div>
+        <div><b>Chip Glut</b>Apple needs 15&ndash;25% fewer chips; top prices 5&ndash;12% lower</div>
+        <div><b>Emergency Restock</b>Apple needs 20&ndash;35% more chips; top prices 5&ndash;20% higher</div>
+        <div><b>Rush Order</b>Apple needs 15&ndash;30% more chips; top prices 5&ndash;15% higher</div>
+        <div><b>Apple's Quality Push</b>The extra Apple pays for Tech is 25&ndash;50% bigger</div>
+        <div><b>Rival's Quality Scandal</b>The extra Apple pays for Tech is 20&ndash;40% smaller</div>
+        <div><b>Apple's Value Push</b>Every top price 5&ndash;12% lower</div>
+        <div><b>Budget Slack</b>Every top price 5&ndash;12% higher</div>
+        <div><b>Talent War</b>Tech upgrades cost 30&ndash;70% more</div>
+        <div><b>R&amp;D Grant</b>Tech upgrades cost 20&ndash;40% less</div>
+        <div><b>Factory Subsidy</b>Factory upgrades cost 20&ndash;40% less</div>
+        <div><b>Import Tariff</b>Factory upgrades cost 30&ndash;70% more</div>
         <div><b>Calm Market</b>Standard rules. The most common draw</div>
       </div>
     </section>
 
     <section id="contribution">
       <h2>Credit</h2>
-      <p>Each team's <strong>Credit</strong> tab shows who drove the decisions. It doesn't change the score; it shows a team, and a teacher, who contributed what.</p>
+      <p>The <strong>Credit</strong> tab shows who drove the decisions. It doesn't change the score.</p>
       <div class="table-wrap"><table>
         <thead><tr><th>Action</th><th class="n">Points</th></tr></thead>
         <tbody>
-          <tr><td>The team went with your idea (your proposal, or the captain's own call)</td><td class="n">3</td></tr>
+          <tr><td>The team went with your idea</td><td class="n">3</td></tr>
           <tr><td>Captain confirms a phase</td><td class="n">1</td></tr>
           <tr><td>Investor buys a stake (once a round)</td><td class="n">3</td></tr>
           <tr><td>Team message / All teams message</td><td class="n">0.5 / 1<br><small>max 3 a round</small></td></tr>
         </tbody>
       </table></div>
-      <p>A proposal only counts if it came before the captain picked the same option, so copying the captain earns nothing. Rival teams see the breakdown only when the match ends. The host can download a per-person report.</p>
     </section>
 
     <section id="analyst">
       <h2>The Analyst</h2>
-      <p>Every screen has an <strong>Analyst</strong> button with a short list of questions for the phase you're in. Every answer is calculated in your browser with the same engine file the server runs, from what your team can see.</p>
-      <ul>
-        <li><strong>Brief me</strong>: your worth and rank, cash, chips by batch, Apple's top price for your chips, and what this round's news changes.</li>
-        <li><strong>Should we buy Tech / Capacity?</strong>: what the upgrade would earn a round at today's prices, times the rounds left, against its cost.</li>
-        <li><strong>How many should we make?</strong>: expected sales and this round's result for each extra amount.</li>
-        <li><strong>Best price for us</strong>: sales, slice and revenue at the best prices if rivals stay where they are, counting older batches at their own price.</li>
-      </ul>
-      <p>Its numbers hold for the moment you ask; rivals who haven't locked in can still move.</p>
+      <p>The <strong>Analyst</strong> button answers a few questions for the phase you're in, with tables, calculated in your browser with the same engine the server runs and only what your team can see: <em>Tech +1: worth it?</em>, <em>Factory +1: worth it?</em>, <em>How many should we make?</em>, <em>Best price for us</em>.</p>
     </section>
 
     <section id="strategy">
       <h2>Strategy</h2>
-      <p>There is no single right build. Three broad paths, and what each is exposed to:</p>
       <div class="paths">
-        <div class="path"><b>Price leader</b><p>Stay cheap, invest little, keep production tight. Big slices, thin margins.</p><span class="tag">Hurt by: Budget Slack, a rival undercutting you, Chip Glut</span></div>
-        <div class="path"><b>Tech premium</b><p>Buy Tech early, charge more and still offer a good deal. Each chip costs more.</p><span class="tag">Hurt by: Quality Scandal, Talent War, upgrades that never pay back</span></div>
-        <div class="path"><b>Capacity scale</b><p>Build the fab, make chips cheaply and in volume.</p><span class="tag">Hurt by: Supply Chain Crisis, Chip Glut, unsold stock</span></div>
+        <div class="path"><b>Tech</b><p>Climb the Tech ladder: a higher top price means you win the value race with room to spare.</p><span class="tag">Hurt by: Quality Scandal, Talent War, upgrades that never pay back</span></div>
+        <div class="path"><b>Volume</b><p>Build the factory and sell many chips at a modest margin.</p><span class="tag">Hurt by: a crowded market, upkeep, Supply Chain Crisis</span></div>
+        <div class="path"><b>Lean</b><p>Stay small, keep cash, price sharply; buy into the leader later.</p><span class="tag">Hurt by: falling behind on Tech</span></div>
       </div>
       <h3>Things good teams notice</h3>
       <ul>
-        <li>Never price below your chip cost; every option shows your margin a chip.</li>
-        <li>Compare everyone's chips for sale with Apple's order. If supply is short, everyone sells out: raise your price.</li>
-        <li>The Share column on the board shows each company's slice if the round ended now.</li>
-        <li>Locking in early gets a better deal, but shows your price to everyone who hasn't locked yet.</li>
-        <li>Falling behind? A stake in the leader lets you share in their growth, and their cash grows the whole market. If they stall, sell before it costs you more.</li>
-        <li>Investors in your company? Buying back their shares while your company is cheap keeps the upside for your team.</li>
+        <li>Add up every factory's capacity and compare it with Apple's order: a crowded market pushes value down.</li>
+        <li>The forecast in Price shows what Apple would buy if the round ended now.</li>
+        <li>A factory level only earns from next round, and its upkeep starts then too.</li>
+        <li>Old chips lose value every round: sell them while they still fetch something.</li>
+        <li>Falling behind? A stake in the leader shares their growth.</li>
       </ul>
     </section>
 
     <section id="hosting">
       <h2>Hosting a match</h2>
       <ol>
-        <li>Open the <a href="/host" data-game-link="host">host console</a> and press <strong>Open market</strong>. You get a five-character room code.</li>
-        <li>Press <strong>Projector view</strong> and put that tab on the big screen. It shows the code and the companies as they list, then every team's worth as candles, the leaderboard and the activity feed. It never shows cash.</li>
-        <li>Players join on their own devices. You need at least 3 companies; fill gaps with bots. Bots play to make the most profit: they plan production against what rivals will bring, price against how rivals will react, and invest only when it pays.</li>
-        <li>Choose how to start: <strong>Play</strong> goes straight into the six rounds; <strong>Practice first</strong> adds one guided practice round that doesn't count (about four minutes), then resets every company. Set the room size and two switches (strategy draft, early lock-in bonus), then start.</li>
-        <li>During rounds you can pause, resume, skip a phase and remove a team.</li>
-        <li>After round 6, download the match data and the contribution report as CSV, or reset the room to play again.</li>
+        <li>Open the <a href="/host" data-game-link="host">host console</a> and press <strong>Open market</strong> for a five-character room code.</li>
+        <li>Press <strong>Projector view</strong> for the big screen: companies, team worth as candles, the leaderboard. It never shows cash.</li>
+        <li>Players join on their own devices. Fewer than 4 companies at the start: bots fill the market.</li>
+        <li>Choose <strong>Play</strong> or <strong>Practice first</strong>, the room size and the strategy draft, then start.</li>
+        <li>During rounds you can pause, resume, skip a phase and remove a team. Afterwards, download the match data as CSV.</li>
       </ol>
-      <div class="note">The timings and the economy are fixed: the bots and the balance are tuned for them, and every match plays by the same rules. Want AI-written market news? Set an <code>ANTHROPIC_API_KEY</code> environment variable on the game server. Without it, the built-in library of 16 events is used.</div>
+      <div class="note">The timings and the economy are fixed, so every match plays by the same rules. AI-written news needs an <code>ANTHROPIC_API_KEY</code> on the server; without it, the built-in library of 16 events is used.</div>
     </section>
 
     <section id="faq">
       <h2>FAQ</h2>
-      <details><summary>Can I join after the match has started?</summary><p>Yes, as a teammate on a team with a free seat. New teams can only be created before round 1. Joining mid-match doesn't switch investing on.</p></details>
-      <details><summary>What happens if I close the tab or lose Wi-Fi?</summary><p>If the connection drops, the game reconnects on its own and puts you back in your seat; a refresh does the same. If you closed the tab, open the game again on the same device and tap <b>Rejoin</b>. If your captain drops out, the next player online stands in. A team with nobody online never holds the room up. In the lobby, a seat left empty for about a minute and a half is freed for someone else.</p></details>
-      <details><summary>What if I open the game in two tabs, or on a second device?</summary><p>Your seat moves to the newest one, and the other tab says so and offers to take it back. Pressing <b>Leave</b> gives your seat up for good, so the next person on that device starts fresh.</p></details>
-      <details><summary>Can other teams see our cash?</summary><p>No. Only your team and the host see your cash. Prices, chips, levels, team worth and who owns stakes in whom are public.</p></details>
-      <details><summary>We had the lowest price. Why didn't we sell everything?</summary><p>Apple splits its order by deal; nobody takes it all. A rival with more Tech or an earlier lock-in may have had a better deal at a higher price. Check the Share column during Pricing.</p></details>
-      <details><summary>Why can't I confirm?</summary><p>Only the captain confirms. Tap an option to propose it; it goes to the captain in the team chat with a Use button.</p></details>
-      <details><summary>Why can a Tech 5 company charge more than $90?</summary><p>Apple's limit is on the deal, not the sticker: $90 for a Tech 0 chip, 10% of that more per Tech level. Everyone is held to the same $90 deal, so a better chip may ask more, and nobody gets an allowance their Tech hasn't earned.</p></details>
-      <details><summary>Do chips made before an upgrade get better?</summary><p>No. Every chip keeps the Tech it was made at. Older chips stay on sale at a price that is the same deal for Apple, so they sell for a little less. Choose which batches to offer in Pricing.</p></details>
-      <details><summary>Why is investing off?</summary><p>It switches on only when every human company has two or more players at the start, so nobody has to run a company and a portfolio alone.</p></details>
+      <details><summary>We had the lowest price. Why didn't we sell everything?</summary><p>Apple compares value for money, not price: a rival with better Tech can ask more and still be better value. Check the value column on the board.</p></details>
+      <details><summary>Why didn't our new factory level make chips this round?</summary><p>A level is ready the round after you build it. The factory floor shows it under construction.</p></details>
+      <details><summary>Do chips made before an upgrade get better?</summary><p>No. Every chip keeps the Tech it was made at. Older chips go on sale at the same value for money, so for a lower price.</p></details>
+      <details><summary>Can other teams see our cash?</summary><p>No. Only your team and the host see your cash. Prices, chips, levels, worth and stakes are public.</p></details>
+      <details><summary>Why can't I confirm?</summary><p>Only the captain confirms. Set your plan and press Propose; it goes to the captain in the team chat.</p></details>
+      <details><summary>Can I join after the match has started?</summary><p>Yes, as a teammate on a team with a free seat. New teams only before round 1.</p></details>
+      <details><summary>What if I lose Wi-Fi or close the tab?</summary><p>The game reconnects you to your seat. If you closed the tab, open the game on the same device and tap <b>Rejoin</b>.</p></details>
+      <details><summary>Why is investing off?</summary><p>It switches on only when every human company has two or more players at the start.</p></details>
     </section>
   </main>
 </div>
 
 <footer>
   <span>MSX · Model Semiconductor Exchange · a Business Club project</span>
-  <span><a href="/" data-game-link="play">Play</a> &nbsp; <a href="/host" data-game-link="host">Host</a></span>
+  <span><a href="/" data-game-link="play">Play</a> &nbsp; <a href="/host" data-game-link="host">Host</a> &nbsp; <a href="/cup/">MSX Cup</a></span>
 </footer>
 
 <script>

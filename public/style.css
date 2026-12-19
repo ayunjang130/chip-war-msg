@@ -964,7 +964,7 @@ html, body{ overflow-x: clip; }
 .cb-ch.up{ color: #d64b4f; } .cb-ch.down{ color: #3e80d6; }
 .cb-canvas{ display:block; width: 100%; }
 canvas.cb-single{ display:block; width: 100%; height: 220px; }
-@media (max-width: 520px){ .cboard{ grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px){ .cboard{ gap: 8px; } }
 
 /* ---- v10: roles ---- */
 .role-picker-head{ margin: 14px 0 6px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
@@ -1908,3 +1908,26 @@ body.is-offline #stake-panel, body.is-offline #strategy-cards, body.is-offline #
 .inv-panel.pricing .inv-ctrl{ grid-column: 1 / -1; grid-row: auto; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .watchlist-row:has(> .ins-line) > div:not(.ins-line){ border-bottom-color: transparent; }
 @media (max-width: 520px){ .watchlist-row .seat-tag{ display:none; } }
+
+/* v16: MSX Cup on the game page */
+.cup-gate{ max-width: 520px; padding-top: 110px; }
+.cup-gate .panel-body{ padding: 28px; }
+.cup-gate-kicker{ margin: 0 0 6px; color: var(--gold); font-size: 13px; font-weight: 600; }
+.cup-gate h1{ font-size: 26px; margin: 0 0 10px; }
+.cup-gate p{ color: var(--ink-2); line-height: 1.55; }
+.cup-gate-actions{ display:flex; gap: 10px; flex-wrap: wrap; margin-top: 20px; }
+.cup-strip{ display:flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin: 0 0 16px; padding: 12px 16px; border: 1px solid var(--gold-lo); background: linear-gradient(90deg, rgba(200,164,92,.10), rgba(200,164,92,.02)); border-radius: var(--r); }
+.cup-strip-what{ display:flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-size: 14px; color: var(--ink-2); }
+.cup-strip-mark{ color: var(--gold); font-weight: 700; }
+.cup-strip-what b{ color: var(--ink); font-size: 16px; }
+.cup-strip-when{ display:flex; align-items: baseline; gap: 10px; font-size: 13px; color: var(--ink-dim); }
+.cup-strip-when b{ font-family: var(--mono); font-size: 20px; color: var(--gold-hi); font-variant-numeric: tabular-nums; }
+.cup-outcome{ margin: 0 0 16px; padding: 16px 18px; border: 1px solid var(--line); border-left: 3px solid var(--gold); background: var(--panel-2); border-radius: var(--r); }
+.cup-outcome.out{ border-left-color: var(--ink-dim); }
+.cup-outcome h2{ margin: 0 0 4px; font-size: 22px; }
+.cup-outcome p{ margin: 0; color: var(--ink-2); }
+.cup-outcome .prize{ color: var(--gold-hi); font-weight: 600; }
+.cup-outcome a{ display:inline-block; margin-top: 10px; }
+
+.leaderboard-row.unranked{ opacity:.72; }
+.leaderboard-row.unranked .rank{ font-size: 20px; }

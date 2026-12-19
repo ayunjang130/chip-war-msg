@@ -210,7 +210,6 @@
     document.querySelectorAll('input[name="game-mode"]').forEach((r) => (r.checked = r.value === (config.practiceRound ? 'practice' : 'play')));
     $('btn-start-label').textContent = config.practiceRound ? 'Start the practice round' : 'Ring the opening bell';
     if (document.activeElement !== $('cfg-maxteams')) $('cfg-maxteams').value = config.maxTeams;
-    $('cfg-lockbonus').checked = config.lockBonus !== false;
     $('cfg-draft').checked = config.strategyDraft !== false;
     $('team-max').textContent = config.maxTeams;
   }
@@ -233,7 +232,7 @@
     const maxTeams = Number.isFinite(n) && n > 0 ? Math.max(3, Math.min(8, Math.round(n))) : 8;
     $('cfg-maxteams').value = maxTeams;
     const practiceRound = !!document.querySelector('input[name="game-mode"][value="practice"]:checked');
-    hostAct('HOST_UPDATE_CONFIG', { config: { maxTeams, practiceRound, lockBonus: $('cfg-lockbonus').checked, strategyDraft: $('cfg-draft').checked } });
+    hostAct('HOST_UPDATE_CONFIG', { config: { maxTeams, practiceRound, strategyDraft: $('cfg-draft').checked } });
     flash('config-saved-hint', n !== maxTeams ? 'Saved (max teams is 3 to 8)' : 'Saved');
   });
 
@@ -293,9 +292,10 @@
         .join('');
       list.querySelectorAll('[data-kick]').forEach((b) => b.addEventListener('click', () => kickHandler(b.dataset.kick, b.dataset.name)));
     }
-    const enough = payload.teams.length >= 3;
-    $('btn-start-game').disabled = !enough;
-    $('start-error').textContent = enough ? '' : 'A match needs at least 3 teams. ' + (3 - payload.teams.length) + ' more to go - add a bot if you\'re short.';
+    const n = payload.teams.length;
+    const minCo = (window.MSXEngine && MSXEngine.CONFIG.MIN_COMPANIES) || 4;
+    $('btn-start-game').disabled = n < 1;
+    $('start-error').textContent = n < 1 ? 'Waiting for the first team.' : n < minCo ? (minCo - n) + (minCo - n === 1 ? ' bot joins' : ' bots join') + ' at the start: the market needs ' + minCo + ' companies.' : '';
   }
 
   // ---------- live ----------
@@ -350,7 +350,7 @@
     $('live-round-of').hidden = !!payload.practice;
     renderRoundTrack(payload.round, payload.phase);
     $('live-mp').textContent = payload.marketPrice ? Math.round(payload.marketPrice) : '—';
-    if (payload.totalDemand != null) $('live-demand').textContent = Number(payload.totalDemand).toLocaleString('en-US');
+    if (payload.appleOrder != null) $('live-demand').textContent = Number(payload.appleOrder).toLocaleString('en-US') + ' chips';
     currentTeamCount = payload.teams.length;
     if (payload.phase === 'round_active') renderShock(payload.shock);
     const sp = $('host-sealed-pill');
@@ -369,10 +369,10 @@
         (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : ' <span class="muted" style="font-size:12px;">' + online + '/' + t.memberCount + ' online</span>') + positions + '</td>' +
         '<td>' + (payload.phase === 'round_active' && payload.stage && payload.stage !== 'pricing'
           ? '<span class="ready-tag' + (t.ready ? ' on' : '') + '">' + (t.ready ? 'Ready' : 'Deciding') + '</span>' + props
-          : (t.lockBonus ? '<span class="lock-bonus">' + t.lockBonus + '%</span>' : '') + '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span>' + props) + '</td>' +
-        '<td>$' + t.price + '</td><td>' + (t.unitCost != null ? money2(t.unitCost) : '—') + '</td>' +
-        '<td>' + (t.madeThisRound ? (t.producedThisRound || 0) + ' made' : '50' + (t.extraProduction ? ' + ' + t.extraProduction : '') + '<span class="muted"> planned</span>') + '</td>' +
-        '<td>' + t.quantity + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + '</td>' +
+          : '<span class="lock-indicator ' + (t.locked ? 'locked' : 'open') + '">' + (t.locked ? Icons.lock : Icons.unlock) + '</span>' + props) + (t.restructuring ? ' <span class="badge badge-offline" title="Debt over the credit limit">Restructuring</span>' : '') + '</td>' +
+        '<td>$' + t.price + (t.bestValue != null ? ' <span class="muted" style="font-size:11.5px;">' + Math.round(t.bestValue * 100) + '%</span>' : '') + '</td><td>' + (t.unitCost != null ? money2(t.unitCost) : '—') + '</td>' +
+        '<td>' + (t.made != null ? t.made + ' made' : (t.make || 0) + '<span class="muted"> planned</span>') + '</td>' +
+        '<td>' + (t.offered || 0) + '</td><td>' + t.techLevel + '</td><td>' + t.capacityLevel + (t.capacityNext > t.capacityLevel ? '<span class="muted">→' + t.capacityNext + '</span>' : '') + '</td>' +
         '<td class="' + (t.capital < 0 ? 'profit-neg' : '') + '">' + (t.capital != null ? money(t.capital) : '—') + '</td>' +
         '<td title="Company ' + money(t.companyValue) + (t.outsidePct ? ', ' + t.outsidePct + '% owned by investors' : '') + '">' + money(t.worth) + '</td>' +
         '<td style="font-size:12px;">' + (stakes || '—') + (t.outsidePct ? '<div class="muted">' + t.outsidePct + '% held by others</div>' : '') + '</td>' +
@@ -390,7 +390,7 @@
     const rows = payload.teams
       .filter((t) => (t.holders || []).length)
       .map((t) => '<div class="kv"><span class="k"><span class="dot" style="background:' + colorFor(t.teamId) + '; margin-right:6px;"></span>' + escapeHtml(t.teamName) + '</span><span class="v" style="font-size:12.5px;">' + t.holders.map((h) => escapeHtml(h.teamName) + ' ' + h.pct + '%').join(', ') + '</span></div>');
-    setHTML(el, rows.length ? '<div class="hint-text" style="margin:0 0 6px;">Who owns a slice of whom</div>' + rows.join('') : '<div class="empty-state">No stakes yet. Investors can buy from round 2, in the Briefing and Invest phases.</div>');
+    setHTML(el, rows.length ? '<div class="hint-text" style="margin:0 0 6px;">Who owns a slice of whom</div>' + rows.join('') : '<div class="empty-state">No stakes yet. Investors can buy from round 2, in the Briefing and Build phases.</div>');
   }
 
   function contribCard(teamName, teamId, members) {
@@ -458,9 +458,9 @@
       if (i === 0) tr.classList.add('winner');
       tr.innerHTML =
         '<td><span class="dot" style="background:' + colorFor(r.teamId) + '; margin-right:7px;"></span><b>' + escapeHtml(r.teamName) + '</b></td>' +
-        '<td>$' + r.price + '</td><td>' + money2(r.dealPrice) + '</td><td>' + r.share + '%</td><td>' + r.quantitySold + '<span class="muted">/' + r.quantityOffered + '</span></td><td>' + money(r.revenue) + '</td>' +
+        '<td>$' + r.price + '</td><td>' + (r.bestValue != null ? Math.round(r.bestValue * 100) + '%' : '—') + '</td><td>' + r.share + '%</td><td>' + r.sold + '<span class="muted">/' + r.offered + '</span></td><td>' + money(r.revenue) + '</td>' +
         '<td class="' + (r.profit > 0 ? 'profit-pos' : r.profit < 0 ? 'profit-neg' : '') + '">' + money(r.profit) + '</td>' +
-        '<td>' + r.unsoldInventory + '</td><td>' + money(r.worth) + (r.worthChange != null ? ' <span class="' + (r.worthChange >= 0 ? 'chg-up' : 'chg-down') + '" style="font-size:11.5px;">' + (r.worthChange >= 0 ? '+' : '') + kmoney(r.worthChange) + '</span>' : '') + '</td>';
+        '<td>' + r.left + '</td><td>' + money(r.worth) + (r.worthChange != null ? ' <span class="' + (r.worthChange >= 0 ? 'chg-up' : 'chg-down') + '" style="font-size:11.5px;">' + (r.worthChange >= 0 ? '+' : '') + kmoney(r.worthChange) + '</span>' : '') + '</td>';
       body.appendChild(tr);
     });
   }
@@ -477,9 +477,9 @@
       row.innerHTML =
         '<div class="rank">' + (idx === 0 ? Icons.star : '') + (idx + 1) + '</div>' +
         '<div class="name"><b>' + escapeHtml(t.teamName) + '</b>' + (t.isBot ? ' <span class="badge badge-bot">Bot</span>' : '') +
-        '<div class="breakdown">Company ' + money(t.ownValue) + ' (cash ' + money(t.capital) + ', ' + t.inventory + ' chips, Tech ' + t.techLevel + ' · Capacity ' + t.capacityLevel + ')' +
+        '<div class="breakdown">Company ' + money(t.ownValue) + ' (cash ' + money(t.capital) + ', ' + t.inventory + ' chips, Tech ' + t.techLevel + ' · Factory ' + t.capacityLevel + ')' +
         (t.stakesValue ? ' + stakes ' + money(t.stakesValue) : '') + (t.outsidePct ? ' − ' + t.outsidePct + '% owned by investors' : '') +
-        (t.totals ? ' · revenue ' + money(t.totals.revenue) + ', production ' + money(t.totals.productionCost) + ', upgrades ' + money(t.totals.upgradeSpend) + (t.totals.interest ? ', interest ' + money(t.totals.interest) : '') : '') + '</div></div>' +
+        (t.totals ? ' · sales ' + money(t.totals.revenue) + ', chips ' + money(t.totals.productionCost) + ', upgrades ' + money(t.totals.upgradeSpend) + (t.totals.upkeep ? ', upkeep ' + money(t.totals.upkeep) : '') + (t.totals.interest ? ', interest ' + money(t.totals.interest) : '') : '') + '</div></div>' +
         '<div class="value">' + money(t.worth) + '</div>';
       el.appendChild(row);
     });
@@ -548,8 +548,8 @@
   }
   $('btn-download-csv').addEventListener('click', () => {
     if (!lastHistory.length) return;
-    const rows = [['round', 'marketPrice', 'appleOrder', 'news', 'company', 'price', 'dealPrice', 'shareOfOrder', 'offered', 'sold', 'revenue', 'unitsMade', 'unitCost', 'productionCost', 'profit', 'interest', 'unsold', 'cash', 'tech', 'capacity', 'companyValue', 'worth', 'ownedByInvestorsPct']];
-    lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.marketPrice, h.totalDemand, h.shock ? h.shock.title : '', r.teamName, r.price, r.dealPrice, r.share, r.quantityOffered, r.quantitySold, r.revenue, r.unitsMade, r.unitCost, r.productionCost, r.profit, r.interest, r.unsoldInventory, r.capital, r.techLevel, r.capacityLevel, r.companyValue, r.worth, r.outsidePct])));
+    const rows = [['round', 'appleOrder', 'filledAtValue', 'marketPrice', 'news', 'company', 'price', 'bestValue', 'shareOfOrder', 'offered', 'sold', 'revenue', 'chipsMade', 'unitCost', 'chipCost', 'upkeep', 'interest', 'profit', 'upgrades', 'unsold', 'cash', 'debt', 'restructuring', 'tech', 'factory', 'factoryNext', 'companyValue', 'worth', 'ownedByInvestorsPct']];
+    lastHistory.forEach((h) => h.results.forEach((r) => rows.push([h.round, h.order, h.marginalValue, h.marketPrice, h.shock ? h.shock.title : '', r.teamName, r.price, r.bestValue, r.share, r.offered, r.sold, r.revenue, r.made, r.unitCost, r.chipCost, r.upkeep, r.interest, r.profit, r.buildSpend, r.left, r.capital, r.debt, r.restructuring ? 'yes' : 'no', r.techLevel, r.capacityLevel, r.capacityNext, r.companyValue, r.worth, r.outsidePct])));
     downloadCSV(rows, 'msx-match-' + (myRoomCode || 'data') + '.csv');
   });
   // Contribution report - one row per person, ready for grading or the
@@ -602,8 +602,8 @@
   $('btn-resume').addEventListener('click', () => hostAct('HOST_RESUME_TIMER', {}));
   const SKIP_TEXT = {
     draft: ['Close the draft now?', 'A company without a locked card gets its captain\u2019s pick, else its most-proposed card, else a random one.', 'Close draft'],
-    briefing: ['Skip to Invest?', 'Every company moves to the Invest phase now.', 'Skip phase'],
-    invest: ['Close the Invest phase?', 'Each company gets its captain\u2019s pick, or else its most-proposed option. Revealed now. The stake market closes too.', 'Skip phase'],
+    briefing: ['Skip to Build?', 'Every company moves to the Build phase now.', 'Skip phase'],
+    invest: ['Close the Build phase?', 'Each company gets its captain\u2019s pick, or else its most-proposed option. Revealed now. The stake market closes too.', 'Skip phase'],
     produce: ['Close the Produce phase?', 'Each company gets its captain\u2019s pick, or else its most-proposed option. Revealed now.', 'Skip phase'],
     pricing: ['End the round now?', 'Companies that haven\'t locked in are submitted with the captain\u2019s pick, or else the most-proposed price.', 'End round']
   };

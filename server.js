@@ -4,6 +4,10 @@
 // State is in-memory only, per GDD section 1 ("No external database
 // required for live gameplay matches").
 //
+// MSX Cup (tournaments, accounts) lives in cup/: see cup/index.js. Its
+// matches are ordinary rooms created by the server (room.cup is set), with
+// a seat for every player on each team's roster.
+//
 // Optional env var: ANTHROPIC_API_KEY
 //   If set, each round's "market shock" (see decideRoundShock below) is
 //   generated live by Claude so the flavor text/events never repeat the
@@ -18,20 +22,35 @@ const express = require('express');
 const { Server } = require('socket.io');
 const engine = require('./engine');
 const bots = require('./bots');
+const { createCup } = require('./cup');
 
 const app = express();
 const server = http.createServer(app);
 // Small messages only (the biggest real one is a 240-character chat line),
 // and a dead phone connection is noticed within ~25s instead of ~45s.
-// No WebSocket compression: with 32 players it doubled the server's CPU
-// (4% vs 9% of a core in tools/load-test.js) and the free hosting plan has
-// very little CPU. Sending only what changed keeps the traffic small instead
-// (about 25 KB/s per device at the busiest, v14 sent 240 KB/s).
+// WebSocket compression, the fast kind (v16): zlib level 1 on messages over
+// 1 KB, with a small window. In tools/load-test.js (32 players) it cuts the
+// traffic about 5x (28 -> 6 KB/s per device) for about 1.7x the CPU (4.7% ->
+// 8% of a core at 4x game speed). Render's free workspace includes only 5 GB
+// of traffic a month; uncompressed, one full-class match was about 1 GB.
+// MSX_WS_DEFLATE=off turns it off.
+const WS_DEFLATE = process.env.MSX_WS_DEFLATE || 'fast';
 const io = new Server(server, {
   maxHttpBufferSize: 1e5,
   pingInterval: 15000,
   pingTimeout: 10000,
-  perMessageDeflate: false
+  perMessageDeflate:
+    WS_DEFLATE === 'off'
+      ? false
+      : {
+          threshold: 1024, // small messages go as they are
+          zlibDeflateOptions: { level: 1, memLevel: 7, windowBits: 13 },
+          zlibInflateOptions: { windowBits: 13 },
+          serverMaxWindowBits: 13,
+          clientNoContextTakeover: true,
+          serverNoContextTakeover: WS_DEFLATE === 'fast-reset',
+          concurrencyLimit: 8
+        }
 });
 
 // The game engine is shared with the browser (Analyst, option estimates).
@@ -126,7 +145,8 @@ function genRoomCode() {
 
 // ---- Team membership (up to MAX_MEMBERS_PER_TEAM real people sharing one
 // company's game state) ------------------------------------------------
-function addMember(team, socketId, memberName) {
+function addMember(team, socketId, memberName, opts) {
+  const o = opts || {};
   const memberId = genId('member');
   let cleanName = String(memberName || '').replace(/\s+/g, ' ').trim().slice(0, 24) || `Member ${team.members.length + 1}`;
   // Two teammates can't share a display name - contribution tracking is
@@ -141,7 +161,13 @@ function addMember(team, socketId, memberName) {
   // pid: a public handle for this seat (memberId stays secret: it lets a
   // browser reclaim the seat after a refresh).
   const pid = crypto.randomBytes(4).toString('hex');
-  team.members.push({ memberId, pid, socketId, memberName: cleanName, connected: true, joinedAt: Date.now(), stats: newContributionStats(), log: [], roundChatPts: 0 });
+  const seat = { memberId, pid, socketId, memberName: cleanName, connected: !o.offline, joinedAt: Date.now(), stats: newContributionStats(), log: [], roundChatPts: 0 };
+  if (o.offline) {
+    seat.socketId = null;
+    seat.offlineSince = Date.now();
+  }
+  if (o.uid) seat.uid = o.uid; // MSX Cup account
+  team.members.push(seat);
   // The creator is the captain; the next person to join is the investor
   // (the captain can hand that job to someone else).
   if (!team.captainId) team.captainId = memberId;
@@ -295,33 +321,31 @@ function isSealed(room) {
   return room.phase === 'round_active' && !!room.sealed;
 }
 function sealMarket(room) {
-  const snap = { demandPerTeam: liveDemandPerTeam(room), teams: {} };
-  Object.values(room.teams).forEach((t) => {
-    snap.teams[t.teamId] = {
-      pub: publicTeam(t, null, false, room, { includeValue: true }),
-      raw: {
-        teamId: t.teamId,
-        price: t.price,
-        quantity: offeredNow(room, t),
-        inventory: sellableUnits(room, t),
-        extraProduction: 0,
-        techLevel: t.techLevel,
-        capacityLevel: t.capacityLevel
-      }
-    };
-  });
-  snap.kind = 'pricing';
-  room.sealed = snap;
+  room.sealed = { teams: snapshotTeams(room), kind: 'pricing' };
   emitRoom(room, 'MARKET_SEALED', { seconds: room.timeLeft });
   postGlobalMessage(room, { name: 'MARKET', text: `Sealed bidding: rival figures are hidden for the final ${room.timeLeft} seconds.`, kind: 'system', actionType: 'sealed' });
 }
-// What a team looks like to a given viewer right now (sealed-aware).
-function viewOf(room, t, viewerTeamId) {
-  if (!isSealed(room) || t.teamId === viewerTeamId || !room.sealed.teams[t.teamId]) return t;
-  return { ...t, ...room.sealed.teams[t.teamId].raw };
+// Every company as rivals see it right now (frozen for a hidden phase or the
+// sealed end of Pricing): its public row and its offers to Apple.
+function snapshotTeams(room) {
+  const val = valuation(room);
+  const teams = {};
+  Object.values(room.teams).forEach((t) => {
+    teams[t.teamId] = {
+      pub: publicTeam(t, null, false, room, { val }),
+      raw: { offers: boardOffers(room, t), techLevel: t.techLevel, capacityLevel: t.capacityLevel, capacityNext: engine.capacityNextOf(t) }
+    };
+  });
+  return teams;
+}
+// A rival's offers as one viewer may see them now (frozen while sealed).
+function viewOffers(room, t, viewerTeamId) {
+  if (isSealed(room) && t.teamId !== viewerTeamId && room.sealed.teams[t.teamId]) return room.sealed.teams[t.teamId].raw.offers;
+  return boardOffers(room, t);
 }
 
 function createTeamState(teamId, teamName, startingCapital, isBot = false, botStrategy = null) {
+  const C = engine.CONFIG;
   return {
     teamId,
     teamName,
@@ -330,26 +354,40 @@ function createTeamState(teamId, teamName, startingCapital, isBot = false, botSt
     botStrategy,
     chatLog: [], // this team's PRIVATE channel - never broadcast outside its own members
     capital: startingCapital,
-    inventory: engine.CONFIG.INITIAL_INVENTORY, // = total of lots (kept in sync)
-    lots: [], // unsold chips by the Tech they were made at (engine.addLot)
-    sell: null, // this round's offer per batch: null = everything
-    holderSince: {}, // holderId -> round of their latest stake purchase
-    techLevel: engine.CONFIG.INITIAL_TECH,
-    capacityLevel: engine.CONFIG.INITIAL_CAPACITY,
-    price: 50,
-    quantity: 0,
+    inventory: C.INITIAL_INVENTORY, // = total of lots (kept in sync)
+    lots: [], // unsold chips, one batch per Tech level they were made at (engine.addLot)
+    techLevel: C.INITIAL_TECH,
+    capacityLevel: C.INITIAL_CAPACITY, // factory level working now
+    capacityNext: C.INITIAL_CAPACITY, // factory level once building finishes (next round)
+    techSpend: 0, // upgrade spend still owned (half of it counts as company value)
+    capSpend: [],
+    upgradeBook: 0,
+    restructuring: false, // debt over the credit limit: no upgrades, loans or stakes until it is back under
+    everRestructured: false,
+    make: null, // chips planned this round (null = the default: same as last round)
+    lastMake: null,
+    madeRound: 0, // room.roundSerial of the round whose chips were made (when Produce ends)
+    madeThisRound: 0,
+    madeCostThisRound: 0,
+    unitCostThisRound: 0,
+    price: 0, // asking price for chips of the current Tech (0 = not set: the default is shown)
+    prices: null, // { [tech]: price } for older batches (null = the same value for money)
+    sell: null, // { [tech]: units } (null = everything the factory can ship)
     locked: false,
     lockOrder: 0,
-    lockBonus: 0, // percent: Apple counts an early lock-in's deal this much better
+    holderSince: {}, // holderId -> round of their latest stake purchase
     captainId: null, // memberId of the captain (team creator)
     investorId: null, // memberId of the investor
-    lastRoundPrice: 50,
-    // ---- v14 economy ----
+    lastRoundPrice: 0,
     shareholders: {}, // teamId -> shares this company issued to that team
-    lastProfit: 0, // last round: revenue - production cost (public)
+    lastProfit: 0, // last round: sales - chips made - upkeep - interest (public)
     lastSold: 0,
+    lastOffered: 0,
     lastMade: 0,
     interestThisRound: 0,
+    upkeepThisRound: 0,
+    buildSpendThisRound: 0,
+    demolishFeeThisRound: 0,
     stakesThisRound: 0, // invested in other companies this round
     proposals: {}, // memberId -> { choice, value, at, memberName } (this phase)
     pick: null, // the captain's current choice for this phase
@@ -359,12 +397,8 @@ function createTeamState(teamId, teamName, startingCapital, isBot = false, botSt
     // levels at the start of the round (for the upgrade reveal)
     roundStartTechLevel: 0,
     roundStartCapacityLevel: 0,
-    // ---- production & cost (v3) ----
-    upgradeBook: 0, // total paid for upgrades still owned; 50% counts toward Company Value
-    producedThisRound: 0, // chips made this round (0 until the Produce phase ends)
-    forcedCostThisRound: 0,
-    extraProduction: 0, // extra units planned this round, made (with the automatic 50) when Produce ends
-    totals: { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0, interest: 0, staked: 0 }
+    roundStartCapacityNext: 0,
+    totals: { revenue: 0, productionCost: 0, upgradeSpend: 0, upkeep: 0, interest: 0, demolish: 0, unitsMade: 0, unitsSold: 0, staked: 0 }
   };
 }
 
@@ -380,6 +414,15 @@ function createTeamState(teamId, teamName, startingCapital, isBot = false, botSt
 const LOBBY_SEAT_GRACE_MS = 90 * 1000;
 const EVICT_AFTER_MS = 15 * 1000;
 function releaseSeat(room, team, memberId) {
+  if (room.cup) {
+    const m = findMember(team, memberId);
+    if (m) {
+      m.connected = false;
+      m.socketId = null;
+      m.offlineSince = Date.now();
+    }
+    return;
+  }
   team.members = team.members.filter((m) => m.memberId !== memberId);
   fixPositions(team);
   if (!team.members.length && room.phase === 'lobby' && !team.isBot && room.teams[team.teamId] === team) {
@@ -391,7 +434,7 @@ function markOffline(room, team, m) {
   m.connected = false;
   m.socketId = null;
   m.offlineSince = Date.now();
-  if (room.phase !== 'lobby') return;
+  if (room.phase !== 'lobby' || room.cup) return;
   later(room, () => {
     if (room.phase !== 'lobby' || room.teams[team.teamId] !== team) return;
     const cur = findMember(team, m.memberId);
@@ -500,15 +543,10 @@ function createRoom(hostSocketId) {
     config: {
       // Host-adjustable:
       maxTeams: 8,
-      lockBonus: true, // the first three to lock in get a 3% / 2% / 1% better deal
       strategyDraft: true, // pick a company strategy card before round 1
       practiceRound: false, // a guided practice round first (it does not count)
       // Fixed (the economy and the bots are tuned for these values):
-      demandPerTeam: engine.CONFIG.DEMAND_PER_TEAM,
-      startingCapital: engine.CONFIG.INITIAL_CAPITAL,
-      appleMaxPrice: engine.CONFIG.APPLE_MAX_PRICE,
-      inflationRatePerRound: 0,
-      marketVolatility: 1
+      startingCapital: engine.CONFIG.INITIAL_CAPITAL
     }
   };
   return rooms[code];
@@ -573,9 +611,10 @@ function publicDraft(team) {
 }
 function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
   opts = opts || {};
+  const C = engine.CONFIG;
   const isOwn = team.teamId === viewerTeamId;
   // A board seat (10%+ of this company) shows its plans as they are made:
-  // live figures in the hidden Invest/Produce phases, plus its cash, chips
+  // live figures in the hidden Build/Produce phases, plus its cash, chips
   // and current pick. The sealed end of Pricing stays sealed for everyone.
   const seat = !!(room && viewerTeamId && !isOwn && engine.hasBoardSeat(team, viewerTeamId));
   // Sealed window / hidden phase: rivals (and the projector) get the frozen
@@ -587,7 +626,6 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
       connected: teamIsConnected(team),
       members: slimMembers(team),
       locked: team.locked,
-      lockBonus: team.lockBonus || 0,
       ready: !!team.ready,
       sealed: true
     };
@@ -610,20 +648,20 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
       pct: round1(engine.holderFraction(t, team.teamId) * 100),
       value: Math.round(Math.max(0, val ? val.full[t.teamId] : engine.calcCompanyValue(t)) * engine.holderFraction(t, team.teamId))
     }));
-  const quote = room ? extraProductionQuote(room, team) : { cost: 0, overtime: 0 };
   const params = room ? roomParams(room) : engine.marketParams(null);
-  const plan = showPrivate ? engine.sellPlan(team, team.sell) : null;
-  return {
+  const inMatch = room && room.phase !== 'lobby';
+  const offers = inMatch ? boardOffers(room, team) : [];
+  const made = inMatch && madeThisRound(room, team);
+  const out = {
     teamId: team.teamId,
     teamName: team.teamName,
     connected: teamIsConnected(team),
     isBot: team.isBot,
     memberCount: team.members.length,
-    maxMembers: engine.CONFIG.MAX_MEMBERS_PER_TEAM,
+    maxMembers: C.MAX_MEMBERS_PER_TEAM,
     members: showPrivate ? publicMembers(team, true) : slimMembers(team),
     captainName: capt && !team.isBot ? capt.memberName : null,
     investorName: inv && !team.isBot && room && room.investingEnabled ? inv.memberName : null,
-    lockBonus: team.lockBonus || 0,
     sealed: false,
     ready: !!team.ready,
     draftLocked: !!team.draftLocked,
@@ -638,62 +676,66 @@ function publicTeam(team, viewerTeamId, isPrivileged, room, opts) {
     stakes,
     lastProfit: Math.round(team.lastProfit || 0),
     lastSold: team.lastSold || 0,
+    lastOffered: team.lastOffered || 0,
     lastMade: team.lastMade || 0,
-    price: team.price,
-    quantity: room ? offeredNow(room, team) : team.quantity,
-    priceCeiling: engine.calcPriceCeiling(team.techLevel, params),
     techLevel: team.techLevel,
     capacityLevel: team.capacityLevel,
+    capacityNext: engine.capacityNextOf(team),
+    capacity: room ? roomCapacity(room, team) : engine.calcCapacity(team.capacityLevel),
+    unitCost: room ? roomUnitCost(room, team) : engine.calcUnitCost(team.techLevel),
+    priceCeiling: engine.calcPriceCeiling(team.techLevel, params),
+    price: team.price > 0 ? team.price : room ? defaultPrice(room, team) : 0,
+    // what it puts in front of Apple now: one offer per batch
+    offers: offers.map((o) => ({ tech: o.tech, units: o.units, price: o.price, value: valueOf(o, params) })),
+    offered: offers.reduce((n, o) => n + o.units, 0),
+    bestValue: offers.length ? Math.min(...offers.map((o) => valueOf(o, params))) : null,
+    made: made ? team.madeThisRound : null, // public once the factories have run
     inventory: team.inventory,
     locked: team.locked,
-    nextTechCost: team.techLevel < engine.CONFIG.TECH_MAX ? roomUpgradeCost(room, 'tech', team.techLevel) : null,
-    nextCapacityCost: team.capacityLevel < engine.CONFIG.CAPACITY_MAX ? roomUpgradeCost(room, 'capacity', team.capacityLevel) : null,
-    unitCost: roomUnitCost(room, team),
-    salvageValue: engine.calcSalvageValue(team.techLevel, team.capacityLevel),
-    standardCapacity: roomStandardCapacity(room, team),
-    maxProduction: roomMaxProduction(room, team),
-    producedThisRound: team.producedThisRound || 0,
-    forcedCostThisRound: Math.round(team.forcedCostThisRound || 0),
-    extraProduction: team.extraProduction || 0,
-    maxExtraProduction: maxExtraProduction(room, team),
-    extraProductionCost: Math.round(quote.cost),
-    extraOvertimeUnits: quote.overtime,
-    sellable: sellableUnits(room, team),
-    madeThisRound: madeThisRound(team),
-    // Your own batches (what you hold, by the Tech it was made at), what each
-    // goes for at your current price, and how many are on offer.
-    lots: showPrivate
-      ? (team.lots || []).map((l, i) => ({
-          tech: l.tech,
-          units: l.units,
-          salvage: Math.round(l.salvage * 100) / 100,
-          cost: Math.round(l.cost * 100) / 100,
-          first: l.first,
-          last: l.last,
-          price: engine.batchPrice(team.price, team.techLevel, l.tech, params),
-          offered: plan[i] ? plan[i].units : l.units
-        }))
-      : null,
-    sell: showPrivate ? team.sell : null,
-    run: showPrivate && room && room.phase === 'round_active' && !madeThisRound(team) ? (() => { const q = runQuote(room, team); return { units: q.units, extra: q.extra, cost: Math.round(q.cost), overtime: q.overtime, tech: q.tech }; })() : null,
-    inventoryValue: showPrivate ? Math.round(engine.inventoryValue(team)) : null,
+    restructuring: !!team.restructuring,
     boardSeat: seat,
     insider: seat
       ? {
           capital: Math.round(team.capital),
           chips: (team.lots || []).map((l) => ({ tech: l.tech, units: l.units })),
-          plannedExtra: madeThisRound(team) ? null : Math.min(team.extraProduction || 0, maxExtraProduction(room, team)),
+          plannedMake: made ? null : plannedMake(room, team),
           pick: room.phase === 'round_active' && team.pick ? choiceLabel(room.stage, team.pick, team, room) : null,
           stage: room.stage,
           lastProfit: Math.round(team.lastProfit || 0)
         }
-      : null,
-    capital: showPrivate ? Math.round(team.capital) : null,
-    upgradeBook: showPrivate ? Math.round(team.upgradeBook || 0) : null,
-    interestThisRound: showPrivate ? Math.round(team.interestThisRound || 0) : null,
-    stakesThisRound: showPrivate ? Math.round(team.stakesThisRound || 0) : null,
-    creditLeft: showPrivate ? Math.round(team.capital + engine.CONFIG.CREDIT_LIMIT) : null
+      : null
   };
+  if (showPrivate) {
+    const next = engine.capacityNextOf(team);
+    Object.assign(out, {
+      capital: Math.round(team.capital),
+      lots: (team.lots || []).map((l) => ({ tech: l.tech, units: l.units, salvage: Math.round(l.salvage * 100) / 100, cost: Math.round(l.cost * 100) / 100, first: l.first, last: l.last })),
+      sell: team.sell,
+      prices: team.prices,
+      priceSet: team.price > 0,
+      make: inMatch ? plannedMake(room, team) : 0,
+      makeSet: team.make != null,
+      maxMake: inMatch && !made ? maxMake(room, team) : 0,
+      madeCost: Math.round(team.madeCostThisRound || 0),
+      upgradeBook: Math.round(team.upgradeBook || 0),
+      assets: Math.round(engine.calcAssets(team)),
+      creditLimit: engine.calcCreditLimit(team),
+      debt: Math.round(engine.calcDebt(team)),
+      spendRoom: Math.floor(engine.spendRoom(team)),
+      interestThisRound: Math.round(team.interestThisRound || 0),
+      upkeepThisRound: Math.round(team.upkeepThisRound || 0),
+      upkeepNext: engine.calcUpkeep(next, team.restructuring),
+      interestNext: Math.round(engine.calcInterest(team)),
+      buildSpendThisRound: Math.round(team.buildSpendThisRound || 0),
+      inventoryValue: Math.round(engine.inventoryValue(team)),
+      stakesThisRound: Math.round(team.stakesThisRound || 0),
+      everRestructured: !!team.everRestructured
+    });
+  }
+  return out;
+}
+function valueOf(o, params) {
+  return Math.round(engine.calcValue(o.price, o.tech, params) * 1000) / 1000;
 }
 
 // The stake "market" as one team sees it: which companies it may buy into
@@ -827,32 +869,57 @@ function resendFull(room, teamId) {
 }
 function sendState(room) {
   const teamList = Object.values(room.teams);
-  const baseDemandPerTeam = roomDemandPerTeam(room); // config x shock
-  const effectiveDemandPerTeam = liveDemandPerTeam(room); // ... x Apple's reaction to current prices
-  const totalDemand = Math.round(effectiveDemandPerTeam * teamList.length);
   const params = roomParams(room);
-  const maxPrice = engine.calcPriceCeiling(0, params);
+  const mult = roomMult(room);
   const val = valuation(room);
-  const previewTeams = teamList.map((t) => ({ ...t, inventory: sellableUnits(room, t), extraProduction: 0, quantity: offeredNow(room, t) }));
-  const preview =
-    room.phase === 'round_active'
-      ? engine.computeLivePreview({ teams: previewTeams, params, demandPerTeam: baseDemandPerTeam })
-      : {};
-  const stageSecondsAll = engine.CONFIG.STAGE_SECONDS;
-  const totalRoundSeconds = Object.values(stageSecondsAll).reduce((a, b) => a + b, 0);
-
+  const active = room.phase === 'round_active';
+  const inMatch = room.phase !== 'lobby' && room.phase !== 'draft';
+  const appleOrder = inMatch ? roomOrder(room) : null;
+  const live = {};
+  if (inMatch) teamList.forEach((t) => (live[t.teamId] = boardOffers(room, t)));
+  const seed = previewSeed(room);
+  const preview = active ? engine.computeLivePreview({ teams: teamList.map((t) => ({ teamId: t.teamId, offers: live[t.teamId] })), order: appleOrder, params, seed }) : {};
+  const stageSecondsAll = room.practice ? PRACTICE_STAGE_SECONDS : engine.CONFIG.STAGE_SECONDS;
   const sealedNow = isSealed(room);
+  const common = {
+    round: room.round,
+    totalRounds: engine.CONFIG.ROUNDS,
+    phase: room.phase,
+    timeLeft: room.timeLeft,
+    paused: room.paused,
+    practice: !!room.practice,
+    practiceDone: !!room.practiceDone,
+    cup: cupInfo(room),
+    appleOrder, // chips Apple buys this round (fixed for the round)
+    seed, // tie-break seed: a page's own forecast then matches Apple's purchase exactly
+    companies: teamList.length,
+    orderPerCompany: engine.CONFIG.ORDER_PER_COMPANY,
+    marketPrice: room.marketPrice,
+    marketValue: room.marketValue != null ? room.marketValue : null, // last round's clearing value for money
+    params,
+    mult,
+    stageSeconds: stageSecondsAll,
+    sealed: sealedNow,
+    sealedKind: sealedNow ? room.sealed.kind || 'pricing' : null,
+    sealedSeconds: sealedSecondsFor(room),
+    stage: room.stage || null,
+    stageLength: room.stageLength || null,
+    lastCall: !!room.lastCall,
+    draftRevealed: !!room.draftRevealed,
+    strategies: STRATEGIES,
+    shock: publicShock(room.activeShock, false)
+  };
+
   teamList.forEach((team) => {
     const connectedMembers = team.members.filter((m) => m.socketId && m.connected);
     if (connectedMembers.length === 0) return;
-    // During the sealed window each team's preview uses rivals' frozen
-    // figures, so the rank preview can't leak their late changes.
+    // While rivals are hidden (Build, Produce, the sealed end of Pricing) a
+    // team's forecast uses their frozen offers, so it can't leak late changes.
     let myPreview = preview[team.teamId] || null;
-    if (sealedNow) {
-      const viewTeams = previewTeams.map((t) => viewOf(room, t, team.teamId));
-      myPreview = engine.computeLivePreview({ teams: viewTeams, params, demandPerTeam: baseDemandPerTeam })[team.teamId] || null;
+    if (active && sealedNow) {
+      const seen = teamList.map((t) => ({ teamId: t.teamId, offers: t === team ? live[t.teamId] : viewOffers(room, t, team.teamId) }));
+      myPreview = engine.computeLivePreview({ teams: seen, order: appleOrder, params, seed })[team.teamId] || null;
     }
-    const shownDemand = sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam;
     // Who is who on this team, by public seat id: each device picks its own
     // entry, so the whole team shares one encoded message.
     const you = {};
@@ -860,38 +927,7 @@ function sendState(room) {
       const cap = isCaptain(team, m);
       you[m.pid] = { captain: cap, investor: !!room.investingEnabled && isInvestor(team, m), position: positionOf(team, m) };
     });
-    const payload = {
-      roomCode: room.code,
-      you,
-      round: room.round,
-      totalRounds: engine.CONFIG.ROUNDS,
-      phase: room.phase,
-      timeLeft: room.timeLeft,
-      paused: room.paused,
-      marketPrice: room.marketPrice,
-      maxPrice: teamCeiling(room, team), // Apple's ceiling for this team's chips
-      maxDeal: params.maxDeal,
-      practice: !!room.practice,
-      practiceDone: !!room.practiceDone,
-      demandPerTeam: shownDemand,
-      baseDemandPerTeam,
-      totalDemand: Math.round(shownDemand * teamList.length),
-      roundTimerSeconds: totalRoundSeconds,
-      stageSeconds: stageSecondsAll,
-      sealed: sealedNow,
-      sealedKind: sealedNow ? room.sealed.kind || 'pricing' : null,
-      sealedSeconds: sealedSecondsFor(room),
-      stage: room.stage || null,
-      stageLength: room.stageLength || null,
-      lastCall: !!room.lastCall,
-      draftRevealed: !!room.draftRevealed,
-      strategies: STRATEGIES,
-      lockBonusOn: room.config.lockBonus !== false,
-      lockBonusTable: engine.CONFIG.LOCK_ORDER_BONUS,
-      // This round's market parameters after the news. Not secret: the
-      // in-browser Analyst runs the same purchase the server will run.
-      params,
-      shock: publicShock(room.activeShock, false),
+    const payload = Object.assign({ roomCode: room.code, you }, common, {
       preview: myPreview,
       investing: {
         enabled: !!room.investingEnabled,
@@ -904,7 +940,7 @@ function sendState(room) {
       stakeMarket: stakeMarketFor(room, team, val),
       captainName: (actingCaptain(team) || {}).memberName || null,
       investorName: room.investingEnabled ? (actingInvestor(team) || {}).memberName || null : null
-    };
+    });
     // Only the company rows that changed since this team's last message go
     // out (`order` lists every company, so pages keep the rest). A page that
     // (re)joins makes its team's next message a full one.
@@ -928,73 +964,29 @@ function sendState(room) {
   });
 
   if (room.hostSocketId) {
-    io.to(room.hostSocketId).emit('STATE_SYNC', {
-      roomCode: room.code,
-      round: room.round,
-      totalRounds: engine.CONFIG.ROUNDS,
-      phase: room.phase,
-      timeLeft: room.timeLeft,
-      paused: room.paused,
-      marketPrice: room.marketPrice,
-      maxPrice,
-      demandPerTeam: effectiveDemandPerTeam,
-      baseDemandPerTeam,
-      totalDemand,
-      params,
-      stageSeconds: stageSecondsAll,
-      investingEnabled: !!room.investingEnabled,
-      shock: publicShock(room.activeShock, true),
-      sealed: sealedNow,
-      stage: room.stage || null,
-      stageLength: room.stageLength || null,
-      sealedKind: room.sealed ? room.sealed.kind || 'pricing' : null,
-      lastCall: !!room.lastCall,
-      strategies: STRATEGIES,
-      draftRevealed: !!room.draftRevealed,
-      candles: room.valueCandles,
-      practice: !!room.practice,
-      practiceDone: !!room.practiceDone,
-      config: { practiceRound: !!room.config.practiceRound, strategyDraft: room.config.strategyDraft !== false, lockBonus: room.config.lockBonus !== false, maxTeams: room.config.maxTeams },
-      teams: teamList.map((t) => publicTeam(t, null, true, room, { val }))
-    });
+    io.to(room.hostSocketId).emit(
+      'STATE_SYNC',
+      Object.assign({ roomCode: room.code }, common, {
+        shock: publicShock(room.activeShock, true),
+        investingEnabled: !!room.investingEnabled,
+        candles: room.valueCandles,
+        sealedKind: room.sealed ? room.sealed.kind || 'pricing' : null,
+        config: { practiceRound: !!room.config.practiceRound, strategyDraft: room.config.strategyDraft !== false, maxTeams: room.config.maxTeams },
+        teams: teamList.map((t) => publicTeam(t, null, true, room, { val }))
+      })
+    );
   }
 
-  // Broadcast/spectator view (the shared projector screen): same shape a
-  // regular player already sees for every OTHER team - no capital, no
-  // privileged host fields. viewerTeamId=null + isPrivileged=false is
-  // exactly that "public only" case publicTeam() already implements, so
-  // this is the same trust boundary as the live ticker, just fanned out to
-  // sockets that aren't on any team.
+  // Broadcast/spectator view (the shared projector screen): what every
+  // player sees of the OTHER companies - no cash, no private plans.
   if (room.spectatorSocketIds && room.spectatorSocketIds.size) {
-    const spectatorPayload = {
-      round: room.round,
-      totalRounds: engine.CONFIG.ROUNDS,
-      phase: room.phase,
-      timeLeft: room.timeLeft,
-      paused: room.paused,
-      marketPrice: room.marketPrice,
-      demandPerTeam: sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam,
-      totalDemand: Math.round((sealedNow ? room.sealed.demandPerTeam : effectiveDemandPerTeam) * teamList.length),
-      sealed: sealedNow,
-      stage: room.stage || null,
-      stageLength: room.stageLength || null,
-      sealedKind: room.sealed ? room.sealed.kind || 'pricing' : null,
-      lastCall: !!room.lastCall,
-      strategies: STRATEGIES,
-      draftRevealed: !!room.draftRevealed,
-      roomCode: room.code,
+    const spectatorPayload = Object.assign({ roomCode: room.code }, common, {
       startingCapital: room.config.startingCapital,
-      shock: publicShock(room.activeShock, false),
-      // Company value is shown on the projector on purpose (it's the
-      // headline number of the whole game). Capital itself is still never
-      // sent here - and was already reconstructable from public info
-      // (starting budget + public revenue - public upgrade costs).
       candles: room.valueCandles,
-      params,
       investingEnabled: !!room.investingEnabled,
-      practice: !!room.practice,
+      sealedKind: room.sealed ? room.sealed.kind || 'pricing' : null,
       teams: teamList.map((t) => publicTeam(t, null, false, room, { includeValue: true, val }))
-    };
+    });
     room.spectatorSocketIds.forEach((sid) => io.to(sid).emit('STATE_SYNC', spectatorPayload));
   }
 }
@@ -1017,8 +1009,9 @@ function sendLobby(room) {
         captainName: leader && !t.isBot ? leader.memberName : null
       };
     }),
-    investingWouldBeOn: investingWouldBeOn(room),
-    investingEnabled: !!room.investingEnabled
+    investingWouldBeOn: investingWouldBeOn(room) && !(room.cup && room.cup.settings && room.cup.settings.investing === false),
+    investingEnabled: !!room.investingEnabled,
+    cup: cupInfo(room)
   };
   emitRoom(room, 'LOBBY_UPDATE', payload);
 }
@@ -1034,142 +1027,128 @@ function publicShock(shock, detailed) {
   return detailed ? { ...base, effects: shock.effects } : base;
 }
 
-// Small per-room wrappers so call sites don't have to remember to pass
-// room.config.weights + room.activeShock into engine.js every time.
-//
-// "Market Volatility" (Advanced Setting, default 1.0x) scales how far every
-// shock effect deviates from "no change" (1.0) - it's how "the difficulty of external variables such as
-// inflation, consumer sensitivity and ad efficiency" turned into ONE well-defined
-// dial instead of three underspecified ones: at 0.5x a shock that would have
-// been "-40% Capacity" becomes "-20%"; at 2.0x it becomes "-80%". 1.0x = the
-// shock plays out exactly as generated.
-function getVolatilityAdjustedShock(room) {
-  return room.activeShock; // volatility is fixed at 1x (balance is tuned for it)
-}
-
-// This round's market parameters (Tech premium, price sensitivity) after the news.
+// ---- This round's market --------------------------------------------------------
+// The news is fixed for the whole round: Apple's order, the top prices, and
+// the cost multipliers are set when the round starts and never move during it.
 function roomParams(room) {
   return engine.marketParams(room ? room.activeShock : null);
 }
-function roomDemandPerTeam(room) {
-  return engine.getEffectiveDemandPerTeam(room.config.demandPerTeam, getVolatilityAdjustedShock(room));
+function roomMult(room) {
+  const s = room ? room.activeShock : null;
+  return {
+    unit: engine.getUnitCostMultiplier(s), // cost to make a chip
+    cap: engine.getCapacityProdMultiplier(s), // chips each factory level adds
+    tech: engine.getCostMultiplier(s, 'tech'), // Tech upgrades
+    capCost: engine.getCostMultiplier(s, 'capacity') // factory upgrades
+  };
 }
-function roomCostMultiplier(room, kind) {
-  return engine.getCostMultiplier(getVolatilityAdjustedShock(room), kind);
+// Companies in the market (bots fill it up to MIN_COMPANIES at the start).
+function roomCompanies(room) {
+  return Math.max(engine.CONFIG.MIN_COMPANIES, Object.keys(room.teams).length);
 }
-function roomCapacityProdMultiplier(room) {
-  return engine.getCapacityProdMultiplier(getVolatilityAdjustedShock(room));
-}
-// The ONE place that decides what a team's next Tech/Capacity upgrade
-// actually costs: engine's 1.5x-per-purchase curve, compounded by this
-// room's inflation rate (per round elapsed) and this round's shock. Used
-// both to charge the team AND to show them the true number beforehand.
-function roomUpgradeCost(room, kind, currentLevel) {
-  const base = engine.calcUpgradeCost(kind, currentLevel);
-  const inflationRate = room.config.inflationRatePerRound || 0;
-  const roundsElapsed = Math.max(0, room.round - 1);
-  const inflationFactor = Math.pow(1 + inflationRate, roundsElapsed);
-  const shockFactor = roomCostMultiplier(room, kind);
-  return Math.max(1, Math.round(base * inflationFactor * shockFactor));
-}
-
-// ---- Production cost helpers (v3) -----------------------------------------
-function roomInflationFactor(room) {
-  return Math.pow(1 + (room.config.inflationRatePerRound || 0), Math.max(0, room.round - 1));
+// Apple's order this round: set at the round start (startRoundNow).
+function roomOrder(room) {
+  if (room.appleOrder != null) return room.appleOrder;
+  return engine.orderSize(roomCompanies(room), Math.max(1, room.round || 1), room.activeShock);
 }
 function roomUnitCost(room, team) {
-  const mult = engine.getUnitCostMultiplier(getVolatilityAdjustedShock(room)) * roomInflationFactor(room);
-  return engine.calcUnitCost(team.techLevel, team.capacityLevel, mult);
+  return engine.calcUnitCost(team.techLevel, roomMult(room).unit);
 }
-function roomStandardCapacity(room, team) {
-  return engine.calcStandardCapacity(team.capacityLevel, roomCapacityProdMultiplier(room));
+function roomCapacity(room, team) {
+  return engine.calcCapacity(team.capacityLevel, roomMult(room).cap);
 }
-function roomMaxProduction(room, team) {
-  return engine.calcMaxProduction(team.capacityLevel, roomCapacityProdMultiplier(room));
+// What the next `levels` levels cost now (this round's news included).
+function roomUpgradeCost(room, kind, fromLevel, levels) {
+  const m = roomMult(room);
+  return engine.upgradeCost(kind, fromLevel, levels == null ? 1 : levels, kind === 'tech' ? m.tech : m.capCost);
 }
-// The round's chips (the automatic 50 + the team's extra) are made when the
-// Produce phase ends, after this round's upgrades: they carry the new Tech
-// and cost what chips cost at the new levels.
-function madeThisRound(team) {
-  return (team.producedThisRound || 0) > 0;
+// The factories run once a round, when Produce ends.
+function madeThisRound(room, team) {
+  return !!room.roundSerial && team.madeRound === room.roundSerial;
 }
-// How many extra units this team may still order this round.
-function maxExtraProduction(room, team) {
-  if (madeThisRound(team)) return 0;
-  return Math.max(0, roomMaxProduction(room, team) - engine.CONFIG.MIN_PRODUCTION);
+// Chips the team can make now: up to its factory's Capacity and what it can
+// pay for (in restructuring the factory may run on credit, to earn its way out).
+function maxMake(room, team) {
+  return engine.maxAffordableUnits(team, roomUnitCost(room, team), roomCapacity(room, team));
 }
-// Cost of the extra order on top of the automatic 50, at the current unit
-// cost (what will be charged if nothing changes before Produce ends).
-function extraProductionQuote(room, team) {
-  const extra = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
-  return engine.calcProductionCost(extra, engine.CONFIG.MIN_PRODUCTION, roomStandardCapacity(room, team), roomUnitCost(room, team));
+// The default run: the same as last round (first round: a full factory).
+function defaultMake(room, team) {
+  const want = team.lastMake != null ? team.lastMake : roomCapacity(room, team);
+  return Math.max(0, Math.min(want, maxMake(room, team)));
 }
-// The whole run this round (automatic 50 + extra) at the current cost.
-function runQuote(room, team) {
-  const extra = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
-  const units = engine.CONFIG.MIN_PRODUCTION + extra;
-  const q = engine.calcProductionCost(units, 0, roomStandardCapacity(room, team), roomUnitCost(room, team));
-  return { ...q, extra, tech: team.techLevel };
+function plannedMake(room, team) {
+  if (madeThisRound(room, team)) return 0;
+  return Math.max(0, Math.min(team.make != null ? team.make : defaultMake(room, team), maxMake(room, team)));
 }
-// Make the round's chips (once per round).
-function runProduction(room, team) {
-  if (madeThisRound(team)) return;
-  const uc = roomUnitCost(room, team);
-  const std = roomStandardCapacity(room, team);
-  const forced = engine.CONFIG.MIN_PRODUCTION;
-  const extra = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
-  const units = forced + extra;
-  const run = engine.calcProductionCost(units, 0, std, uc);
-  const forcedCost = engine.calcProductionCost(forced, 0, std, uc).cost;
-  team.capital -= run.cost;
-  engine.addLot(team, team.techLevel, units, { salvage: engine.calcSalvageValue(team.techLevel, team.capacityLevel), unitCost: run.cost / units, round: room.round });
-  team.producedThisRound = units;
-  team.forcedCostThisRound = forcedCost;
-  team.extraMadeThisRound = extra;
-  team.extraCostThisRound = Math.round((run.cost - forcedCost) * 100) / 100;
-  team.unitCostThisRound = uc;
-  team.totals.productionCost += run.cost;
-  team.totals.unitsMade += units;
-  team.extraProduction = 0;
-  team.sell = null;
-  team.quantity = engine.offeredUnits(team, null);
-}
-// Units a team can put in front of Apple this round: before Produce ends,
-// what it holds plus the planned run; after, its offer from the batches.
-function sellableUnits(room, team) {
-  if (madeThisRound(team)) return team.inventory;
-  return team.inventory + engine.CONFIG.MIN_PRODUCTION + Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
-}
-function offeredNow(room, team) {
-  if (!madeThisRound(team)) return sellableUnits(room, team);
-  return engine.offeredUnits(team, team.sell);
-}
-// Apple's ceiling for this team's chips (its current Tech, this round's news).
 function teamCeiling(room, team) {
   return engine.calcPriceCeiling(team.techLevel, roomParams(room));
 }
-// Apple's demand per team right now: shock-adjusted base, then reacting to
-// the average price on the board (see engine.calcDemandPerTeam).
-function liveDemandPerTeam(room) {
-  const base = roomDemandPerTeam(room);
-  if (room.phase !== 'round_active') return base;
-  const offers = Object.values(room.teams).map((t) => ({ teamId: t.teamId, price: t.price, quantity: offeredNow(room, t), techLevel: t.techLevel, lockBonus: t.lockBonus || 0 }));
-  return engine.calcDemandPerTeam(base, offers, roomParams(room));
+// Until a team sets its price: last round's clearing value for money at its
+// Tech (70% of the top price before anything has sold).
+function defaultPrice(room, team) {
+  const top = teamCeiling(room, team);
+  const v = room.marketValue != null ? room.marketValue : 0.7;
+  return Math.max(1, Math.min(top, Math.round(top * Math.max(0.3, Math.min(1, v)))));
+}
+function askPrice(room, team) {
+  return team.price > 0 ? Math.min(team.price, teamCeiling(room, team)) : defaultPrice(room, team);
+}
+// What a company puts in front of Apple right now: its batches (plus, before
+// its factory runs, the chips it plans to make), at its prices, at most one
+// Capacity of chips in all (newest Tech first).
+function boardOffers(room, team) {
+  const params = roomParams(room);
+  let src = team;
+  if (!madeThisRound(room, team)) {
+    const plan = plannedMake(room, team);
+    if (plan > 0) {
+      src = { techLevel: team.techLevel, lots: (team.lots || []).map((l) => ({ ...l })) };
+      engine.addLot(src, team.techLevel, plan, {});
+    }
+  }
+  return engine.buildOffers(src, { price: askPrice(room, team), prices: team.prices, sell: team.sell, shipCap: roomCapacity(room, team), params });
+}
+function offeredNow(room, team) {
+  return boardOffers(room, team).reduce((n, o) => n + o.units, 0);
+}
+// The forecast and Apple's purchase use the same seed (who gets an odd chip
+// in a tie), so the forecast on the board is exactly what would happen.
+function previewSeed(room) {
+  return room.code + ':' + (room.roundSerial || 0);
+}
+// Make the round's chips (once a round, when Produce ends).
+function runProduction(room, team) {
+  if (madeThisRound(room, team)) return;
+  const uc = roomUnitCost(room, team);
+  const units = plannedMake(room, team);
+  const cost = engine.calcProductionCost(units, uc);
+  team.madeRound = room.roundSerial;
+  team.madeThisRound = units;
+  team.unitCostThisRound = uc;
+  team.madeCostThisRound = cost;
+  team.lastMake = units;
+  if (units > 0) {
+    team.capital -= cost;
+    engine.addLot(team, team.techLevel, units, { unitCost: uc, round: room.round });
+  }
+  team.totals.productionCost += cost;
+  team.totals.unitsMade += units;
+  team.make = null;
+  team.sell = null;
 }
 
 const SHOCK_SCHEMA_HINT = `Respond with ONLY one JSON object - no markdown fences, no commentary before or after - shaped exactly like this:
 {
   "title": "short punchy name, max 6 words, no emoji",
-  "description": "ONE plain sentence, under 140 characters, shaped exactly like 'A war broke out, so tanks are more needed and umbrellas are less useful' - a real-world-sounding cause, a comma, then 'so <plain consequence>'. Write it for a reader who has never taken an economics class and will read it exactly once. The ONLY game words allowed are Price, Tech, Capacity, Apple, and chips - do not use words like multiplier, elasticity, margin, valuation, efficiency, capex, weight, or any other finance/economics jargon. No emoji, no cutesy language.",
+  "description": "ONE plain sentence, under 140 characters, shaped exactly like 'A war broke out, so tanks are more needed and umbrellas are less useful' - a real-world-sounding cause, a comma, then 'so <plain consequence>'. Write it for a reader who has never taken an economics class and will read it exactly once. The ONLY game words allowed are price, Tech, factory, Apple, order and chips - do not use words like multiplier, elasticity, margin, valuation, efficiency, capex, or any other finance/economics jargon. No emoji, no cutesy language.",
   "effects": {
-    "capacityProductionMultiplier": number 0.5-1.5 (1 = no change; below 1 hurts teams who invested in Capacity, above 1 helps them),
+    "demandMultiplier": number 0.7-1.4 (1 = no change; how many chips Apple orders this round),
+    "priceCeilingMultiplier": number 0.85-1.25 (1 = no change; the most Apple pays per chip - above 1 when Apple is desperate, below 1 when it has plenty),
+    "techPremiumMultiplier": number 0.5-1.6 (1 = no change; how much more Apple pays for better Tech),
+    "unitCostMultiplier": number 0.6-1.8 (1 = no change; what it costs to MAKE each chip this round),
+    "capacityProductionMultiplier": number 0.5-1.4 (1 = no change; chips each factory level makes this round),
     "techUpgradeCostMultiplier": number 0.5-2.0 (1 = no change),
-    "capacityUpgradeCostMultiplier": number 0.5-2.0 (1 = no change),
-    "unitCostMultiplier": number 0.6-1.8 (1 = no change; how much it costs to MAKE each chip this round),
-    "demandMultiplier": number 0.6-1.8 (1 = no change; scales how many chips Apple orders this round),
-    "techPremiumMultiplier": number 0.4-2.0 (1 = no change; how much extra Apple values each Tech level this round),
-    "priceSensitivityMultiplier": number 0.6-1.6 (1 = no change; above 1 a cheaper deal wins an even bigger slice of Apple's order),
-    "priceCeilingMultiplier": number 0.8-1.3 (1 = no change; the most Apple will pay per chip this round - above 1 when Apple is desperate for chips, below 1 when it has plenty)
+    "capacityUpgradeCostMultiplier": number 0.5-2.0 (1 = no change; factory upgrades)
   }
 }
 Omit any effect field you don't want to change. Most good shocks touch only 1-2 fields, not all of them at once.`;
@@ -1178,13 +1157,13 @@ function buildShockPrompt(room) {
   const teams = Object.values(room.teams);
   const avg = (fn) => (teams.length ? (teams.reduce((s, t) => s + fn(t), 0) / teams.length).toFixed(1) : '0');
   const recent = (room.shockHistory || []).slice(-5).map((s) => s.title);
-  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} teams compete to sell chips to Apple over ${engine.CONFIG.ROUNDS} rounds. Apple splits its order between them: a better deal (price per performance) wins a bigger slice. Teams invest in Tech level (0-5: Apple values the chip more, but it costs more to make) and Capacity level (0-5: cheaper chips and more of them).
+  return `You are the "market shock" generator for a classroom economics game called MSX (Model Semiconductor Exchange). ${teams.length} chip companies sell to Apple over ${engine.CONFIG.ROUNDS} rounds. Apple needs a fixed number of chips each round and buys the best value for money first (price compared with the most it pays for that Tech level), until its order is full. Companies invest in Tech (0-5: Apple pays more per chip, each chip costs a little more to make) and in their factory (0-5: more chips a round, with upkeep).
 
 This is round ${room.round} of ${engine.CONFIG.ROUNDS}.
-Current match snapshot: average Tech level ${avg((t) => t.techLevel)}/5, average Capacity level ${avg((t) => t.capacityLevel)}/5, average price $${avg((t) => t.price || 0)}.
+Current match snapshot: average Tech level ${avg((t) => t.techLevel)}/5, average factory level ${avg((t) => t.capacityLevel)}/5, last round Apple paid about ${room.marketValue != null ? Math.round(room.marketValue * 100) : 70}% of its top price.
 Shocks used in recent rounds - invent something different from these, do not reuse them: ${recent.length ? recent.join(', ') : '(none yet)'}.
 
-Invent ONE fresh, plausible market/news event for this round (supply chains, geopolitics, Apple's shifting priorities, engineering talent, trade policy, competitor news, consumer demand, etc). Prefer surprising, specific flavor over a generic reused idea. If the snapshot above suggests most teams are leaning on one strategy (e.g. everyone maxed Capacity, or everyone priced very low), you may - but don't always have to - pick an event that makes that specific strategy riskier this round, so no single build order is safe to repeat every match.
+Invent ONE fresh, plausible market/news event for this round (supply chains, geopolitics, Apple's shifting priorities, engineering talent, trade policy, competitor news, consumer demand, etc). Prefer surprising, specific flavor over a generic reused idea. If the snapshot suggests most companies lean on one strategy, you may - but don't always have to - pick an event that makes that strategy riskier this round.
 
 ${SHOCK_SCHEMA_HINT}`;
 }
@@ -1281,12 +1260,16 @@ function touchCandle(room) {
 // revealed to everyone at once (STAGE_REVEAL). A stage ends when its timer
 // runs out or every company is ready - nobody's clock is ever cut short.
 // ============================================================================
-// ---- Round structure (v14) ----------------------------------------------------
-// Every round: Briefing (the news; investors may buy stakes) -> Invest
-// (upgrades) -> Produce (extra chips) -> Pricing (price, then lock in).
-// Each phase has a fixed length (engine.CONFIG.STAGE_SECONDS, 30-50 s) and
-// ends early only when every company has confirmed it. The host cannot
-// change the timings: the bots and the balance are tuned for them.
+// ---- Round structure (v17) ----------------------------------------------------
+// Round start: last round's building finishes, unsold chips lose 10% of
+// their book value, interest and factory upkeep are paid, restructuring is
+// checked, the news fixes Apple's order and top prices for the round.
+// Then: Briefing (the news; investors may buy stakes) -> Build (stage
+// 'invest': Tech now, factory levels ready next round, or tear one down)
+// -> Produce (how many chips, up to Capacity) -> Pricing (price, then lock
+// in) -> Apple buys the best value for money first until its order is full.
+// Each phase has a fixed length (engine.CONFIG.STAGE_SECONDS) and ends early
+// only when every company has confirmed it.
 const STAGES = ['briefing', 'invest', 'produce', 'pricing'];
 const DECISION_STAGES = ['invest', 'produce', 'pricing'];
 const DRAFT_SECONDS = engine.CONFIG.DRAFT_SECONDS;
@@ -1299,15 +1282,20 @@ const STRATEGIES = {
   cost: {
     key: 'cost',
     name: 'Cash Reserve',
-    desc: 'Start with extra cash: upgrade later, ride out a bad round, or buy stakes in a leader.',
-    bonus: '+' + fmtMoney(engine.CONFIG.STRATEGY_CASH_BONUS) + ' starting cash'
+    desc: 'More cash to build with, or to ride out a price war.',
+    bonus: '+' + fmtMoney(engine.CONFIG.STRATEGY_CASH_BONUS) + ' cash'
   },
-  innovator: { key: 'innovator', name: 'Innovator', desc: 'Start at Tech 1. Apple values your chips 10% more from round one.', bonus: 'Start at Tech Lv1' },
+  innovator: {
+    key: 'innovator',
+    name: 'Innovator',
+    desc: 'Start at Tech 1: Apple pays up to $' + engine.CONFIG.APPLE_CEILING[1] + ' a chip instead of $' + engine.CONFIG.APPLE_CEILING[0] + '.',
+    bonus: 'Start at Tech 1'
+  },
   scale: {
     key: 'scale',
     name: 'Mass Producer',
-    desc: 'Start at Capacity 1: every chip costs $1 less and you can make 50 more at normal cost.',
-    bonus: 'Start at Capacity Lv1 + ' + fmtMoney(engine.CONFIG.STRATEGY_SCALE_CASH)
+    desc: 'Start with a bigger factory: ' + engine.calcCapacity(1) + ' chips a round instead of ' + engine.calcCapacity(0) + '.',
+    bonus: 'Factory Lv1 + ' + fmtMoney(engine.CONFIG.STRATEGY_SCALE_CASH)
   }
 };
 
@@ -1378,43 +1366,72 @@ function stageProposals(room, team) {
   if (team.proposalsKey !== room.round + ':' + room.stage) resetStageChoices(room, team);
   return team.proposals;
 }
-function upgradePlanCost(room, team, k) {
-  let cost = 0;
-  if (k === 'tech' || k === 'both') cost += roomUpgradeCost(room, 'tech', team.techLevel);
-  if (k === 'capacity' || k === 'both') cost += roomUpgradeCost(room, 'capacity', team.capacityLevel);
-  return cost;
+// What a build plan costs now: { techCost, capCost, fee, total }.
+function buildCost(room, team, b) {
+  const next = engine.capacityNextOf(team);
+  const techCost = b && b.tech ? roomUpgradeCost(room, 'tech', team.techLevel, b.tech) : 0;
+  const capCost = b && b.cap ? roomUpgradeCost(room, 'capacity', next, b.cap) : 0;
+  const fee = b && b.demolish ? engine.demolishFee(next) : 0;
+  return { techCost, capCost, fee, total: techCost + capCost + fee };
 }
 // A raw pick from a client -> { choice, value } for the stage, clamped to
 // what the team can actually do, or { error }.
+//   Build (stage 'invest'): { tech: n, cap: n, demolish: 0|1 }
+//   Produce: { make: n }      Pricing: { price, prices?, sell? }
 function parseChoice(room, team, stage, raw) {
+  const C = engine.CONFIG;
   if (stage === 'invest') {
-    const k = String(raw || '');
-    if (!['none', 'tech', 'capacity', 'both'].includes(k)) return { error: 'That option is not available.' };
-    if ((k === 'tech' || k === 'both') && team.techLevel >= engine.CONFIG.TECH_MAX) return { error: 'Tech is already at the top level.' };
-    if ((k === 'capacity' || k === 'both') && team.capacityLevel >= engine.CONFIG.CAPACITY_MAX) return { error: 'Capacity is already at the top level.' };
-    if (k !== 'none' && !engine.canAffordUpgrade(team.capital, upgradePlanCost(room, team, k))) {
-      return { error: 'Over the credit limit: cash can go down to -' + fmtMoney(engine.CONFIG.CREDIT_LIMIT).slice(1) + ' for upgrades, no lower.' };
+    const legacy = typeof raw === 'string' ? raw : null; // older clients: none | tech | capacity | both
+    const o = raw && typeof raw === 'object' ? raw : {};
+    const next = engine.capacityNextOf(team);
+    const tech = clampInt(legacy ? (legacy === 'tech' || legacy === 'both' ? 1 : 0) : toNumber(o.tech) || 0, 0, C.TECH_MAX - team.techLevel);
+    const cap = clampInt(legacy ? (legacy === 'capacity' || legacy === 'both' ? 1 : 0) : toNumber(o.cap) || 0, 0, C.CAPACITY_MAX - next);
+    const demolish = clampInt(legacy ? 0 : toNumber(o.demolish) || 0, 0, next > 0 ? 1 : 0);
+    if (legacy && !['none', 'tech', 'capacity', 'both'].includes(legacy)) return { error: 'That option is not available.' };
+    if (demolish && cap) return { error: 'Build or tear down: not both in one round.' };
+    if ((tech || cap) && team.restructuring) return { error: 'In restructuring: no upgrades until your debt is back under the limit.' };
+    const cost = buildCost(room, team, { tech, cap, demolish });
+    // tearing down is always allowed (it cuts upkeep); upgrades must fit the credit limit
+    if ((tech || cap) && !engine.canSpend(team, cost.total)) {
+      return { error: 'That is over your credit limit: you can spend up to ' + fmtMoney(engine.spendRoom(team)) + ' now.' };
     }
-    return { choice: k, value: k };
+    return { choice: 'b:' + tech + ':' + cap + ':' + demolish, value: { tech, cap, demolish } };
   }
   if (stage === 'produce') {
-    const n = toNumber(raw && typeof raw === 'object' ? raw.extra : raw);
+    const n = toNumber(raw && typeof raw === 'object' ? (raw.make != null ? raw.make : raw.extra) : raw);
     if (n == null) return { error: 'Enter a whole number of chips.' };
-    const max = maxExtraProduction(room, team);
-    const extra = clampInt(n, 0, max);
-    return { choice: 'x:' + extra, value: { extra }, clamped: extra !== Math.round(n) ? 'Production is capped at ' + max + ' extra chips this round.' : null };
+    const max = maxMake(room, team);
+    const cap = roomCapacity(room, team);
+    const make = clampInt(n, 0, max);
+    const note = make !== Math.round(n) ? (max < cap ? 'You can pay for ' + max + ' chips right now.' : 'Your factory makes up to ' + cap + ' chips a round.') : null;
+    return { choice: 'm:' + make, value: { make }, clamped: note };
   }
   if (stage === 'pricing') {
     if (!raw || typeof raw !== 'object') return { error: 'Enter a price.' };
     const p = toNumber(raw.price);
     if (p == null) return { error: 'Enter a price in whole dollars.' };
+    const params = roomParams(room);
     const maxP = teamCeiling(room, team);
     const price = clampInt(p, 1, maxP);
-    let note = price !== Math.round(p) ? "Apple pays at most $" + maxP + ' for your Tech ' + team.techLevel + ' chips this round.' : null;
+    let note = price !== Math.round(p) ? 'Apple pays at most $' + maxP + ' for Tech ' + team.techLevel + ' chips this round.' : null;
+    // older batches may have their own price (default: the same value for money)
+    let prices = null;
+    if (raw.prices && typeof raw.prices === 'object' && !Array.isArray(raw.prices)) {
+      (team.lots || []).forEach((l) => {
+        if (l.tech === team.techLevel || raw.prices[l.tech] == null) return;
+        const v = toNumber(raw.prices[l.tech]);
+        if (v == null) return;
+        const top = engine.calcPriceCeiling(l.tech, params);
+        const q = clampInt(v, 1, top);
+        if (q !== Math.round(v)) note = note || 'Apple pays at most $' + top + ' for Tech ' + l.tech + ' chips.';
+        prices = prices || {};
+        prices[l.tech] = q;
+      });
+    }
     const parsed = parseSell(team, raw);
     if (parsed.error) return { error: parsed.error };
     if (parsed.note) note = note || parsed.note;
-    return { choice: 'p:' + price + ':' + sellKey(parsed.sell), value: { price, sell: parsed.sell }, clamped: note };
+    return { choice: 'p:' + price + ':' + priceKey(prices) + ':' + sellKey(parsed.sell), value: { price, prices, sell: parsed.sell }, clamped: note };
   }
   return { error: 'Nothing to decide right now.' };
 }
@@ -1461,61 +1478,80 @@ function sellKey(sell) {
     .map((t) => 't' + t + '=' + sell[t])
     .join(',');
 }
-function sellLabel(team, sell) {
-  const total = engine.lotUnits(team);
-  if (!sell) return 'all ' + total + ' chips';
-  const offered = engine.offeredUnits(team, sell);
-  const parts = (team.lots || []).filter((l) => (sell[l.tech] != null ? sell[l.tech] : l.units) > 0).map((l) => 'Tech ' + l.tech + ' x' + (sell[l.tech] != null ? sell[l.tech] : l.units));
-  return offered + ' of ' + total + ' chips' + (parts.length > 1 ? ' (' + parts.join(', ') + ')' : '');
+function priceKey(prices) {
+  if (!prices) return 'same';
+  return Object.keys(prices)
+    .map(Number)
+    .sort((a, b) => b - a)
+    .map((t) => 't' + t + '=' + prices[t])
+    .join(',');
+}
+function sellLabel(room, team) {
+  const n = room ? offeredNow(room, team) : engine.lotUnits(team);
+  return n + ' chips';
+}
+function buildLabel(b) {
+  const parts = [];
+  if (b && b.tech) parts.push('Tech +' + b.tech);
+  if (b && b.cap) parts.push('Factory +' + b.cap);
+  if (b && b.demolish) parts.push('Tear down a factory level');
+  return parts.length ? parts.join(', ') : 'No changes';
 }
 function choiceLabel(stage, c, team, room) {
   if (!c) return '';
-  if (stage === 'invest') return { none: 'No upgrade', tech: 'Tech +1', capacity: 'Capacity +1', both: 'Tech +1 and Capacity +1' }[c.value] || c.value;
-  if (stage === 'produce') return c.value.extra > 0 ? 'Make ' + c.value.extra + ' extra chips' : 'No extra chips';
-  if (stage === 'pricing') {
-    if (c.value.qty != null && c.value.sell === undefined) return '$' + c.value.price + ' for ' + (c.value.qty === 'all' ? 'all chips' : c.value.qty + ' chips');
-    return '$' + c.value.price + ' for ' + (team ? sellLabel(team, c.value.sell) : 'your chips');
-  }
+  if (stage === 'invest') return typeof c.value === 'string' ? c.value : buildLabel(c.value);
+  if (stage === 'produce') return 'Make ' + (c.value.make != null ? c.value.make : c.value.extra || 0) + ' chips';
+  if (stage === 'pricing') return '$' + c.value.price + (team && room ? ' for ' + sellLabel(room, team) : '');
   if (stage === 'draft') return (STRATEGIES[c.value] || {}).name || c.value;
   return String(c.choice);
 }
-function buyUpgrade(room, team, member, kind) {
-  const isTech = kind === 'tech';
-  const level = isTech ? team.techLevel : team.capacityLevel;
-  if (level >= (isTech ? engine.CONFIG.TECH_MAX : engine.CONFIG.CAPACITY_MAX)) return false;
-  const cost = roomUpgradeCost(room, kind, level);
-  if (!engine.canAffordUpgrade(team.capital, cost)) return false; // credit line: down to -$3,000
-  if (isTech) team.techLevel += 1;
-  else team.capacityLevel += 1;
-  team.capital -= cost;
-  team.upgradeBook = (team.upgradeBook || 0) + cost;
-  team.totals.upgradeSpend += cost;
-  const newLevel = isTech ? team.techLevel : team.capacityLevel;
-  const label = isTech ? 'Tech' : 'Capacity';
-  postActivity(room, team, isTech ? 'tech_up' : 'capacity_up', `upgraded ${label} to Lv${newLevel}`, member);
+// Build: Tech works at once; factory levels are ready next round; tearing
+// down takes the top level off at once (fee paid, upkeep gone).
+function applyBuild(room, team, b, member) {
+  if (!b || typeof b !== 'object') return;
+  const m = roomMult(room);
+  let spent = 0;
+  if (b.demolish) {
+    const top = engine.capacityNextOf(team);
+    if (top > 0) {
+      const fee = engine.applyDemolish(team, 1);
+      team.demolishFeeThisRound = (team.demolishFeeThisRound || 0) + fee;
+      team.totals.demolish = (team.totals.demolish || 0) + fee;
+      postActivity(room, team, 'capacity_down', `tore down factory level ${top}`, member);
+    }
+  }
+  if (b.tech && !team.restructuring) {
+    const cost = roomUpgradeCost(room, 'tech', team.techLevel, b.tech);
+    if (engine.canSpend(team, cost)) {
+      spent += engine.applyTechUpgrade(team, b.tech, m.tech);
+      postActivity(room, team, 'tech_up', `upgraded Tech to Lv${team.techLevel}`, member);
+    }
+  }
+  if (b.cap && !team.restructuring && !b.demolish) {
+    const cost = roomUpgradeCost(room, 'capacity', engine.capacityNextOf(team), b.cap);
+    if (engine.canSpend(team, cost)) {
+      spent += engine.applyCapacityBuild(team, b.cap, m.capCost);
+      postActivity(room, team, 'capacity_up', `is building factory level ${engine.capacityNextOf(team)} (ready next round)`, member);
+    }
+  }
+  team.buildSpendThisRound = (team.buildSpendThisRound || 0) + spent;
+  team.totals.upgradeSpend += spent;
   touchCandle(room);
-  return true;
 }
-function applyInvestChoice(room, team, choice, member) {
-  if (choice === 'tech' || choice === 'both') buyUpgrade(room, team, member, 'tech');
-  if (choice === 'capacity' || choice === 'both') buyUpgrade(room, team, member, 'capacity');
-  team.extraProduction = Math.min(team.extraProduction || 0, maxExtraProduction(room, team));
-}
-function applyProduceChoice(room, team, extra) {
-  team.extraProduction = clampInt(extra || 0, 0, maxExtraProduction(room, team));
-  team.quantity = sellableUnits(room, team); // a new production plan offers everything again
+function applyProduce(room, team, value) {
+  const n = value && value.make != null ? value.make : value && value.extra != null ? value.extra : null;
+  if (n == null) return;
+  team.make = clampInt(n, 0, maxMake(room, team));
 }
 function applyOffer(room, team, value) {
   team.price = clampInt(value.price, 1, teamCeiling(room, team));
+  team.prices = value.prices || null;
   team.sell = value.sell === undefined ? parseSell(team, { qty: value.qty }).sell : value.sell;
-  team.quantity = engine.offeredUnits(team, team.sell);
 }
 function lockTeam(room, team, member) {
   team.locked = true;
   team.lockOrder = ++room.lockCounter;
-  team.lockBonus = lockBonusFor(room, team.lockOrder);
-  const bonus = team.lockBonus ? ` (${team.lockBonus}% early bonus)` : '';
-  postActivity(room, team, 'lock', `locked in: $${team.price} x ${team.quantity} chips${bonus}`, member);
+  postActivity(room, team, 'lock', `locked in: ${offeredNow(room, team)} chips from $${askPrice(room, team)}`, member);
 }
 // The team's final answer for this phase: the captain's pick, else the
 // most-proposed option, else nothing (the caller uses its default).
@@ -1549,13 +1585,40 @@ function creditAdoption(room, team, stage, c) {
 }
 // Make the phase final for one team. byMember = the captain who confirmed
 // (null when time ran out).
+// What a build plan costs now (upgrades plus a tear-down fee).
+function buildCostOf(room, team, b) {
+  if (!b || typeof b !== 'object') return 0;
+  let cost = 0;
+  if (b.tech) cost += roomUpgradeCost(room, 'tech', team.techLevel, b.tech);
+  if (b.cap && !b.demolish) cost += roomUpgradeCost(room, 'capacity', engine.capacityNextOf(team), b.cap);
+  if (b.demolish && engine.capacityNextOf(team) > 0) cost += engine.demolishFee(engine.capacityNextOf(team));
+  return cost;
+}
+// The clock ran out before the captain confirmed. The team's plan still
+// counts, but every loan needs a confirm, so nothing is borrowed: a build
+// that needs a loan is dropped, and the factory makes what cash covers.
+function cashOnlyBuild(room, team, c) {
+  if (buildCostOf(room, team, c.value) <= Math.max(0, team.capital || 0) + 1e-9) return true;
+  postTeamNotice(room, team, 'Time ran out before the build was confirmed. It needed a loan, so nothing was bought.', { kind: 'system' });
+  return false;
+}
+function cashOnlyMake(room, team) {
+  if (madeThisRound(room, team)) return;
+  const want = team.make != null ? team.make : defaultMake(room, team);
+  const uc = roomUnitCost(room, team);
+  const covered = uc > 0 ? Math.floor((Math.max(0, team.capital || 0) + 1e-9) / uc) : want;
+  team.make = Math.max(0, Math.min(want, covered));
+  if (team.make < want) postTeamNotice(room, team, `Time ran out before production was confirmed: made ${team.make} chips instead of ${want}, what cash covers (no loan without a confirm).`, { kind: 'system' });
+}
 function commitStage(room, team, stage, byMember) {
   const c = finalChoice(team);
+  const auto = !byMember && !team.isBot; // the clock, not the captain
   if (stage === 'invest') {
-    if (c) applyInvestChoice(room, team, c.value, byMember);
+    if (c && (!auto || cashOnlyBuild(room, team, c))) applyBuild(room, team, c.value, byMember);
     team.ready = true;
   } else if (stage === 'produce') {
-    applyProduceChoice(room, team, c ? c.value.extra : team.extraProduction || 0);
+    if (c) applyProduce(room, team, c.value);
+    if (auto) cashOnlyMake(room, team);
     team.ready = true;
   } else if (stage === 'pricing') {
     if (c) applyOffer(room, team, c.value);
@@ -1587,22 +1650,7 @@ function teamReady(room, t) {
 }
 // Freeze what rivals can see at the start of a hidden stage.
 function hideRivals(room) {
-  const snap = { demandPerTeam: liveDemandPerTeam(room), teams: {}, kind: room.stage };
-  Object.values(room.teams).forEach((t) => {
-    snap.teams[t.teamId] = {
-      pub: publicTeam(t, null, false, room, { includeValue: true }),
-      raw: {
-        teamId: t.teamId,
-        price: t.price,
-        quantity: offeredNow(room, t),
-        inventory: sellableUnits(room, t),
-        extraProduction: 0,
-        techLevel: t.techLevel,
-        capacityLevel: t.capacityLevel
-      }
-    };
-  });
-  room.sealed = snap;
+  room.sealed = { teams: snapshotTeams(room), kind: room.stage };
 }
 
 function startStageTimer(room, seconds) {
@@ -1668,13 +1716,13 @@ function endStage(room) {
         teamName: t.teamName,
         techFrom: t.roundStartTechLevel,
         techTo: t.techLevel,
-        capFrom: t.roundStartCapacityLevel,
-        capTo: t.capacityLevel
+        capFrom: t.roundStartCapacityNext,
+        capTo: engine.capacityNextOf(t),
+        capNow: t.capacityLevel
       }))
     });
   } else if (stage === 'produce') {
-    // Every fab runs now: the automatic 50 + each team's extra, at the levels
-    // after this round's upgrades.
+    // Every factory runs now, at the levels after this round's upgrades.
     Object.values(room.teams).forEach((t) => runProduction(room, t));
     touchCandle(room);
     emitRoom(room, 'STAGE_REVEAL', {
@@ -1682,9 +1730,9 @@ function endStage(room) {
       teams: Object.values(room.teams).map((t) => ({
         teamId: t.teamId,
         teamName: t.teamName,
-        extra: t.extraMadeThisRound || 0,
-        made: t.producedThisRound || 0,
+        made: t.madeThisRound || 0,
         tech: t.techLevel,
+        unitCost: t.unitCostThisRound,
         total: t.inventory
       }))
     });
@@ -1756,16 +1804,20 @@ function maybeFinishDraft(room) {
   }
 }
 function applyStrategy(room, t) {
+  const C = engine.CONFIG;
   if (t.strategy === 'cost') {
-    t.capital += engine.CONFIG.STRATEGY_CASH_BONUS;
+    t.capital += C.STRATEGY_CASH_BONUS;
   } else if (t.strategy === 'innovator') {
     t.techLevel = Math.max(t.techLevel, 1);
-    t.upgradeBook = (t.upgradeBook || 0) + engine.calcUpgradeCost('tech', 0);
+    t.techSpend = (t.techSpend || 0) + C.TECH_UPGRADE_COSTS[0];
   } else if (t.strategy === 'scale') {
     t.capacityLevel = Math.max(t.capacityLevel, 1);
-    t.upgradeBook = (t.upgradeBook || 0) + engine.calcUpgradeCost('capacity', 0);
-    t.capital += engine.CONFIG.STRATEGY_SCALE_CASH;
+    t.capacityNext = Math.max(engine.capacityNextOf(t), 1);
+    t.capSpend = t.capSpend || [];
+    t.capSpend[0] = t.capSpend[0] || C.CAPACITY_UPGRADE_COSTS[0];
+    t.capital += C.STRATEGY_SCALE_CASH;
   }
+  engine.syncBook(t);
 }
 function finishDraft(room) {
   if (room.phase !== 'draft' || room.draftRevealed) return;
@@ -1832,22 +1884,40 @@ async function startRoundNow(room) {
   room.shockHistory.push({ title: shock.title, round: room.round });
   if (room.shockHistory.length > 8) room.shockHistory.shift();
 
+  room.roundSerial = (room.roundSerial || 0) + 1;
+  // Apple's order for the whole round (the news may change it now, never later)
+  room.appleOrder = engine.orderSize(roomCompanies(room), Math.max(1, room.round), shock);
   Object.values(room.teams).forEach((team) => {
     openCandle(room, team);
-    team.totals = team.totals || { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0, interest: 0, staked: 0 };
-    // Interest on last round's debt (5% of negative cash), before anything else.
-    const interest = engine.calcInterest(team.capital);
+    team.totals = team.totals || { revenue: 0, productionCost: 0, upgradeSpend: 0, upkeep: 0, interest: 0, demolish: 0, unitsMade: 0, unitsSold: 0, staked: 0 };
+    // 1. factory levels built last round are ready
+    engine.finishBuilding(team);
+    // 2. unsold chips lose 10% of their book value
+    engine.decayLots(team);
+    // 3. interest on the debt, then 4. factory upkeep
+    const interest = engine.calcInterest(team);
     team.capital -= interest;
     team.interestThisRound = interest;
     team.totals.interest = (team.totals.interest || 0) + interest;
-    if (interest > 0) postActivity(room, team, 'interest', `paid ${fmtMoney(interest)} interest on its debt`);
-    // The round's chips are made when the Produce phase ends (runProduction),
-    // after this round's upgrades.
-    team.producedThisRound = 0;
-    team.forcedCostThisRound = 0;
-    team.extraMadeThisRound = 0;
-    team.extraCostThisRound = 0;
-    team.extraProduction = 0;
+    const upkeep = engine.calcUpkeep(team.capacityLevel, team.restructuring);
+    team.capital -= upkeep;
+    team.upkeepThisRound = upkeep;
+    team.totals.upkeep = (team.totals.upkeep || 0) + upkeep;
+    // 5. restructuring: in while the debt is over the credit limit, out as soon as it is not
+    const was = !!team.restructuring;
+    team.restructuring = engine.isOverLimit(team);
+    if (team.restructuring) team.everRestructured = true;
+    if (team.restructuring && !was) postActivity(room, team, 'restructuring', 'entered restructuring: its debt is over the credit limit');
+    else if (!team.restructuring && was) postActivity(room, team, 'restructuring_end', 'is out of restructuring');
+    // the round's chips are made when Produce ends (runProduction)
+    team.make = null;
+    team.madeThisRound = 0;
+    team.madeCostThisRound = 0;
+    team.unitCostThisRound = roomUnitCost(room, team);
+    team.buildSpendThisRound = 0;
+    team.demolishFeeThisRound = 0;
+    team.price = 0; // shows the default until the team sets one
+    team.prices = null;
     team.sell = null;
     team.lastSales = null;
     team.stakesThisRound = 0;
@@ -1857,18 +1927,14 @@ async function startRoundNow(room) {
       m.roundChatPts = 0;
     });
     team.locked = false;
-    team.lockBonus = 0;
     team.roundStartTechLevel = team.techLevel;
     team.roundStartCapacityLevel = team.capacityLevel;
+    team.roundStartCapacityNext = engine.capacityNextOf(team);
     team.roundStartWorth = null;
-    // Default offer = everything you have, at last round's price.
-    team.quantity = sellableUnits(room, team);
-    if (!team.price) team.price = room.marketPrice > 0 ? Math.round(room.marketPrice) : 50;
-    team.price = Math.min(team.price, teamCeiling(room, team));
   });
   const W = engine.calcAllWorths(Object.values(room.teams));
   Object.values(room.teams).forEach((t) => (t.roundStartWorth = W[t.teamId]));
-  touchCandle(room); // interest and the automatic run land inside this round's candle
+  touchCandle(room); // interest and upkeep land inside this round's candle
 
   emitRoom(room, 'ROUND_START', {
     round: room.round,
@@ -1885,87 +1951,50 @@ async function startRoundNow(room) {
 // The thinking lives in bots.js (shared with the balance simulator, so the
 // bots tested offline are the bots in class). Here: what a bot may see (only
 // what a player on that team could see) and when it acts.
+function botMarket(room) {
+  const m = roomMult(room);
+  return {
+    round: Math.max(1, room.round),
+    totalRounds: engine.CONFIG.ROUNDS,
+    params: roomParams(room),
+    companies: roomCompanies(room),
+    order: roomOrder(room),
+    marketValue: room.marketValue != null ? room.marketValue : null,
+    unitCostMult: m.unit,
+    capMult: m.cap,
+    techCostMult: m.tech,
+    capCostMult: m.capCost
+  };
+}
+// The same view the balance simulator gives its bots (bots.buildView), built
+// only from what a player on that team could see right now.
 function botView(room, team) {
   const all = Object.values(room.teams);
-  const shock = room.activeShock;
-  const um = engine.getUnitCostMultiplier(shock) * roomInflationFactor(room);
-  const pm = roomCapacityProdMultiplier(room);
-  const costAt = (t, c) => ({
-    unitCost: engine.calcUnitCost(t, c, um),
-    standardCapacity: engine.calcStandardCapacity(c, pm),
-    maxProduction: engine.calcMaxProduction(c, pm)
-  });
-  const mine = costAt(team.techLevel, team.capacityLevel);
-  const base = roomDemandPerTeam(room);
   const hidden = isSealed(room) ? room.sealed : null;
-  const pricing = room.stage === 'pricing';
-  const params = roomParams(room);
-  // Before the fab runs, count the automatic 50 as already there (the bots
-  // plan the extra on top of it, as they always have).
-  const made = madeThisRound(team);
-  const MIN = engine.CONFIG.MIN_PRODUCTION;
-  // Selling every batch: what a chip fetches on average, vs the price asked.
-  const plan = engine.sellPlan(team, null);
-  const units = plan.reduce((s, x) => s + x.units, 0);
-  const priceFactor = made && units ? plan.reduce((s, x) => s + x.units * engine.batchPrice(1000, team.techLevel, x.tech, params), 0) / units / 1000 : 1;
-  return {
-    round: room.round,
-    totalRounds: engine.CONFIG.ROUNDS,
-    params,
-    baseDemandPerTeam: base,
-    maxPrice: teamCeiling(room, team),
-    marketPrice: room.marketPrice > 0 ? room.marketPrice : engine.CONFIG.DEMAND_REFERENCE_PRICE,
-    personality: team.botStrategy || 'balanced',
-    costAt,
-    sealed: pricing && !!hidden,
-    me: {
-      teamId: team.teamId,
-      capital: team.capital,
-      inventory: made ? team.inventory : team.inventory + MIN,
-      techLevel: team.techLevel,
-      capacityLevel: team.capacityLevel,
-      unitCost: mine.unitCost,
-      standardCapacity: mine.standardCapacity,
-      maxProduction: mine.maxProduction,
-      producedThisRound: made ? team.producedThisRound : MIN,
-      priceFactor,
-      sellable: sellableUnits(room, team),
-      expectedSales: team.lastSold || base,
-      price: team.price,
-      nextTechCost: team.techLevel < engine.CONFIG.TECH_MAX ? roomUpgradeCost(room, 'tech', team.techLevel) : null,
-      nextCapacityCost: team.capacityLevel < engine.CONFIG.CAPACITY_MAX ? roomUpgradeCost(room, 'capacity', team.capacityLevel) : null
-    },
-    rivals: all
-      .filter((t) => t !== team)
-      .map((t) => {
-        const seen = hidden && hidden.teams[t.teamId] ? { ...t, ...hidden.teams[t.teamId].raw } : { ...t, inventory: sellableUnits(room, t) };
-        return {
-          teamId: t.teamId,
-          price: seen.price,
-          maxPrice: engine.calcPriceCeiling(seen.techLevel, params),
-          // a locked rival's offer is final; otherwise assume they offer it all
-          quantity: pricing && t.locked && !hidden ? offeredNow(room, t) : undefined,
-          sellable: pricing ? seen.inventory : undefined,
-          inventory: seen.inventory,
-          lastSold: t.lastSold,
-          lastMade: t.lastMade,
-          techLevel: seen.techLevel,
-          capacityLevel: seen.capacityLevel,
-          lockBonus: t.locked ? t.lockBonus || 0 : 0,
-          locked: !!t.locked
-        };
-      })
-  };
+  const rivals = all
+    .filter((t) => t !== team)
+    .map((t) => {
+      const r = hidden && hidden.teams[t.teamId] ? hidden.teams[t.teamId].raw : null;
+      return r ? { ...t, techLevel: r.techLevel, capacityLevel: r.capacityLevel, capacityNext: r.capacityNext } : t;
+    });
+  const offers = {};
+  const locked = {};
+  all.forEach((t) => {
+    offers[t.teamId] = t === team ? boardOffers(room, t) : viewOffers(room, t, team.teamId);
+    locked[t.teamId] = !!t.locked;
+  });
+  const v = bots.buildView({ me: team, rivals, market: botMarket(room), offers, locked, personality: team.botStrategy || 'balanced' });
+  v.sealed = room.stage === 'pricing' && !!hidden;
+  return v;
 }
 function botStage(room, bot, stage) {
   if (stage === 'invest') {
-    const v = botView(room, bot);
-    const choice = bots.decideUpgrades(v).choice;
-    applyInvestChoice(room, bot, choice, null);
     if (stakeWindowOpen(room)) botStakes(room, bot);
+    const d = bots.decideUpgrades(botView(room, bot), Math.floor(Math.random() * 1e9));
+    applyBuild(room, bot, { tech: d.tech || 0, cap: d.cap || 0, demolish: d.demolish || 0 }, null);
   } else if (stage === 'produce') {
     const d = bots.decideProduction(botView(room, bot));
-    applyProduceChoice(room, bot, d.extra);
+    applyProduce(room, bot, { make: d.make });
   }
   bot.ready = true;
 }
@@ -2005,12 +2034,10 @@ function botStakes(room, bot) {
 }
 function botPriceAndLock(room, bot, silent) {
   if (bot.locked) return;
-  const v = botView(room, bot);
-  v.expectedLockBonus = lockBonusFor(room, room.lockCounter + 1);
-  const d = bots.decidePrice(v);
+  const d = bots.decidePrice(botView(room, bot), Math.floor(Math.random() * 1e9));
   bot.price = clampInt(d.price, 1, teamCeiling(room, bot));
-  bot.sell = null;
-  bot.quantity = offeredNow(room, bot);
+  bot.prices = d.prices || null;
+  bot.sell = d.sell || null;
   lockTeam(room, bot, null);
   if (!silent) {
     broadcastState(room);
@@ -2024,11 +2051,11 @@ function scheduleBots(room) {
   Object.values(room.teams)
     .filter((t) => t.isBot)
     .forEach((bot) => {
-      // Briefing/Invest/Produce: a few seconds of "thinking". Pricing: a bot
-      // locks somewhere between 15% and 75% of the phase - sometimes early
-      // for the bonus, sometimes late to see the board.
+      // Briefing/Build/Produce: a few seconds of "thinking". Pricing: a bot
+      // locks somewhere between 15% and 85% of the phase - some early, some
+      // late in the sealed window.
       const delay =
-        stage === 'pricing' ? (len * (0.15 + Math.random() * 0.6)) * 1000 : stage === 'briefing' ? (2 + Math.random() * 4) * 1000 : (3 + Math.random() * 6) * 1000;
+        stage === 'pricing' ? len * (0.15 + Math.random() * 0.7) * 1000 : stage === 'briefing' ? (2 + Math.random() * 4) * 1000 : (3 + Math.random() * 6) * 1000;
       later(room, () => {
         if (room.phase !== 'round_active' || room.stage !== stage || room.stageToken !== token) return;
         if (room.paused) {
@@ -2061,8 +2088,9 @@ function scheduleBots(room) {
 function buyStake(room, holder, target, rawAmount, member) {
   const C = engine.CONFIG.STAKE;
   if (!room.investingEnabled) return { ok: false, error: 'Investing is off in this match.' };
-  if (!stakeWindowOpen(room)) return { ok: false, error: `Investing is open in the Briefing and Invest phases from round ${C.FIRST_ROUND}.` };
+  if (!stakeWindowOpen(room)) return { ok: false, error: `Investing is open in the Briefing and Build phases from round ${C.FIRST_ROUND}.` };
   if (!holder || !target || holder === target) return { ok: false, error: 'Pick another company.' };
+  if (holder.restructuring) return { ok: false, error: 'In restructuring: no new stakes until your debt is back under the limit.' };
   const all = Object.values(room.teams);
   if (!engine.stakeAllowed(holder, target, all)) return { ok: false, error: `${target.teamName} is not ahead of you. You can only invest in companies worth more than yours.` };
   const n = toNumber(rawAmount);
@@ -2125,7 +2153,7 @@ function creditStakeAction(room, team, member, text) {
 function sellStake(room, holder, target, rawPct, member) {
   const C = engine.CONFIG.STAKE;
   if (!room.investingEnabled) return { ok: false, error: 'Investing is off in this match.' };
-  if (!stakeWindowOpen(room)) return { ok: false, error: 'Stakes can be sold in the Briefing and Invest phases.' };
+  if (!stakeWindowOpen(room)) return { ok: false, error: 'Stakes can be sold in the Briefing and Build phases.' };
   if (!holder || !target || holder === target) return { ok: false, error: 'Pick a company you own part of.' };
   const held = (target.shareholders || {})[holder.teamId] || 0;
   if (!(held > 0)) return { ok: false, error: `You don't own any of ${target.teamName}.` };
@@ -2152,8 +2180,9 @@ function sellStake(room, holder, target, rawPct, member) {
 function buybackStake(room, company, holderId, rawPct, member) {
   const C = engine.CONFIG.STAKE;
   if (!room.investingEnabled) return { ok: false, error: 'Investing is off in this match.' };
-  if (!stakeWindowOpen(room)) return { ok: false, error: 'Shares can be bought back in the Briefing and Invest phases.' };
+  if (!stakeWindowOpen(room)) return { ok: false, error: 'Shares can be bought back in the Briefing and Build phases.' };
   if (!company || typeof holderId !== 'string') return { ok: false, error: 'Pick an owner to buy out.' };
+  if (company.restructuring) return { ok: false, error: 'In restructuring: cash goes to the debt first.' };
   const held = (company.shareholders || {})[holderId] || 0;
   if (!(held > 0)) return { ok: false, error: 'They no longer own part of your company.' };
   const holder = holderId === C.MARKET_HOLDER ? null : room.teams[holderId];
@@ -2181,12 +2210,11 @@ function buybackStake(room, company, holderId, rawPct, member) {
   return { ok: true, cost: q.cost, pct };
 }
 
-// Phase 5/6/7: Lock In (timeout auto-submit) -> Apple Purchase -> Results
-function lockBonusFor(room, order) {
-  if (room.config.lockBonus === false) return 0;
-  return engine.CONFIG.LOCK_ORDER_BONUS[order - 1] || 0;
-}
-
+// ---- Apple buys -------------------------------------------------------------------
+// Every offer is lined up by value for money (price / Apple's top price for
+// that Tech, lower is better). Apple buys the best value first, all of it,
+// until its order is full; only the last value level is shared (by chips
+// offered). Each seller is paid its own price. Over the top price: no sale.
 function resolveRound(room) {
   if (room.phase !== 'round_active') return;
   if (room.timerHandle) clearInterval(room.timerHandle);
@@ -2196,8 +2224,7 @@ function resolveRound(room) {
   const all = Object.values(room.teams);
 
   // Anyone who never locked: the captain's pick (already on the board), else
-  // the team's most-proposed offer, else the board as it stands (last
-  // round's price, everything for sale). No early bonus.
+  // the team's most-proposed offer, else the board as it stands.
   all.forEach((team) => {
     if (!team.locked) {
       if (!team.isBot) {
@@ -2205,118 +2232,113 @@ function resolveRound(room) {
         commitStage(room, team, 'pricing', null);
         room.stage = null;
       }
-      if (!team.price || team.price <= 0) team.price = team.lastRoundPrice || (room.marketPrice > 0 ? Math.round(room.marketPrice) : 50);
       team.locked = true;
       team.lockOrder = ++room.lockCounter;
-      team.lockBonus = 0;
     }
-    team.price = clampInt(team.price, 1, teamCeiling(room, team));
   });
-  // (a team whose fab somehow did not run this round runs now)
+  // (a factory that somehow did not run this round runs now)
   all.forEach((team) => runProduction(room, team));
+  all.forEach((team) => (team.price = askPrice(room, team)));
 
   const params = roomParams(room);
-  const plans = {};
-  const entries = all.map((t) => {
-    plans[t.teamId] = engine.sellPlan(t, t.sell);
-    return {
-      teamId: t.teamId,
-      price: t.price,
-      quantity: plans[t.teamId].reduce((s, x) => s + x.units, 0), // the chips put up for sale
-      techLevel: t.techLevel, // the price is for chips of the current Tech
-      capacityLevel: t.capacityLevel,
-      lockOrder: t.lockOrder,
-      lockBonus: t.lockBonus || 0
-    };
-  });
-  const outcome = engine.marketOutcome({ teams: entries, baseDemandPerTeam: roomDemandPerTeam(room), params });
-  const demandThisRound = outcome.demandPerTeam;
-  const results = outcome.results;
-  const totalSold = results.reduce((s, r) => s + r.purchased, 0);
+  const order = roomOrder(room);
+  const offers = {};
+  all.forEach((t) => (offers[t.teamId] = boardOffers(room, t)));
+  const out = engine.marketOutcome({ teams: all.map((t) => ({ teamId: t.teamId, offers: offers[t.teamId] })), order, params, seed: previewSeed(room) });
 
-  // Apple takes the same share of every batch on offer; an older batch goes
-  // at its own (lower) price, so revenue is counted batch by batch.
   let revenueAll = 0;
-  results.forEach((r) => {
-    const team = room.teams[r.teamId];
-    const sale = engine.sellFromLots(team, engine.splitSale(plans[r.teamId], r.purchased), r.price, params);
-    r.revenue = sale.revenue;
+  all.forEach((team) => {
+    const b = out.byTeam[team.teamId];
+    const sale = engine.sellFromLots(team, b.batches.filter((x) => x.sold > 0).map((x) => ({ tech: x.tech, units: x.sold, price: x.price })));
     revenueAll += sale.revenue;
     team.lastSales = sale.lines;
+    team.lastRevenue = sale.revenue;
     team.capital += sale.revenue;
     team.totals.revenue += sale.revenue;
-    team.totals.unitsSold += r.purchased;
-    team.lastRoundPrice = r.price;
-    const productionCost = (team.forcedCostThisRound || 0) + (team.extraCostThisRound || 0);
-    // Operating profit this round: sales minus the chips made this round.
-    team.lastProfit = Math.round(sale.revenue - productionCost);
+    team.totals.unitsSold += b.sold;
+    team.lastRoundPrice = team.price;
+    // this round's result: sales - chips made - factory upkeep - interest
+    team.lastProfit = Math.round(sale.revenue - (team.madeCostThisRound || 0) - (team.upkeepThisRound || 0) - (team.interestThisRound || 0));
     team.profitHistory = (team.profitHistory || []).concat([team.lastProfit]).slice(-6);
-    team.lastSold = r.purchased;
-    team.lastMade = team.producedThisRound;
+    team.lastSold = b.sold;
+    team.lastOffered = b.offered;
+    team.lastMade = team.madeThisRound || 0;
   });
-  // Market price = what Apple actually paid per chip on average.
-  const newMP = totalSold > 0 ? Math.round((revenueAll / totalSold) * 100) / 100 : engine.calcMarketPrice(results, room.marketPrice);
+  // Market price = what Apple paid per chip on average; market value = the
+  // value for money at which Apple's order filled (next round's default).
+  const newMP = out.sold > 0 ? Math.round((revenueAll / out.sold) * 100) / 100 : room.marketPrice;
+  room.marketValue = out.shortage ? Math.min(1, (out.marginalValue != null ? out.marginalValue : 0.7) + 0.05) : out.marginalValue != null ? out.marginalValue : room.marketValue;
   touchCandle(room);
   const W = engine.calcAllWorths(all);
   const val = valuation(room);
+  const r3 = (x) => Math.round(x * 1000) / 1000;
 
-  const resultRows = results
-    .map((r, i) => {
-      const team = room.teams[r.teamId];
-      const productionCost = Math.round((team.forcedCostThisRound || 0) + (team.extraCostThisRound || 0));
+  const resultRows = all
+    .map((team) => {
+      const b = out.byTeam[team.teamId];
       const candle = (room.valueCandles[team.teamId] || []).slice(-1)[0];
       if (candle && candle.round === room.round) {
-        candle.sold = r.purchased;
-        candle.revenue = Math.round(r.revenue);
+        candle.sold = b.sold;
+        candle.revenue = Math.round(team.lastRevenue || 0);
       }
-      const offered = entries.find((e) => e.teamId === team.teamId).quantity;
+      const revenue = Math.round(team.lastRevenue || 0);
+      const chipCost = Math.round(team.madeCostThisRound || 0);
       return {
         teamId: team.teamId,
         teamName: team.teamName,
-        price: r.price,
-        dealPrice: Math.round(r.effPrice * 100) / 100, // what Apple counts it as (Tech, early bonus)
-        quantityOffered: offered,
-        quantitySold: r.purchased,
-        share: totalSold > 0 ? Math.round((r.purchased / totalSold) * 1000) / 10 : 0, // % of Apple's order
-        intendedShare: Math.round((r.share || 0) * 1000) / 10,
-        soldOut: offered > 0 && r.purchased >= offered,
-        revenue: Math.round(r.revenue),
-        batches: (team.lastSales || []).map((x) => ({ tech: x.tech, units: x.units, price: x.price })),
-        unitsMade: team.producedThisRound,
+        isBot: team.isBot,
+        price: team.price,
+        offered: b.offered,
+        sold: b.sold,
+        soldOut: b.offered > 0 && b.sold >= b.offered,
+        share: order > 0 ? Math.round((b.sold / order) * 1000) / 10 : 0, // % of Apple's order
+        revenue,
+        bestValue: b.bestValue != null ? r3(b.bestValue) : null,
+        rank: b.rank,
+        batches: b.batches.map((x) => ({ tech: x.tech, units: x.units, price: x.price, value: r3(x.value), eligible: x.eligible, sold: x.sold })),
+        made: team.madeThisRound || 0,
         madeTech: team.techLevel,
         unitCost: team.unitCostThisRound,
-        productionCost,
-        profit: Math.round(r.revenue - productionCost),
+        chipCost,
+        upkeep: Math.round(team.upkeepThisRound || 0),
         interest: Math.round(team.interestThisRound || 0),
-        unsoldInventory: team.inventory,
+        buildSpend: Math.round(team.buildSpendThisRound || 0),
+        demolishFee: Math.round(team.demolishFeeThisRound || 0),
+        profit: team.lastProfit,
+        left: team.inventory,
         capital: Math.round(team.capital),
+        debt: Math.round(engine.calcDebt(team)),
+        creditLimit: engine.calcCreditLimit(team),
+        restructuring: !!team.restructuring,
         techLevel: team.techLevel,
         capacityLevel: team.capacityLevel,
+        capacityNext: engine.capacityNextOf(team),
         companyValue: Math.round(val.full[team.teamId]),
         worth: Math.round(W[team.teamId]),
         worthChange: team.roundStartWorth != null ? Math.round(W[team.teamId] - team.roundStartWorth) : null,
         stakesValue: Math.round(val.full[team.teamId] - engine.calcCompanyValue(team)),
-        outsidePct: Math.round(engine.outsideFraction(team) * 1000) / 10,
-        lockBonus: team.lockBonus || 0,
-        buyOrder: i + 1 // best deal first
+        outsidePct: Math.round(engine.outsideFraction(team) * 1000) / 10
       };
     })
-    .sort((a, b) => b.quantitySold - a.quantitySold || b.revenue - a.revenue);
+    .sort((a, b) => b.worth - a.worth || b.sold - a.sold);
 
   room.marketPrice = newMP;
   room.phase = 'round_results';
-
+  const nameOf = (id) => (room.teams[id] ? room.teams[id].teamName : '');
   const payload = {
     round: room.round,
     practice: !!room.practice,
     nextIn: room.practice ? Math.round(ms(PRACTICE_RESULTS_MS) / 1000) : null,
     totalRounds: engine.CONFIG.ROUNDS,
+    order: out.order,
+    offered: out.offered,
+    sold: out.sold,
+    shortage: out.shortage,
+    marginalValue: out.marginalValue != null ? r3(out.marginalValue) : null,
     marketPrice: newMP,
-    demandPerTeam: demandThisRound,
-    totalDemand: outcome.totalDemand,
-    totalSold,
-    totalOffered: entries.reduce((s, e) => s + e.quantity, 0),
     params,
+    // Apple's queue, best value first (the supply curve on the results screen)
+    queue: out.rows.map((x) => ({ teamId: x.teamId, teamName: nameOf(x.teamId), tech: x.tech, units: x.units, price: x.price, value: r3(x.value), eligible: x.eligible, sold: x.sold })),
     results: resultRows,
     isFinalRound: !room.practice && room.round >= engine.CONFIG.ROUNDS,
     shock: publicShock(room.activeShock, false),
@@ -2364,11 +2386,16 @@ function endGame(room) {
       marketValue: Math.round(Math.max(0, val.full[t.teamId]) * engine.holderFraction(t, engine.CONFIG.STAKE.MARKET_HOLDER)),
       upgradeBook: Math.round(t.upgradeBook || 0),
       strategy: t.strategy || null,
+      capacityNext: engine.capacityNextOf(t),
+      restructuring: !!t.restructuring,
+      everRestructured: !!t.everRestructured,
       totals: {
         revenue: Math.round(t.totals.revenue),
         productionCost: Math.round(t.totals.productionCost),
         upgradeSpend: Math.round(t.totals.upgradeSpend),
+        upkeep: Math.round(t.totals.upkeep || 0),
         interest: Math.round(t.totals.interest || 0),
+        demolish: Math.round(t.totals.demolish || 0),
         staked: Math.round(t.totals.staked || 0),
         unitsMade: t.totals.unitsMade,
         unitsSold: t.totals.unitsSold
@@ -2378,8 +2405,27 @@ function endGame(room) {
       // "who carried" moment. Never sent to rival teams mid-match.
       contributions: t.isBot ? [] : contributionSnapshot(t)
     }))
-    .sort((a, b) => b.worth - a.worth);
+    // ties on worth: more of the company's own value, then more revenue
+    // (the same order MSX Cup uses before its seeded draw)
+    .sort((a, b) => b.worth - a.worth || b.ownValue - a.ownValue || b.totals.revenue - a.totals.revenue);
   const payload = { leaderboard: teams, winner: teams[0] || null, history: room.history, candles: room.valueCandles, investingEnabled: !!room.investingEnabled };
+  if (room.cup) {
+    // MSX Cup: places and who moves on, shown on the final screen
+    try {
+      const outcome = cup.onGameOver(room.code, payload);
+      if (outcome) {
+        payload.cup = Object.assign(cupInfo(room), outcome);
+        // the final table shows the official places (a full tie is settled
+        // by the Cup's draw); bots are listed after the teams, unranked
+        const placeOf = (t) => (!t.isBot && outcome.teams && outcome.teams[t.teamId] ? outcome.teams[t.teamId].place : null);
+        teams.forEach((t) => (t.place = placeOf(t)));
+        payload.leaderboard = teams.filter((t) => t.place).sort((a, b) => a.place - b.place).concat(teams.filter((t) => !t.place));
+        payload.winner = payload.leaderboard[0] && payload.leaderboard[0].place === 1 ? payload.leaderboard[0] : null;
+      }
+    } catch (err) {
+      logError('cup result', err);
+    }
+  }
   room.finalPayload = payload;
   emitRoom(room, 'GAME_OVER', payload);
   broadcastLobby(room);
@@ -2390,40 +2436,51 @@ function endGame(room) {
 // practice round). keepChat: keep the team's chat history.
 function resetTeamEconomy(room, t, opts) {
   const o = opts || {};
+  const C = engine.CONFIG;
   t.members.forEach((m) => {
     m.stats = newContributionStats();
     m.log = [];
     m.roundChatPts = 0;
   });
-  t.upgradeBook = 0;
-  t.producedThisRound = 0;
-  t.forcedCostThisRound = 0;
-  t.extraProduction = 0;
-  t.extraMadeThisRound = 0;
-  t.extraCostThisRound = 0;
-  t.totals = { revenue: 0, productionCost: 0, upgradeSpend: 0, unitsMade: 0, unitsSold: 0, interest: 0, staked: 0 };
   t.capital = room.config.startingCapital;
   t.lots = [];
+  engine.syncInventory(t);
+  t.techLevel = C.INITIAL_TECH;
+  t.capacityLevel = C.INITIAL_CAPACITY;
+  t.capacityNext = C.INITIAL_CAPACITY;
+  t.techSpend = 0;
+  t.capSpend = [];
+  t.upgradeBook = 0;
+  t.restructuring = false;
+  t.everRestructured = false;
+  t.make = null;
+  t.lastMake = null;
+  t.madeRound = 0;
+  t.madeThisRound = 0;
+  t.madeCostThisRound = 0;
+  t.unitCostThisRound = 0;
+  t.price = 0;
+  t.prices = null;
   t.sell = null;
   t.lastSales = null;
-  engine.syncInventory(t);
-  t.techLevel = engine.CONFIG.INITIAL_TECH;
-  t.capacityLevel = engine.CONFIG.INITIAL_CAPACITY;
-  t.price = 50;
-  t.quantity = 0;
+  t.lastRevenue = 0;
   t.locked = false;
   t.ready = false;
-  t.lockBonus = 0;
   t.lockOrder = 0;
-  t.lastRoundPrice = 50;
+  t.lastRoundPrice = 0;
+  t.totals = { revenue: 0, productionCost: 0, upgradeSpend: 0, upkeep: 0, interest: 0, demolish: 0, unitsMade: 0, unitsSold: 0, staked: 0 };
   if (!o.keepChat) t.chatLog = [];
   t.shareholders = {};
   t.holderSince = {};
   t.lastProfit = 0;
   t.profitHistory = [];
   t.lastSold = 0;
+  t.lastOffered = 0;
   t.lastMade = 0;
   t.interestThisRound = 0;
+  t.upkeepThisRound = 0;
+  t.buildSpendThisRound = 0;
+  t.demolishFeeThisRound = 0;
   t.stakesThisRound = 0;
   t.stakeCreditedRound = 0;
   t.investorDone = false;
@@ -2432,6 +2489,7 @@ function resetTeamEconomy(room, t, opts) {
   t.proposalsKey = null;
   t.roundStartTechLevel = 0;
   t.roundStartCapacityLevel = 0;
+  t.roundStartCapacityNext = 0;
   t.roundStartWorth = null;
   if (!o.keepStrategy) {
     t.strategy = null;
@@ -2453,6 +2511,8 @@ function endPractice(room) {
   room.stageToken = (room.stageToken || 0) + 1;
   room.round = 0;
   room.marketPrice = 0;
+  room.marketValue = null;
+  room.appleOrder = null;
   room.history = [];
   room.lockCounter = 0;
   room.activeShock = null;
@@ -2479,6 +2539,8 @@ function resetRoom(room) {
   room.timeLeft = 0;
   room.paused = false;
   room.marketPrice = 0;
+  room.marketValue = null;
+  room.appleOrder = null;
   room.history = [];
   room.lockCounter = 0;
   room.activeShock = null;
@@ -2541,6 +2603,125 @@ function postActivity(room, team, actionType, text, member) {
   const msg = postGlobalMessage(room, { name: team.teamName, text, kind: 'system', actionType, teamId: team.teamId, actor: member && team.members.length > 1 ? member.memberName : null });
   return msg;
 }
+// ---- Starting a match (host's button, or MSX Cup's scheduler) ---------------
+function startMatch(room) {
+  if (!room || room.phase !== 'lobby') return false;
+  // Apple's market needs at least MIN_COMPANIES companies: bots fill the gap.
+  const kinds = ['balanced', 'tech', 'capacity'];
+  while (Object.keys(room.teams).length < engine.CONFIG.MIN_COMPANIES) {
+    const bot = addBot(room, kinds[Object.keys(room.teams).length % kinds.length]);
+    postGlobalMessage(room, { name: 'MARKET', kind: 'system', actionType: 'bot', text: `${bot.teamName} joins: the market needs ${engine.CONFIG.MIN_COMPANIES} companies.` });
+  }
+  if (room.hostSocketId) broadcastLobby(room);
+  // Investing is on only if every human company has two or more players
+  // (and, in a tournament, if the organizer turned it on).
+  room.investingEnabled = investingWouldBeOn(room) && !(room.cup && room.cup.settings && room.cup.settings.investing === false);
+  postGlobalMessage(room, {
+    name: 'MARKET',
+    kind: 'system',
+    actionType: 'investing',
+    text: room.investingEnabled
+      ? `Investing is on: from round ${engine.CONFIG.STAKE.FIRST_ROUND}, each company's investor can buy stakes in companies worth more than theirs.`
+      : room.cup
+        ? 'Investing is off this match.'
+        : 'Investing is off this match: at least one company has a single player.'
+  });
+  room.practiceDone = false;
+  if (room.config.practiceRound) {
+    // practice first (round 0, slower, calm news); then reset and play
+    room.practice = true;
+    postGlobalMessage(room, { name: 'MARKET', kind: 'system', actionType: 'practice', text: 'Practice round: try every step. Nothing in this round counts; everything resets before round 1.' });
+    startRound(room);
+    return true;
+  }
+  if (room.config.strategyDraft !== false) startDraft(room);
+  else startRound(room);
+  return true;
+}
+function addBot(room, strategy) {
+  // Bots keep the chip-company-flavored names on purpose - it's the one
+  // place those identities still make sense, now that human teams pick
+  // their own plain team name instead of a cosmetic company skin.
+  const label = strategy === 'tech' ? 'NVIDIA-Bot' : strategy === 'capacity' ? 'TSMC-Bot' : 'Samsung-Bot';
+  const taken = new Set(Object.values(room.teams).map((t) => t.teamName));
+  let name = label;
+  let n = 1;
+  while (taken.has(name)) {
+    n += 1;
+    name = `${label} ${n}`;
+  }
+  const id = genId('bot');
+  room.teams[id] = createTeamState(id, name, room.config.startingCapital, true, ['tech', 'capacity', 'balanced'].includes(strategy) ? strategy : 'balanced');
+  return room.teams[id];
+}
+
+// ---- MSX Cup match rooms ------------------------------------------------------
+// A tournament match is a normal room made by the server: no host page,
+// every team's roster already seated (offline until each player opens the
+// match from the MSX Cup site), started by the scheduler at its time.
+function cupInfo(room) {
+  if (!room.cup) return null;
+  const c = room.cup;
+  return { tournamentId: c.tournamentId, tournamentName: c.tournamentName, stageName: c.stageName, matchLabel: c.matchLabel, matchId: c.matchId, isFinal: !!c.isFinal, advance: c.advance, startAt: c.startAt, practice: !!(c.settings && c.settings.practice) };
+}
+function createCupRoom(spec) {
+  const room = createRoom(null);
+  const st = spec.settings || {};
+  room.cup = {
+    matchId: spec.matchId,
+    tournamentId: spec.tournamentId,
+    tournamentName: spec.tournamentName,
+    stageName: spec.stageName,
+    matchLabel: spec.matchLabel,
+    isFinal: !!spec.isFinal,
+    advance: spec.advance,
+    startAt: spec.startAt,
+    settings: st
+  };
+  room.config.strategyDraft = st.strategyDraft !== false;
+  room.config.practiceRound = !!st.practice;
+  (spec.teams || []).forEach((t) => {
+    const team = createTeamState(t.teamId, String(t.name || 'Team').slice(0, 24), room.config.startingCapital);
+    (t.members || []).forEach((m) => addMember(team, null, m.name, { offline: true, uid: m.uid }));
+    const cap = team.members.find((m) => m.uid === t.captainUid);
+    if (cap) team.captainId = cap.memberId;
+    team.investorId = null;
+    fixPositions(team);
+    room.teams[t.teamId] = team;
+  });
+  const fill = Math.min(engine.CONFIG.MAX_TEAMS || 8, Math.max(engine.CONFIG.MIN_COMPANIES, Number(st.botsFillTo) || 0));
+  while (Object.keys(room.teams).length < fill) addBot(room, 'balanced');
+  room.lastActivityAt = Date.now();
+  return room.code;
+}
+const cupGame = {
+  createRoom: createCupRoom,
+  startRoom(code) {
+    const room = rooms[code];
+    if (!room || room.closed || !room.cup) return false;
+    if (room.phase !== 'lobby') return true;
+    return startMatch(room);
+  },
+  roomInfo(code) {
+    const room = code && rooms[code];
+    return room && !room.closed ? { phase: room.phase, round: room.round } : null;
+  },
+  closeRoom(code, reason) {
+    const room = rooms[code];
+    if (room) closeRoom(room, reason);
+  },
+  pauseRoom(code, paused) {
+    const room = rooms[code];
+    if (!room) return;
+    room.paused = !!paused;
+    broadcastState(room);
+  },
+  roomCount() {
+    return Object.keys(rooms).length;
+  }
+};
+const cup = createCup({ app, game: cupGame });
+
 function sendChatSync(socketId, room, team) {
   emitTo(socketId, room, 'CHAT_SYNC', { team: team ? team.chatLog || [] : [], global: room.globalChatLog || [] });
 }
@@ -2621,6 +2802,7 @@ io.on('connection', (socket) => {
       cb({
         ok: true,
         phase: room.phase,
+        cup: !!room.cup,
         teams: Object.values(room.teams)
           .filter((t) => !t.isBot)
           .map((t) => ({ teamId: t.teamId, teamName: t.teamName, memberCount: t.members.length, maxMembers: engine.CONFIG.MAX_MEMBERS_PER_TEAM, memberNames: t.members.map((m) => m.memberName) }))
@@ -2649,35 +2831,68 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Seat this page in a team (new seat, reopened seat or MSX Cup seat) and
+  // catch it up on the room.
+  function seatThisSocket(room, team, mId, cb) {
+    resendFull(room, team.teamId);
+    socket.join(room.code);
+    socketMeta[socket.id] = { roomCode: room.code, teamId: team.teamId, memberId: mId, role: 'player' };
+    const seat = findMember(team, mId);
+    cb({ ok: true, teamId: team.teamId, memberId: mId, pid: seat ? seat.pid : null, memberName: seat ? seat.memberName : null, teamName: team.teamName, roomCode: room.code, phase: room.phase, cup: cupInfo(room) });
+    broadcastLobby(room);
+    broadcastState(room);
+    sendChatSync(socket.id, room, team);
+    // Round-by-round history for the live price chart/watchlist sparklines
+    // - without this, a reconnect mid-match would show a chart with a gap
+    // for every round that happened before the reconnect.
+    emitTo(socket.id, room, 'HISTORY_SYNC', { history: room.history });
+    // Catch up a (re)joining client on whatever already happened - without
+    // this, reconnecting mid/after a round showed an empty results/game-
+    // over screen, since those only ever populate from their one-shot
+    // events, which a fresh STATE_SYNC doesn't resend.
+    if (room.phase === 'round_results' && room.lastResultsPayload) {
+      emitTo(socket.id, room, 'ROUND_RESULT', room.lastResultsPayload);
+    } else if (room.phase === 'game_over' && room.finalPayload) {
+      emitTo(socket.id, room, 'GAME_OVER', room.finalPayload);
+    }
+  }
+  // Take over an existing seat (the old page, if any, is told it moved).
+  function claimSeat(room, team, member) {
+    const meta = socketMeta[socket.id];
+    const here = meta && meta.role === 'player' && meta.roomCode === room.code ? meta : null;
+    if (!(here && here.memberId === member.memberId)) detachSocket(socket);
+    if (member.socketId && member.socketId !== socket.id) evictSocket(member.socketId, room, 'SEAT_TAKEN', { reason: 'Your seat is now open in another tab or on another device.' });
+    member.socketId = socket.id;
+    member.connected = true;
+    member.offlineSince = null;
+  }
+
+  // MSX Cup: a signed-in player opens their tournament match. Their seat
+  // was made when the match lobby opened; the session cookie says who they are.
+  on('CUP_JOIN', ({ matchId }, cb) => {
+    const user = cup.userFromCookieHeader(socket.request.headers.cookie);
+    if (!user) return cb({ ok: false, error: 'SIGN_IN' });
+    const seat = cup.seatFor(user, String(matchId || '').slice(0, 40));
+    if (!seat.ok) return cb(seat);
+    const room = rooms[seat.roomCode];
+    const team = room && room.teams[seat.teamId];
+    if (!room || !team) return cb({ ok: false, error: 'NOT_OPEN' });
+    let member = team.members.find((m) => m.uid === user.id);
+    if (!member) {
+      if (team.members.length >= engine.CONFIG.MAX_MEMBERS_PER_TEAM) return cb({ ok: false, error: 'TEAM_FULL' });
+      addMember(team, null, user.name, { offline: true, uid: user.id });
+      member = team.members[team.members.length - 1];
+    }
+    claimSeat(room, team, member);
+    seatThisSocket(room, team, member.memberId, cb);
+  });
+
   on('JOIN_ROOM', ({ roomCode, teamName, teamId, memberId, memberName }, cb) => {
     const room = rooms[roomCode];
     if (!room) return cb({ ok: false, error: 'ROOM_NOT_FOUND' });
     const meta = socketMeta[socket.id];
     const here = meta && meta.role === 'player' && meta.roomCode === room.code ? meta : null;
-
-    function finishJoin(team, mId) {
-      resendFull(room, team.teamId);
-      socket.join(room.code);
-      socketMeta[socket.id] = { roomCode: room.code, teamId: team.teamId, memberId: mId, role: 'player' };
-      const seat = findMember(team, mId);
-      cb({ ok: true, teamId: team.teamId, memberId: mId, pid: seat ? seat.pid : null, memberName: seat ? seat.memberName : null, teamName: team.teamName, roomCode: room.code, phase: room.phase });
-      broadcastLobby(room);
-      broadcastState(room);
-      sendChatSync(socket.id, room, team);
-      // Round-by-round history for the live price chart/watchlist sparklines
-      // - without this, a reconnect mid-match would show a chart with a gap
-      // for every round that happened before the reconnect.
-      emitTo(socket.id, room, 'HISTORY_SYNC', { history: room.history });
-      // Catch up a (re)joining client on whatever already happened - without
-      // this, reconnecting mid/after a round showed an empty results/game-
-      // over screen, since those only ever populate from their one-shot
-      // events, which a fresh STATE_SYNC doesn't resend.
-      if (room.phase === 'round_results' && room.lastResultsPayload) {
-        emitTo(socket.id, room, 'ROUND_RESULT', room.lastResultsPayload);
-      } else if (room.phase === 'game_over' && room.finalPayload) {
-        emitTo(socket.id, room, 'GAME_OVER', room.finalPayload);
-      }
-    }
+    const finishJoin = (team, mId) => seatThisSocket(room, team, mId, cb);
 
     // Reopening a seat (refresh, reconnect, another tab). The secret memberId
     // proves it is yours. A page that still holds it is told it moved.
@@ -2685,13 +2900,12 @@ io.on('connection', (socket) => {
       const team = room.teams[teamId];
       const member = team && !team.isBot ? findMember(team, memberId) : null;
       if (!member) return cb({ ok: false, error: 'SEAT_GONE' });
-      if (!(here && here.memberId === member.memberId)) detachSocket(socket);
-      if (member.socketId && member.socketId !== socket.id) evictSocket(member.socketId, room, 'SEAT_TAKEN', { reason: 'Your seat is now open in another tab or on another device.' });
-      member.socketId = socket.id;
-      member.connected = true;
-      member.offlineSince = null;
+      claimSeat(room, team, member);
       return finishJoin(team, member.memberId);
     }
+    // A tournament match is opened from the MSX Cup site (signed in), not
+    // with the room code.
+    if (room.cup) return cb({ ok: false, error: 'CUP_ROOM' });
 
     // Asking for a new seat while already holding one in this room: the same
     // request twice (double tap) gets the same seat back; anything else is
@@ -2793,8 +3007,9 @@ io.on('connection', (socket) => {
   }
   // What a captain's client sends back to TEAM_PICK when "Use" is pressed.
   function rawFor(stage, value) {
-    if (stage === 'produce') return { extra: value.extra };
-    if (stage === 'pricing') return value.sell === undefined && value.qty != null ? { price: value.price, qty: value.qty } : { price: value.price, sell: value.sell || null };
+    if (stage === 'invest') return typeof value === 'object' && value ? { tech: value.tech || 0, cap: value.cap || 0, demolish: value.demolish || 0 } : value;
+    if (stage === 'produce') return { make: value.make };
+    if (stage === 'pricing') return { price: value.price, prices: value.prices || null, sell: value.sell || null };
     return value;
   }
   function captainBlocked(team) {
@@ -2820,6 +3035,7 @@ io.on('connection', (socket) => {
       team.pick = { choice: parsed.choice, value: parsed.value, memberName: member.memberName, at: now };
       team.pickFirstAt[parsed.choice] = team.pickFirstAt[parsed.choice] || now;
       if (room.stage === 'pricing') applyOffer(room, team, parsed.value); // on the live board at once
+      if (room.stage === 'produce') applyProduce(room, team, parsed.value); // hidden from rivals until Produce ends
       reply({ ok: true, as: 'captain', value: parsed.value, note: parsed.clamped || null });
     } else {
       const prev = props[member.memberId];
@@ -2858,12 +3074,12 @@ io.on('connection', (socket) => {
       team.pick = { choice: parsed.choice, value: parsed.value, memberName: member.memberName, at: Date.now() };
       team.pickFirstAt[parsed.choice] = team.pickFirstAt[parsed.choice] || Date.now();
     }
-    if (stage === 'invest' && team.pick && team.pick.value !== 'none' && !engine.canAffordUpgrade(team.capital, upgradePlanCost(room, team, team.pick.value))) {
-      return reply({ ok: false, error: 'Not enough cash or credit for that any more. Pick again.' });
+    if (stage === 'invest' && team.pick && team.pick.value && (team.pick.value.tech || team.pick.value.cap)) {
+      if (team.restructuring || !engine.canSpend(team, buildCost(room, team, team.pick.value).total)) return reply({ ok: false, error: 'Not enough cash or credit for that any more. Pick again.' });
     }
     const c = commitStage(room, team, stage, member);
     if (stage === 'pricing') lockTeam(room, team, member);
-    if (DECISION_STAGES.includes(stage)) postTeamNotice(room, team, `Captain ${member.memberName} confirmed: ${c ? choiceLabel(stage, c, team, room) : stage === 'pricing' ? '$' + team.price + ' for ' + team.quantity + ' chips' : stage === 'invest' ? 'No upgrade' : 'No extra chips'}`, { kind: 'confirm' });
+    if (DECISION_STAGES.includes(stage)) postTeamNotice(room, team, `Captain ${member.memberName} confirmed: ${c ? choiceLabel(stage, c, team, room) : stage === 'pricing' ? '$' + askPrice(room, team) + ' for ' + offeredNow(room, team) + ' chips' : stage === 'invest' ? 'No changes' : 'Make ' + plannedMake(room, team) + ' chips'}`, { kind: 'confirm' });
     reply({ ok: true });
     broadcastState(room);
     maybeAdvance(room);
@@ -3078,7 +3294,6 @@ io.on('connection', (socket) => {
   on('HOST_UPDATE_CONFIG', ({ roomCode, config }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || !config || room.phase !== 'lobby') return;
-    if (config.lockBonus != null) room.config.lockBonus = !!config.lockBonus;
     if (config.strategyDraft != null) room.config.strategyDraft = !!config.strategyDraft;
     if (config.practiceRound != null) room.config.practiceRound = !!config.practiceRound;
     if (config.maxTeams != null) room.config.maxTeams = Math.min(8, Math.max(3, Math.round(Number(config.maxTeams)) || 8));
@@ -3090,19 +3305,7 @@ io.on('connection', (socket) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'lobby') return;
     if (Object.keys(room.teams).length >= room.config.maxTeams) return;
-    // Bots keep the chip-company-flavored names on purpose - it's the one
-    // place those identities still make sense, now that human teams pick
-    // their own plain team name instead of a cosmetic company skin.
-    const label = strategy === 'tech' ? 'NVIDIA-Bot' : strategy === 'capacity' ? 'TSMC-Bot' : 'Samsung-Bot';
-    const taken = new Set(Object.values(room.teams).map((t) => t.teamName));
-    let name = label;
-    let n = 1;
-    while (taken.has(name)) {
-      n += 1;
-      name = `${label} ${n}`;
-    }
-    const id = genId('bot');
-    room.teams[id] = createTeamState(id, name, room.config.startingCapital, true, ['tech', 'capacity', 'balanced'].includes(strategy) ? strategy : 'balanced');
+    addBot(room, strategy);
     broadcastLobby(room);
     broadcastState(room);
   });
@@ -3138,26 +3341,8 @@ io.on('connection', (socket) => {
   on('HOST_START_GAME', ({ roomCode }) => {
     const room = rooms[roomCode];
     if (!room || socket.id !== room.hostSocketId || room.phase !== 'lobby') return;
-    if (Object.keys(room.teams).length < 3) return; // GDD 2.2: minimum 3 teams
-    // Investing is on only if every human company has two or more players.
-    room.investingEnabled = investingWouldBeOn(room);
-    postGlobalMessage(room, {
-      name: 'MARKET',
-      kind: 'system',
-      actionType: 'investing',
-      text: room.investingEnabled
-        ? `Investing is on: from round ${engine.CONFIG.STAKE.FIRST_ROUND}, each company's investor can buy stakes in companies worth more than theirs.`
-        : 'Investing is off this match: at least one company has a single player.'
-    });
-    room.practiceDone = false;
-    if (room.config.practiceRound) {
-      // practice first (round 0, slower, calm news); then reset and play
-      room.practice = true;
-      postGlobalMessage(room, { name: 'MARKET', kind: 'system', actionType: 'practice', text: 'Practice round: try every step. Nothing in this round counts; everything resets before round 1.' });
-      return startRound(room);
-    }
-    if (room.config.strategyDraft !== false) startDraft(room);
-    else startRound(room);
+    if (Object.keys(room.teams).length < 1) return; // bots fill the market up to 4 companies
+    startMatch(room);
   });
 
   on('HOST_NEXT_ROUND', ({ roomCode }) => {
@@ -3222,6 +3407,9 @@ setInterval(() => {
     const hostConnected = !!room.hostSocketId;
     const anyPlayerConnected = Object.values(room.teams).some((t) => teamIsConnected(t));
     const idleTooLong = now - room.lastActivityAt > STALE_ROOM_MS;
+    // a tournament match stays open until its game is over (its players
+    // may all be late, or offline for a while)
+    if (room.cup && room.phase !== 'game_over') return;
     if (!hostConnected && !anyPlayerConnected && idleTooLong) closeRoom(room);
   });
 }, 5 * 60 * 1000); // sweep every 5 minutes
@@ -3231,7 +3419,17 @@ setInterval(() => {
 process.on('uncaughtException', (err) => logError('uncaught exception', err));
 process.on('unhandledRejection', (err) => logError('unhandled rejection', err));
 // Render stops the old server with SIGTERM on every deploy: exit cleanly.
-['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => process.exit(0)));
+// MSX Cup's saved data is written out first (at most 4 seconds).
+['SIGTERM', 'SIGINT'].forEach((sig) =>
+  process.on(sig, () => {
+    const bye = () => process.exit(0);
+    setTimeout(bye, 4000).unref();
+    cup
+      .flush()
+      .then(bye)
+      .catch(bye);
+  })
+);
 
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`MSX server running at http://localhost:${PORT}`);

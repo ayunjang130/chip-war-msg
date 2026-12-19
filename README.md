@@ -1,11 +1,196 @@
 # MSX — Model Semiconductor Exchange
 
-A real-time multiplayer economic strategy game. Teams run chip companies,
-invest in Tech/Capacity, set price & quantity live in front of everyone else,
-and compete for Apple's purchase orders across 6 rounds.
+A real-time multiplayer economic strategy game. Teams run chip companies:
+they upgrade their Tech and their factory, decide how many chips to make, and
+set prices live in front of everyone else, competing for Apple's orders
+across 6 rounds. Apple buys the best value for money first.
 
 Stack: **Node.js + Express (static hosting) + Socket.io (real-time sync)**.
-State lives in server memory only — no database.
+Games live in server memory. MSX Cup (accounts, teams, brackets, results)
+is saved in Firebase Firestore; sign-in is Firebase Authentication.
+
+## v17 — New economy: Apple buys by value for money; one console for the round
+
+Every number below lives in `engine.js` → `CONFIG`; the server, the browser
+(forecast, Analyst) and the bots all read it from there. Sections further
+down describe earlier versions; where they disagree with this one, v17 wins.
+
+**A round.** Briefing 30 s → Build 45 s → Produce 35 s → Price 55 s (the
+last 20 s sealed: rivals' changes stay hidden) → Results. A phase ends early
+when every company has confirmed.
+
+**Apple's order** is fixed for the round: chips per company by round
+(45, 47, 50, 52, 55, 58) × companies × the round's news. The news only changes
+it at the start of a round. With fewer than 4 teams, bots fill the market to
+4 companies.
+
+**How Apple buys.** Value for money = your price ÷ Apple's top price for that
+chip's Tech; lower is better. Apple takes the best value first, all of each
+offer, until the order is full. Offers at the value where the order runs out
+share what is left in proportion to the chips they offered. Every seller is
+paid its own price. Above the top price Apple buys nothing. The forecast in
+the browser runs the same code with the same tie seed, so "if the round ended
+now" is exact.
+
+| Tech | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| Apple's top price | $60 | $78 | $100 | $125 | $155 | $190 |
+| Chip cost ($15 + $4 × Tech) | $15 | $19 | $23 | $27 | $31 | $35 |
+| Upgrade to this level | – | $2,300 | $3,500 | $5,200 | $7,800 | $11,700 |
+
+Tech upgrades work immediately; several levels can be bought at once.
+
+| Factory level | 0 | 1 | 2 | 3 | 4 | 5 |
+|---|---|---|---|---|---|---|
+| Chips a round (60 + 60 × level) | 60 | 120 | 180 | 240 | 300 | 360 |
+| Upgrade to this level (ready next round) | – | $800 | $1,400 | $2,400 | $4,000 | $6,500 |
+| Upkeep a round | $0 | $150 | $350 | $600 | $900 | $1,300 |
+
+Tearing down one level a round costs $200 + $50 × level, and that level's
+book value goes with it. Building and tearing down in the same round is not
+allowed.
+
+**Chips.** Make 0 up to your factory's capacity each round; ship at most
+capacity a round. Unsold chips stay in stock by batch (each batch keeps its
+Tech and can have its own price); they count at half the normal chip cost,
+minus 10% a round.
+
+**Money.** Loans up to 50% of assets: 5% a round on debt up to half the
+limit, 10% above it. Every loan asks for confirmation; if the clock runs out before the
+captain confirms, nothing is borrowed (a build that needs a loan is skipped,
+the factory makes what cash covers). A company whose debt
+goes over its limit enters **restructuring** (no upgrades, loans or stakes;
+interest a flat 5%; half upkeep; chips can still be financed up to full
+capacity) and leaves it by itself once the debt is back under the limit.
+Nobody is eliminated. Half of what a company spends on upgrades stays in its
+worth.
+
+**Strategy cards.** Cash Reserve: +$5,000. Innovator: Tech 1 from the start.
+Mass Producer: Factory level 1 from the start + $2,000.
+
+**Removed:** the lock-in bonus and the proportional split. Stakes in other
+companies work as in v15.
+
+**The screen.** One console for the whole round: the current phase's panels
+light up and the rest dim, so nothing jumps between screens. Top bar: phase,
+time left, Apple's order, cash. Market table (price and value for money, what
+Apple would buy right now, worth), red/blue candle charts per team (worth by
+round; live prices during Price), Factory and Tech cards with costs and the
+money they take, and isometric blueprints of the factory and the chip that
+grow more detailed with every level. Investors sit on the right with the team
+chat. A finished upgrade gets a full-screen moment, then flies into its panel
+(reduced motion respected). Results show Apple's line (every offer sorted by
+value, the order as a line), the round's P&L and the standings. Phones get the
+same panels stacked, with the current phase first and the action button fixed
+at the bottom.
+
+**Tests.** `node tools/engine-tests.js`, `node tools/match-test.js`,
+`node tools/load-test.js`, `node tools/cup-tests.js`,
+`node tools/cup-match-test.js`; balance: `node tools/sim.js --games 3000`.
+
+## v16 — MSX Cup: accounts, fixed teams, an automatic bracket
+
+A second site at **`/cup`** (beside the game guide at `/guide`) runs team
+tournaments, and an organizer console at **`/cup/admin`** controls them.
+Step-by-step setup (Firebase, Render, the day itself), in Korean:
+[`CUP-SETUP.md`](CUP-SETUP.md).
+
+**Players.** Sign in with Google or with email and password (an emailed
+sign-in link can be turned on too); only emails on the organizer's list get
+in, and a password account confirms its email before it can enter, so nobody
+can sign in under someone else's listed address. Create a team, share its 6-character code, teammates join with
+it. The captain locks the team; locked teams can't change for the whole
+tournament, and closing registration locks every complete team and drops
+the incomplete ones. When a match opens, "Enter match" seats each player in
+their own team (no room codes); a seat stays theirs through refreshes and
+dropped connections.
+
+**The bracket.** Every match is one full game of up to 8 teams; the top 4
+move on and meet the top 4 of the neighboring match. The bracket is the
+smallest of 4, 8, 16, 32, 64… that fits the locked teams (up to 256).
+Stages are named by size: Final (4), Semifinal (8), Quarterfinals (16),
+otherwise Round of N. Fairness rules:
+
+- Empty places are spread over the first stage's matches so their sizes
+  differ by at most one (50 teams: 7,7,6,6,6,6,6,6), instead of a lottery
+  of byes. A first match of 4 teams or fewer has nothing to decide: its
+  teams move on without playing.
+- The draw is random with a recorded seed (the organizer can redraw until
+  the first lobby opens).
+- Places: team worth, then the company's own value, then revenue, then a
+  draw seeded by the match and the team. The game's final table uses the
+  same order. Bots fill small matches but never take a place.
+- Disqualified teams are placed last and never move on.
+- The Final has 4 teams: places 1 to 4, prizes as the organizer sets them.
+
+**Scheduling.** The first stage starts at the time the organizer sets;
+later stages that run "by themselves" start a set number of minutes after
+the previous stage ends (default: everything up to the Quarterfinals; the
+Semifinal and Final wait for the organizer). Lobbies open a few minutes
+before; matches start on time even if someone is missing; at most N matches
+run at once (the rest wait their turn). After a server restart, lobbies
+reopen by themselves and matches that were being played are marked
+interrupted: the organizer restarts them or enters the result by hand.
+
+**Organizer console** (`/cup/admin`, for `ADMIN_EMAILS`): create
+tournaments; name, notes, prizes; team limits; registration window; start
+time; which stages start by themselves; minutes between stages; lobby time;
+matches at once; practice round, strategy cards, investing, bots (small
+matches are filled to at least 4 companies). Publish, close registration, draw, start or reschedule stages,
+watch, pause, restart, enter results; unlock, remove, disqualify teams;
+the email list; accounts; a System page with the database, sign-in setup,
+a database test and live server load.
+
+**Configuration (Render → Environment).**
+
+| Variable | What it is |
+|---|---|
+| `FIREBASE_SERVICE_ACCOUNT` | Firebase service-account key (the JSON, or the JSON in base64). Without it nothing is saved. |
+| `FIREBASE_WEB_CONFIG` | The web app's `firebaseConfig` (JSON or the pasted snippet). Without it nobody can sign in. |
+| `ADMIN_EMAILS` | Organizer email(s), comma-separated. Always allowed to sign in. |
+| `SESSION_SECRET` | Optional, 16+ random characters. Otherwise one is made and kept in the database. |
+| `CUP_DEV_LOGIN=1` | Local testing only: sign in without a password. Ignored on Render. |
+| `CUP_DATA_DIR` | Local testing only: save to files in this folder instead of Firestore. |
+| `MSX_WS_DEFLATE=off` | Turns off WebSocket compression (on by default, see below). |
+| `MSX_CPU_QUOTA` | The server's CPU share in cores, if the container doesn't report it (the console uses it to suggest how many matches to run at once). |
+
+In Firebase: turn on the Google and Email/Password sign-in providers, add
+the site's domain under Authorized domains, and create a Firestore database.
+The server only uses collections whose names start with `cup_`. The
+organizer picks which ways to sign in the site offers (System page). Two
+limits shaped the defaults: Firebase's free plan sends only **5 emailed
+sign-in links a day** (so that method is off unless the project is on
+Blaze), and Google Workspace for Education blocks students designated as
+under 18 from sites their school hasn't approved (so email and password is
+always there as well). Inside apps' built-in browsers (KakaoTalk, Instagram…)
+Google refuses to sign in; the dialog says so and offers KakaoTalk users a
+way out to their browser. Request limits count per account once signed in, and
+per network address before that at levels a whole school behind one
+address can use.
+
+**Hosting notes.** Games are in memory: a deploy or a restart during a
+tournament interrupts the matches being played (don't deploy during one).
+A full 32-player match uses roughly 0.05 CPU. A free Render instance has 0.1
+CPU, so run about one match at a time there, or switch the instance to a
+paid one for the day (Render bills by the second). The console reads the
+server's CPU share, suggests how many matches to run at once, and shows the
+live load while matches are on. If the database can't be reached, MSX Cup
+says so on its pages and retries every 20 seconds; casual games keep working.
+
+**Traffic.** WebSocket compression is back on, in its fast form (zlib
+level 1, messages over 1 KB, small window): in `tools/load-test.js` it cuts
+traffic about 5x (28 to 6 KB/s per device) for about 1.7x the CPU. Render's
+free Hobby workspace includes 5 GB of outbound traffic a month, and without
+a payment method going over suspends the service until the next month.
+Uncompressed, one full-class match was about 1 GB.
+
+**Tests.** `node tools/cup-tests.js` (bracket for 2–256 teams, full
+tournaments with a fake clock, registration, restarts: 3,028 checks) and
+`node tools/cup-match-test.js` (a real server: 21 accounts, 10 teams, two
+Quarterfinals played over sockets, a restart, Semifinal and Final, prizes,
+the email list, server load: 41 checks). The sign-in code was also run
+against the Firebase Auth and Firestore emulators: Google, email and
+password with verification and reset, emailed links, refusals, restarts.
 
 ## v15 — chips by batch, Apple's top price by Tech, more ways to invest, practice round
 
