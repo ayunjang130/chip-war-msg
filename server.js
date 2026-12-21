@@ -1888,6 +1888,9 @@ async function startRoundNow(room) {
   room.roundSerial = (room.roundSerial || 0) + 1;
   // Apple's order for the whole round (the news may change it now, never later)
   room.appleOrder = engine.orderSize(roomCompanies(room), Math.max(1, room.round), shock, room.marketValue);
+  // the round's worth change counts from before its upkeep, interest and
+  // ageing stock, the same costs its profit counts
+  const W0 = engine.calcAllWorths(Object.values(room.teams));
   Object.values(room.teams).forEach((team) => {
     openCandle(room, team);
     team.totals = team.totals || { revenue: 0, productionCost: 0, upgradeSpend: 0, upkeep: 0, interest: 0, demolish: 0, unitsMade: 0, unitsSold: 0, staked: 0 };
@@ -1931,10 +1934,8 @@ async function startRoundNow(room) {
     team.roundStartTechLevel = team.techLevel;
     team.roundStartCapacityLevel = team.capacityLevel;
     team.roundStartCapacityNext = engine.capacityNextOf(team);
-    team.roundStartWorth = null;
+    team.roundStartWorth = W0[team.teamId];
   });
-  const W = engine.calcAllWorths(Object.values(room.teams));
-  Object.values(room.teams).forEach((t) => (t.roundStartWorth = W[t.teamId]));
   touchCandle(room); // interest and upkeep land inside this round's candle
 
   emitRoom(room, 'ROUND_START', {

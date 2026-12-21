@@ -95,13 +95,13 @@
       this.track(b);
       return this.raw('<line class="' + cls + '" x1="' + f1(a[0]) + '" y1="' + f1(a[1]) + '" x2="' + f1(b[0]) + '" y2="' + f1(b[1]) + '"/>');
     }
-    svg(cls, pad, extra) {
+    svg(cls, pad, extra, parts) {
       const p = pad == null ? 10 : pad;
       const x = f1(this.x0 - p);
       const y = f1(this.y0 - p);
       const w = f1(this.x1 - this.x0 + 2 * p);
       const h = f1(this.y1 - this.y0 + 2 * p);
-      return '<svg class="' + cls + '" viewBox="' + x + ' ' + y + ' ' + w + ' ' + h + '" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' + (extra || '') + this.out.join('') + '</svg>';
+      return '<svg class="' + cls + '"' + (parts ? ' data-parts="' + parts + '"' : '') + ' viewBox="' + x + ' ' + y + ' ' + w + ' ' + h + '" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' + (extra || '') + this.out.join('') + '</svg>';
     }
   }
   // a small deterministic random sequence (same drawing every time)
@@ -118,13 +118,16 @@
   // ---- the chip --------------------------------------------------------------------
   // Each Tech level is a real step in the drawing: a finer node, more cores,
   // cache, then a neural engine and stacked memory beside the die.
+  // Every level changes the silhouette, not just the count: a frame
+  // (Tech 2), a neural engine (Tech 3), memory stacks (Tech 4) and two
+  // chiplets on an interposer (Tech 5).
   const CHIP = [
-    { node: '28 nm', die: 42, grid: [1, 1], pads: 6, traces: 8, cache: 0, npu: 0, hbm: 0, caps: 0 },
-    { node: '16 nm', die: 46, grid: [2, 1], pads: 8, traces: 12, cache: 1, npu: 0, hbm: 0, caps: 4 },
-    { node: '10 nm', die: 50, grid: [2, 2], pads: 10, traces: 16, cache: 1, npu: 0, hbm: 0, caps: 6 },
-    { node: '7 nm', die: 53, grid: [4, 2], pads: 12, traces: 20, cache: 2, npu: 1, hbm: 0, caps: 8 },
-    { node: '5 nm', die: 55, grid: [4, 4], pads: 14, traces: 24, cache: 2, npu: 1, hbm: 2, caps: 10 },
-    { node: '3 nm', die: 58, grid: [6, 4], pads: 16, traces: 30, cache: 3, npu: 2, hbm: 4, caps: 12 }
+    { node: '28 nm', die: 34, grid: [1, 1], pads: 5, traces: 6, cache: 0, npu: 0, hbm: 0, caps: 0, frame: 0, chiplets: 1 },
+    { node: '16 nm', die: 42, grid: [2, 1], pads: 8, traces: 12, cache: 1, npu: 0, hbm: 0, caps: 4, frame: 0, chiplets: 1 },
+    { node: '10 nm', die: 48, grid: [2, 2], pads: 10, traces: 16, cache: 1, npu: 0, hbm: 0, caps: 8, frame: 1, chiplets: 1 },
+    { node: '7 nm', die: 52, grid: [4, 2], pads: 12, traces: 20, cache: 2, npu: 1, hbm: 0, caps: 8, frame: 1, chiplets: 1 },
+    { node: '5 nm', die: 50, grid: [4, 4], pads: 14, traces: 24, cache: 2, npu: 1, hbm: 2, caps: 10, frame: 2, chiplets: 1 },
+    { node: '3 nm', die: 60, grid: [6, 4], pads: 16, traces: 30, cache: 3, npu: 2, hbm: 4, caps: 12, frame: 2, chiplets: 2 }
   ];
   function chipSpec(tech) {
     return CHIP[Math.max(0, Math.min(5, tech | 0))];
@@ -147,11 +150,16 @@
     const d0 = (S - D) / 2;
     const g = new Iso();
     const r = seq(97 + t * 31);
+    let pi = 0; // assembly order
+    const part = (cls) => g.open('class="pt' + (cls ? ' ' + cls : '') + '" style="--i:' + pi++ + '"');
 
     // layer 1: substrate, pads, traces
     g.open('class="lay lay-sub"');
     g.ghost(0, 0, 0, S, S, H);
+    part('pt-sub');
     g.box(0, 0, 0, S, S, H, 'sub');
+    g.close();
+    part();
     const pads = spec.pads;
     const padAt = (side, k) => {
       const pos = 8 + ((S - 16) * (k + 0.5)) / pads;
@@ -166,6 +174,8 @@
         g.rect(p[0] - 1.1, p[1] - 1.1, H, 2.2, 2.2, 'pad');
       }
     }
+    g.close();
+    part();
     // traces: from the die edge out to a pad, with a 45-degree jog
     for (let k = 0; k < spec.traces; k++) {
       const side = k % 4;
@@ -193,7 +203,16 @@
       }
       g.path([[a[0], a[1], H], [b[0], b[1], H], [c[0], c[1], H], [pad[0], pad[1], H]], 'trace');
     }
+    g.close();
+    // a stiffener frame around the die (Tech 2: one, Tech 4+: two)
+    for (let k = 0; k < spec.frame; k++) {
+      part('pt-frame');
+      const m = 6 + k * 4;
+      g.path([[d0 - m, d0 - m, H], [d0 + D + m, d0 - m, H], [d0 + D + m, d0 + D + m, H], [d0 - m, d0 + D + m, H], [d0 - m, d0 - m, H]], 'frame');
+      g.close();
+    }
     // small capacitors around the die (more of them at a higher Tech)
+    if (spec.caps) part();
     for (let k = 0; k < spec.caps; k++) {
       const side = k % 4;
       const u = 14 + ((S - 28) * (Math.floor(k / 4) + 0.5 + (k % 2) * 0.35)) / Math.ceil(spec.caps / 4 + 0.5);
@@ -203,8 +222,10 @@
       const dd = side % 2 === 0 ? 1.6 : 3;
       g.box(at[0], at[1], H, w, dd, 1.3, 'cap');
     }
+    if (spec.caps) g.close();
     // stacked memory beside the die (Tech 4+)
     for (let k = 0; k < spec.hbm; k++) {
+      part('pt-hbm');
       const left = k % 2 === 0;
       const row = Math.floor(k / 2);
       const hx = left ? d0 - 14 : d0 + D + 3;
@@ -212,14 +233,30 @@
       const hd = D / 2 - 10;
       g.box(hx, hy, H, 11, hd, 7, 'hbm');
       for (let l = 1; l < 4; l++) g.path([[hx + 11, hy, H + l * 1.75], [hx + 11, hy + hd, H + l * 1.75]], 'hl');
+      g.close();
     }
     g.close();
 
     // layer 2: the die and what is on it
     g.open('class="lay lay-die" style="transform:translateY(' + -ex + 'px)"');
-    g.box(d0, d0, H, D, D, 4, 'die');
     const z = H + 4;
-    g.rect(d0 + 2, d0 + 2, z, D - 4, D - 4, 'ioring');
+    if (spec.chiplets > 1) {
+      part('pt-die');
+      g.box(d0 - 2, d0 - 2, H, D + 4, D + 4, 1.2, 'interposer');
+      g.close();
+      const w2 = (D - 3) / 2;
+      for (let c = 0; c < 2; c++) {
+        part('pt-die');
+        g.box(d0 + c * (w2 + 3), d0, H + 1.2, w2, D, 2.8, 'die');
+        g.rect(d0 + c * (w2 + 3) + 1.5, d0 + 1.5, z, w2 - 3, D - 3, 'ioring');
+        g.close();
+      }
+    } else {
+      part('pt-die');
+      g.box(d0, d0, H, D, D, 4, 'die');
+      g.rect(d0 + 2, d0 + 2, z, D - 4, D - 4, 'ioring');
+      g.close();
+    }
     const [gx, gy] = spec.grid;
     const cacheW = spec.cache ? 7 + spec.cache * 2 : 0;
     const npuW = spec.npu ? 8 + spec.npu * 3 : 0;
@@ -230,24 +267,31 @@
     const cw = aw / gx;
     const ch = ah / gy;
     g.open('class="cores"');
-    for (let i = 0; i < gx; i++) {
-      for (let j = 0; j < gy; j++) {
-        const cx = ax + i * cw;
+    for (let j = 0; j < gy; j++) {
+      for (let i = 0; i < gx; i++) {
+        // the gap between two chiplets stays clear of cores
+        const split = spec.chiplets > 1 ? (i >= gx / 2 ? 1.5 : -1.5) : 0;
+        const cx = ax + i * cw + split;
         const cy = ay + j * ch;
+        part('pt-core');
         g.rect(cx + 0.8, cy + 0.8, z, cw - 1.6, ch - 1.6, 'core');
         g.rect(cx + cw * 0.3, cy + ch * 0.3, z, cw * 0.4, ch * 0.4, 'corein');
+        g.close();
       }
     }
     g.close();
     if (spec.cache) {
+      part();
       const x = ax + aw + 2;
       g.rect(x, ay, z, cacheW, ah, 'cache');
       for (let l = 1; l < 6 + spec.cache * 2; l++) {
         const yy = ay + (ah * l) / (6 + spec.cache * 2);
         g.path([[x, yy, z], [x + cacheW, yy, z]], 'cline');
       }
+      g.close();
     }
     if (spec.npu) {
+      part('pt-npu');
       const y = ay + ah + 2;
       const w = D - 10;
       g.rect(ax, y, z, w, npuW, 'npu');
@@ -256,20 +300,24 @@
       for (let i = 0; i < nx; i++) {
         for (let j = 0; j < ny; j++) g.rect(ax + 1 + (i * (w - 2)) / nx, y + 1 + (j * (npuW - 2)) / ny, z, (w - 2) / nx - 0.8, (npuW - 2) / ny - 0.8, 'ncell');
       }
+      g.close();
     }
     g.close();
 
     // layer 3: the lid (only in the exploded view)
     if (ex > 0) {
       g.open('class="lay lay-lid" style="transform:translateY(' + -ex * 2 + 'px)"');
+      part();
       const lz = H + 4;
       g.path([[d0 - 3, d0 - 3, lz], [d0 + D + 3, d0 - 3, lz], [d0 + D + 3, d0 + D + 3, lz], [d0 - 3, d0 + D + 3, lz], [d0 - 3, d0 - 3, lz]], 'lid');
       g.path([[d0 - 3, d0 - 3, lz + 2], [d0 + D + 3, d0 - 3, lz + 2], [d0 + D + 3, d0 + D + 3, lz + 2], [d0 - 3, d0 + D + 3, lz + 2], [d0 - 3, d0 - 3, lz + 2]], 'lid');
+      g.close();
       g.close();
     }
 
     // callouts: leader lines from parts of the drawing to short labels
     if (o.callouts !== false) {
+      part('pt-cl');
       const dieTop = P(d0 + D, d0, H + 4);
       const left = P(0, S, 0);
       const right = P(S, 0, 0);
@@ -304,9 +352,10 @@
       g.sline(P(S, S + 4, 0), P(S, S + 10, 0), 'dim');
       const mid = P(S / 2, S + 7, 0);
       g.stext(mid[0] + 4, mid[1] + 12, 'TECH ' + t, 'cl cl-strong');
+      g.close();
     }
     g.raw('<g class="cpulses"></g>');
-    return g.svg('bp bp-chip' + (o.wire ? ' wire' : ''), 14);
+    return g.svg('bp bp-chip t' + t + (o.wire ? ' wire' : ''), 14, '', pi);
   }
 
   // ---- the factory ------------------------------------------------------------------
@@ -463,6 +512,32 @@
     return e;
   }
   // The chip view. setTech(n) redraws; upgrade(from, to) runs the scanline.
+  // Assemble a chip drawing part by part. Returns the total time in ms.
+  function assemble(svg, opts) {
+    const o = opts || {};
+    if (!svg) return 0;
+    const parts = Array.from(svg.querySelectorAll('.pt'));
+    const n = parts.length;
+    const total = o.total || 2200;
+    const step = Math.max(28, Math.min(130, Math.round(total / Math.max(1, n))));
+    svg.style.setProperty('--step', step + 'ms');
+    svg.classList.remove('assemble');
+    void svg.getBoundingClientRect();
+    svg.classList.add('assemble');
+    const timers = [];
+    if (o.sound !== false && root.Sound && Sound.part) {
+      parts.forEach((p, k) => {
+        // every structural part clunks; cores only every third, so it never buzzes
+        if (p.classList.contains('pt-core') && k % 3) return;
+        timers.push(setTimeout(() => Sound.part(k), k * step + 260));
+      });
+    }
+    const end = n * step + 520;
+    timers.push(setTimeout(() => svg.classList.add('assembled'), end));
+    svg.__stop = () => timers.forEach(clearTimeout);
+    return end;
+  }
+
   function mountChip(host) {
     const wrap = el('div', 'bpv bpv-chip');
     const stage = el('div', 'bpv-stage');
@@ -484,7 +559,7 @@
         tech = t;
         draw(t);
       },
-      // the new chip materializes from its wireframe as a scanline passes
+      // the new chip is built part by part on top of its blueprint
       upgrade(from, to, done) {
         if (busy) clearTimeout(busy);
         tech = to;
@@ -494,20 +569,40 @@
           if (done) done();
           return;
         }
-        stage.innerHTML =
-          '<div class="bpv-layer bpv-old">' + chip(from) + '</div>' +
-          '<div class="bpv-layer bpv-wire">' + chip(to, { wire: true }) + '</div>' +
-          '<div class="bpv-layer bpv-new">' + chip(to) + '</div>' +
-          '<div class="bpv-scan"></div>';
-        wrap.classList.remove('scanning');
-        void wrap.offsetWidth;
-        wrap.classList.add('scanning');
+        stage.innerHTML = '<div class="bpv-layer bpv-wire">' + chip(to, { wire: true }) + '</div>' + '<div class="bpv-layer bpv-new">' + chip(to) + '</div>';
+        const end = assemble(stage.querySelector('.bpv-new svg'), { total: 1800 });
         busy = setTimeout(() => {
-          wrap.classList.remove('scanning');
           draw(to);
           busy = null;
           if (done) done();
-        }, 1900);
+        }, end + 150);
+      },
+      // a Build plan in progress: the next chip's blueprint over this one
+      preview(t) {
+        const cur = stage.querySelector('.bpv-preview');
+        if (t == null || t === tech) {
+          if (cur) cur.remove();
+          return;
+        }
+        if (cur && cur.dataset.t === String(t)) return;
+        if (cur) cur.remove();
+        const d = el('div', 'bpv-layer bpv-preview');
+        d.dataset.t = String(t);
+        d.innerHTML = chip(t, { wire: true, callouts: false }) + '<span class="bpv-tag">Tech ' + t + ' plan</span>';
+        stage.appendChild(d);
+      },
+      // after the full-screen moment: the chip is already built, it just lands
+      land(to, done) {
+        if (busy) clearTimeout(busy);
+        tech = to;
+        draw(to);
+        wrap.classList.remove('landed');
+        void wrap.offsetWidth;
+        wrap.classList.add('landed');
+        busy = setTimeout(() => {
+          busy = null;
+          if (done) done();
+        }, reduced() ? 0 : 650);
       },
       // data pulses run along the traces into the die (after an upgrade)
       pulse(n) {
@@ -690,13 +785,13 @@
     const finishCb = typeof done === 'function' ? done : () => {};
     if (reduced()) return finishCb();
     const ov = el('div', 'bp-reveal');
-    const art = kind === 'tech' ? chip(level, { explode: 16 }) : factory(level, level, { capacity: info && info.capacity });
+    const art = kind === 'tech' ? '<div class="bpr-wire">' + chip(level, { explode: 16, wire: true }) + '</div>' + chip(level, { explode: 16 }) : factory(level, level, { capacity: info && info.capacity });
     ov.innerHTML =
       '<div class="bpr-back"></div>' +
       '<div class="bpr-card">' +
       '<div class="bpr-kicker">' + (kind === 'tech' ? 'Tech upgrade complete' : 'New factory level ready') + '</div>' +
       '<div class="bpr-title">' + (kind === 'tech' ? 'Tech ' + level : 'Factory level ' + level) + '</div>' +
-      '<div class="bpr-art"><div class="bpr-tilt">' + art + '</div><div class="bpr-scan"></div></div>' +
+      '<div class="bpr-art"><div class="bpr-tilt">' + art + '</div>' + (kind === 'tech' ? '' : '<div class="bpr-scan"></div>') + '</div>' +
       '<div class="bpr-facts">' + ((info && info.facts) || []).map((f) => '<div' + (f[2] ? ' class="' + f[2] + '"' : '') + '><span>' + f[0] + '</span><b>' + f[1] + '</b></div>').join('') + '</div>' +
       '</div>';
     document.body.appendChild(ov);
@@ -704,16 +799,21 @@
     ov.classList.add('on');
     let finished = false;
     const timers = [];
-    const finish = () => {
+    // the tech moment builds the chip in front of you, then holds it a beat
+    const built = kind === 'tech' ? assemble(ov.querySelector('.bpr-tilt > svg'), { total: 2300 }) : 0;
+    const flyAt = kind === 'tech' ? Math.max(2600, built + 700) : 2600;
+    const finish = (skipped) => {
       if (finished) return;
       finished = true;
       timers.forEach(clearTimeout);
+      const svgEl = ov.querySelector('.bpr-tilt > svg');
+      if (svgEl && svgEl.__stop) svgEl.__stop();
       ov.remove();
       revealing = null;
-      finishCb();
+      finishCb(!!skipped);
     };
-    revealing = { finish };
-    ov.addEventListener('click', finish);
+    revealing = { finish: () => finish(true) };
+    ov.addEventListener('click', () => finish(true));
     timers.push(
       setTimeout(() => {
         // fly into the dashboard panel
@@ -729,10 +829,10 @@
           card.style.transform = 'translate(' + dx + 'px,' + dy + 'px) scale(' + s + ')';
         }
         ov.classList.add('fly');
-      }, 2600)
+      }, flyAt)
     );
-    timers.push(setTimeout(finish, 3350));
+    timers.push(setTimeout(() => finish(false), flyAt + 750));
   }
 
-  root.Fab = { chip, factory, chipSpec, coreCount, mountChip, mountFactory, reveal };
+  root.Fab = { chip, factory, chipSpec, coreCount, mountChip, mountFactory, reveal, assemble };
 })(typeof window !== 'undefined' ? window : globalThis);

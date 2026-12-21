@@ -191,18 +191,16 @@
       if (!current || current.idx === 'done') return;
       let i = current.idx + dir;
       const st = getState() || {};
-      // the lock step waits for the actual lock; Next on it just nudges.
+      // "Got it" always moves on (it used to wait on the Lock in step until
+      // the team locked, so it looked broken)
       const step = current.steps[current.idx];
-      if (dir > 0 && step && step.action && !(st.me && st.me.locked)) {
-        flashTarget();
-        return;
-      }
+      if (dir > 0 && step && step.action && !(st.me && st.me.locked)) flashTarget();
       // never step back past the lock once locked
       if (dir < 0 && st.me && st.me.locked && current.steps[i] && !current.steps[i].locked) return;
       if (i < 0) i = 0;
       if (i >= current.steps.length) i = 'done';
-      // skip the post-lock step while not locked
-      if (i !== 'done' && current.steps[i].locked && !(st.me && st.me.locked)) i = current.steps.findIndex((x) => x.id === 'lock');
+      // skip a post-lock step while not locked
+      while (i !== 'done' && current.steps[i] && current.steps[i].locked && !(st.me && st.me.locked)) i = i + 1 >= current.steps.length ? 'done' : i + 1;
       current.idx = i;
       current.urgent = false;
       progress[current.key] = i;
@@ -345,7 +343,15 @@
       card.classList.toggle('sheet', narrow);
       if (narrow || !r) {
         left = narrow ? 12 : (vw - cw) / 2;
-        top = narrow ? vh - ch - 12 : vh - ch - 24;
+        // stay above the bars fixed to the bottom of a phone (action button, chat)
+        let floor = vh;
+        ['#action-box', '#chat-sheet-bar', '.analyst-fab'].forEach((sel) => {
+          const b = document.querySelector(sel);
+          if (!b || getComputedStyle(b).position !== 'fixed' || !isVisible(b)) return;
+          const br = b.getBoundingClientRect();
+          if (br.top > vh * 0.5) floor = Math.min(floor, br.top);
+        });
+        top = narrow ? floor - ch - 10 : vh - ch - 24;
         // on phones, if the sheet would cover the target, put it at the top
         if (narrow && r && r.bottom > top - 8 && r.top > ch + 24) top = 12;
       } else {

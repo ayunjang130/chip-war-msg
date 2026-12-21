@@ -7,7 +7,7 @@
 // Loaded as a plain global (`Sound`) before player.js/host.js.
 //
 // API (unchanged since v1, plus reveal):
-//   click tick buy undo error lockIn shock reveal results victory
+//   click tick buy undo error lockIn stamp part spend seal shock reveal results victory
 //   isEnabled setEnabled
 (function (global) {
   'use strict';
@@ -55,22 +55,27 @@
       input.gain.value = 0.85;
       const tone = ctx.createBiquadFilter();
       tone.type = 'lowpass';
-      tone.frequency.value = 7200;
+      tone.frequency.value = 5200;
       tone.Q.value = 0.5;
+      // weight: a gentle lift under 140 Hz
+      const low = ctx.createBiquadFilter();
+      low.type = 'lowshelf';
+      low.frequency.value = 140;
+      low.gain.value = 5;
       const comp = ctx.createDynamicsCompressor();
       comp.threshold.value = -20;
       comp.knee.value = 12;
       comp.ratio.value = 3;
       comp.attack.value = 0.004;
       comp.release.value = 0.2;
-      input.connect(tone).connect(comp).connect(ctx.destination);
+      input.connect(low).connect(tone).connect(comp).connect(ctx.destination);
       const wet = ctx.createGain();
       wet.gain.value = 1;
       try {
         const verb = ctx.createConvolver();
-        verb.buffer = makeImpulse(ctx, 1.3);
+        verb.buffer = makeImpulse(ctx, 1.9);
         const verbOut = ctx.createGain();
-        verbOut.gain.value = 0.32;
+        verbOut.gain.value = 0.34;
         wet.connect(verb).connect(verbOut).connect(tone);
       } catch (e) {
         /* no convolver: dry only */
@@ -216,65 +221,91 @@
     isEnabled() {
       return enabled;
     },
-    // light UI taps: a crisp, quiet key click
+    // light UI taps: a soft, low key press (felt more than heard)
     click() {
-      if (!gate('click', 35)) return;
-      noise(0.022, { freq: 2600, q: 1.1, gain: 0.26, wet: 0.05 });
-      voice(1900, 0.04, { gain: 0.045, wet: 0 });
+      if (!gate('click', 40)) return;
+      noise(0.03, { type: 'lowpass', freq: 900, q: 0.7, gain: 0.22, wet: 0.04 });
+      voice(150, 0.07, { slideTo: 110, slideTime: 0.06, gain: 0.07, attack: 0.002, wet: 0 });
     },
-    // a chat message sent or received: a soft wooden tock
+    // a chat message: a dull wooden knock
     tick() {
-      if (!gate('tick', 60)) return;
-      voice(1180, 0.08, { fm: { ratio: 1.5, index: 0.6, decay: 0.02 }, gain: 0.065, attack: 0.002, wet: 0.1 });
+      if (!gate('tick', 70)) return;
+      voice(420, 0.11, { fm: { ratio: 1.5, index: 0.5, decay: 0.03 }, gain: 0.07, attack: 0.002, wet: 0.12 });
     },
-    // an upgrade bought or a stake traded: two mallet notes, a fourth up
+    // an upgrade picked or a stake bought: two low mallets on a thud
     buy() {
-      mallet(659.25, { gain: 0.08 });
-      mallet(880, { gain: 0.085, delay: 0.075 });
+      voice(98, 0.3, { slideTo: 62, slideTime: 0.22, gain: 0.16, attack: 0.003, wet: 0.1 });
+      mallet(220, { gain: 0.09 });
+      mallet(329.63, { gain: 0.085, delay: 0.09 });
     },
     // undo: the same notes coming back down, quieter
     undo() {
-      mallet(880, { gain: 0.06 });
-      mallet(659.25, { gain: 0.055, delay: 0.07 });
+      mallet(329.63, { gain: 0.065 });
+      mallet(220, { gain: 0.06, delay: 0.085 });
     },
     // blocked or failed action: a low, muted double bump (no buzzer)
     error() {
       if (!gate('error', 120)) return;
-      // a muted minor second (E4 then D#4): clearly "no", never a buzzer
-      voice(329.63, 0.17, { type: 'triangle', gain: 0.07, attack: 0.004, filter: { type: 'lowpass', freq: 900 }, wet: 0.08 });
-      voice(311.13, 0.22, { type: 'triangle', gain: 0.06, attack: 0.004, delay: 0.09, filter: { type: 'lowpass', freq: 800 }, wet: 0.08 });
+      voice(164.81, 0.2, { type: 'triangle', gain: 0.09, attack: 0.004, filter: { type: 'lowpass', freq: 600 }, wet: 0.08 });
+      voice(155.56, 0.26, { type: 'triangle', gain: 0.08, attack: 0.004, delay: 0.1, filter: { type: 'lowpass', freq: 520 }, wet: 0.08 });
     },
-    // locking in or confirming: a vault latch, then a small clear chime
+    // locking in or confirming: a heavy vault latch and a low bell
     lockIn() {
-      noise(0.04, { freq: 1500, q: 1.2, gain: 0.16, wet: 0.1 });
-      // the thud, with harmonics so it still lands on phone and laptop speakers
-      voice(196, 0.26, { slideTo: 98, slideTime: 0.2, gain: 0.2, attack: 0.003, wet: 0.12 });
-      voice(392, 0.16, { type: 'triangle', slideTo: 196, slideTime: 0.14, gain: 0.06, attack: 0.003, wet: 0.08 });
-      bell(1567.98, { gain: 0.04, dur: 0.9, delay: 0.06, index: 1.1 });
+      noise(0.06, { type: 'lowpass', freq: 1100, q: 0.9, gain: 0.2, wet: 0.12 });
+      voice(110, 0.42, { slideTo: 46, slideTime: 0.34, gain: 0.26, attack: 0.003, wet: 0.16 });
+      voice(220, 0.22, { type: 'triangle', slideTo: 110, slideTime: 0.18, gain: 0.07, attack: 0.003, wet: 0.08 });
+      bell(587.33, { gain: 0.045, dur: 1.4, delay: 0.09, index: 1.0 });
     },
-    // market news: a broadcast-desk sting (low pulse under an opening chord)
+    // a rubber stamp coming down (the plan is final)
+    stamp() {
+      noise(0.05, { type: 'lowpass', freq: 700, q: 0.8, gain: 0.26, wet: 0.08 });
+      voice(82.41, 0.3, { slideTo: 41, slideTime: 0.25, gain: 0.24, attack: 0.002, wet: 0.12 });
+    },
+    // one part of the chip set into place: a short metal clunk
+    part(n) {
+      if (!gate('part', 55)) return;
+      const f = [196, 220, 246.94, 261.63, 293.66][(n || 0) % 5];
+      noise(0.035, { type: 'bandpass', freq: 1400, q: 2.2, gain: 0.07, wet: 0.06 });
+      voice(f, 0.16, { fm: { ratio: 3.5, index: 0.8, decay: 0.04 }, gain: 0.07, attack: 0.002, wet: 0.14 });
+      voice(f / 2, 0.14, { gain: 0.06, attack: 0.002, wet: 0 });
+    },
+    // money leaving: a low, dry two-step fall
+    spend() {
+      if (!gate('spend', 200)) return;
+      voice(146.83, 0.16, { type: 'triangle', gain: 0.07, attack: 0.003, filter: { type: 'lowpass', freq: 900 }, wet: 0.08 });
+      voice(110, 0.24, { type: 'triangle', gain: 0.07, attack: 0.003, delay: 0.09, filter: { type: 'lowpass', freq: 800 }, wet: 0.1 });
+    },
+    // the sealed window: heavy shutters coming down
+    seal() {
+      noise(0.55, { type: 'lowpass', freq: 1600, to: 260, q: 0.8, gain: 0.07, attack: 0.05, wet: 0.2 });
+      voice(73.42, 0.7, { slideTo: 49, slideTime: 0.5, gain: 0.18, attack: 0.02, wet: 0.25 });
+      noise(0.07, { type: 'lowpass', freq: 600, q: 0.8, gain: 0.18, delay: 0.5, wet: 0.1 });
+    },
+    // market news: a deep broadcast sting (sub pulse under a low chord)
     shock() {
-      voice(82.4, 0.5, { slideTo: 55, slideTime: 0.4, gain: 0.14, attack: 0.004, wet: 0.2 });
-      [220, 329.63, 392, 493.88].forEach((f, i) =>
-        voice(f, 1.3, { type: 'triangle', gain: 0.03, attack: 0.05, delay: 0.02 * i, filter: { type: 'lowpass', freq: 500, to: 2600, time: 0.45, q: 0.9 }, wet: 0.45 })
+      voice(55, 0.8, { slideTo: 36.7, slideTime: 0.6, gain: 0.2, attack: 0.006, wet: 0.25 });
+      [110, 164.81, 196, 246.94].forEach((f, i) =>
+        voice(f, 1.6, { type: 'triangle', gain: 0.034, attack: 0.06, delay: 0.025 * i, filter: { type: 'lowpass', freq: 380, to: 1600, time: 0.5, q: 0.9 }, wet: 0.5 })
       );
-      bell(987.77, { gain: 0.03, dur: 1.4, delay: 0.12 });
+      bell(493.88, { gain: 0.035, dur: 1.8, delay: 0.14 });
     },
-    // a phase closing and its choices turning over: a soft swish and a note
+    // a phase closing and its choices turning over: a low swell and a bell
     reveal() {
-      noise(0.22, { type: 'highpass', freq: 1800, to: 5200, q: 0.5, gain: 0.03, attack: 0.08, wet: 0.3 });
-      bell(783.99, { gain: 0.035, dur: 1.1, delay: 0.14, index: 1.2 });
+      noise(0.3, { type: 'bandpass', freq: 500, to: 1800, q: 0.6, gain: 0.04, attack: 0.1, wet: 0.35 });
+      voice(65.41, 0.6, { gain: 0.1, attack: 0.05, wet: 0.3 });
+      bell(392, { gain: 0.045, dur: 1.6, delay: 0.16, index: 1.1 });
     },
-    // round results: the market's closing bell, two strikes
+    // round results: the market's closing bell, two heavy strikes
     results() {
-      bell(523.25, { gain: 0.07, dur: 2.0 });
-      bell(523.25, { gain: 0.05, dur: 1.8, delay: 0.42 });
+      voice(65.41, 1.2, { gain: 0.12, attack: 0.01, wet: 0.35 });
+      bell(261.63, { gain: 0.085, dur: 2.6 });
+      bell(261.63, { gain: 0.06, dur: 2.2, delay: 0.5 });
     },
-    // a round won or the final winner: a warm, open major-ninth chord
+    // a round won or the final winner: a warm, open major-ninth chord, an octave down
     victory() {
-      [261.63, 329.63, 392, 493.88, 587.33].forEach((f, i) => voice(f, 2.4, { type: 'triangle', gain: 0.035, attack: 0.04, delay: i * 0.045, filter: { type: 'lowpass', freq: 2400 }, wet: 0.5 }));
-      voice(130.81, 2.2, { gain: 0.05, attack: 0.06, wet: 0.35 });
-      bell(1046.5, { gain: 0.03, dur: 2.0, delay: 0.25 });
+      [130.81, 164.81, 196, 246.94, 293.66].forEach((f, i) => voice(f, 2.8, { type: 'triangle', gain: 0.04, attack: 0.05, delay: i * 0.05, filter: { type: 'lowpass', freq: 1800 }, wet: 0.55 }));
+      voice(65.41, 2.6, { gain: 0.08, attack: 0.08, wet: 0.4 });
+      bell(523.25, { gain: 0.035, dur: 2.4, delay: 0.28 });
     }
   };
 

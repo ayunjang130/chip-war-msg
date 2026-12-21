@@ -1,3 +1,6 @@
+/* no scrollbars anywhere; everything still scrolls (wheel, touch, keys) */
+html, body, *{ scrollbar-width: none; -ms-overflow-style: none; }
+*::-webkit-scrollbar{ width: 0 !important; height: 0 !important; display: none; }
 /* ==========================================================================
    MSX — Model Semiconductor Exchange
    Design language: a chip-fab trading console.
@@ -852,7 +855,7 @@ td.profit-neg{ color: var(--up); }
 .a-input input:disabled, .a-chip:disabled{ opacity:.55; }
 
 /* ---- Step-by-step guide (coach.js) ---- */
-.coach-ring{ position:fixed; z-index:42; pointer-events:none; border:2px solid var(--gold); border-radius: var(--r-lg); opacity:0; transition: opacity .2s, left .25s ease, top .25s ease, width .25s ease, height .25s ease; box-shadow: 0 0 0 4px rgba(200,164,92,.18); }
+.coach-ring{ position:fixed; z-index:465; pointer-events:none; border:2px solid var(--gold); border-radius: var(--r-lg); opacity:0; transition: opacity .2s, left .25s ease, top .25s ease, width .25s ease, height .25s ease; box-shadow: 0 0 0 4px rgba(200,164,92,.18); }
 .coach-ring.show{ opacity:1; animation: coach-pulse 1.8s ease-in-out infinite; will-change: opacity; }
 .coach-ring.dim{ box-shadow: 0 0 0 4px rgba(200,164,92,.18), 0 0 0 200vmax rgba(5,9,15,.42); }
 .coach-ring.dim.show{ animation: none; } /* the spotlight shade stays steady */
@@ -861,7 +864,7 @@ td.profit-neg{ color: var(--up); }
 .coach-ring.flash{ animation: coach-flash .5s ease 2; }
 @keyframes coach-pulse{ 0%,100%{ opacity: 1; } 50%{ opacity: .5; } }
 @keyframes coach-flash{ 50%{ transform: scale(1.03); } }
-.coach-card{ position:fixed; z-index:52; width: 320px; max-width: calc(100vw - 24px); background: var(--panel-2); border:1px solid rgba(200,164,92,.55); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 14px 16px 12px; opacity:0; visibility:hidden; transform: translateY(6px); transition: opacity .18s, transform .18s, visibility 0s .18s; }
+.coach-card{ position:fixed; z-index:470; width: 320px; max-width: calc(100vw - 24px); background: var(--panel-2); border:1px solid rgba(200,164,92,.55); border-radius: var(--r-lg); box-shadow: var(--shadow); padding: 14px 16px 12px; opacity:0; visibility:hidden; transform: translateY(6px); transition: opacity .18s, transform .18s, visibility 0s .18s; }
 .coach-card.show{ opacity:1; visibility:visible; transform:none; transition: opacity .18s, transform .18s, visibility 0s; }
 .coach-card.sheet{ width: calc(100vw - 24px); }
 .coach-card.urgent{ border-color: var(--up); }

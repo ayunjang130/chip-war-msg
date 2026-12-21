@@ -861,7 +861,8 @@
   // Columns: company, Tech, factory (and what it is building), best offer
   // (price and value for money), change since last round, chips on offer,
   // what Apple would buy now (forecast), worth, locked in.
-  const fmtPct = (v) => (v == null ? '—' : Math.round(v * 100) + '%');
+  // value for money is compared to the tenth of a point, so show it that way
+  const fmtPct = (v) => (v == null ? '\u2014' : (Math.round(v * 1000) / 10).toFixed(1) + '%');
   let lastPriceSeen = {};
   function techOf(t) {
     return t.techLevel || 0;
@@ -885,8 +886,10 @@
     const rows = teams
       .slice()
       .sort((a, b) => (b.worth || 0) - (a.worth || 0))
-      .map((t) => {
+      .map((t, rowIdx) => {
         const me = t.teamId === myTeamId;
+        // the sealed window: every rival number is covered, row by row
+        const masked = sealedNow && live && !me;
         const rr = res ? res.results.find((r) => r.teamId === t.teamId) : null;
         const best = rr ? { price: rr.price, value: rr.bestValue } : t.offers && t.offers.length ? t.offers.reduce((m, o) => (o.value < m.value ? o : m), t.offers[0]) : null;
         const price = best ? best.price : t.price;
@@ -902,11 +905,11 @@
         const flash = lastPriceSeen[t.teamId] != null && lastPriceSeen[t.teamId] !== price ? ' flash-up' : '';
         lastPriceSeen[t.teamId] = price;
         return (
-          '<div class="mk-row' + (me ? ' me' : '') + (t.sealed ? ' hidden-row' : '') + flash + '" role="row">' +
+          '<div class="mk-row' + (me ? ' me' : '') + (t.sealed ? ' hidden-row' : '') + (masked ? ' masked' : '') + (masked ? '' : flash) + '" role="row" style="--r:' + rowIdx + '"' + (masked ? ' aria-label="' + escapeHtml(t.teamName) + ': sealed"' : '') + '>' +
           '<div class="mk-name"><b>' + escapeHtml(t.teamName) + '</b>' + (me ? '<span class="tag">You</span>' : t.isBot ? '<span class="tag">Bot</span>' : '') + (t.restructuring ? '<span class="tag rs" title="Restructuring: debt over the limit">R</span>' : '') + '</div>' +
           '<div class="mk-lvl">' + (techUp ? '<span class="up">T' + techOf(t) + '</span>' : 'T' + techOf(t)) + '</div>' +
           '<div class="mk-lvl">F' + (t.capacityLevel || 0) + (building ? '<span class="bld">→' + t.capacityNext + '</span>' : '') + '</div>' +
-          '<div class="mk-price">' + (price ? '<b>$' + price + '</b><small>' + fmtPct(best ? best.value : null) + '</small>' : '<small>—</small>') + '</div>' +
+          '<div class="mk-price">' + (price ? '<b' + (masked ? '' : ' data-ak="mkp-' + escapeHtml(t.teamId) + '" data-ak-dir') + '>$' + price + '</b><small>' + fmtPct(best ? best.value : null) + '</small>' : '<small>—</small>') + '</div>' +
           '<div>' + chg + '</div>' +
           '<div class="mk-fc"><span class="bar"><i style="width:' + (share * 100).toFixed(1) + '%"></i></span><span>' + (offered ? sold + '/' + offered : '—') + '</span></div>' +
           '<div class="mk-worth">' + kmoney(t.worth) + '</div>' +
@@ -918,7 +921,7 @@
     const head =
       '<div class="mk-row head" role="row"><div>Company</div><div>Tech</div><div>Factory</div><div>Price · value</div><div>Change</div><div>' + (res ? 'Sold' : 'Apple would buy') + '</div><div style="text-align:right">Worth</div><div></div></div>';
     setHTML($('mk-table'), head + rows);
-    const sub = payload.phase === 'round_results' ? 'Round over: what each company sold' : sealedNow ? 'Sealed: rival figures are frozen' : (payload.sealed ? 'Rivals hidden until this phase ends \u00b7 ' : '') + 'Apple buys ' + (order || '\u2014') + ' chips, best value first';
+    const sub = payload.phase === 'round_results' ? 'Round over: what each company sold' : sealedNow ? 'Sealed: rivals\u2019 numbers are covered until the round ends' : (payload.sealed ? 'Rivals hidden until this phase ends \u00b7 ' : '') + 'Apple buys ' + (order || '\u2014') + ' chips, best value first';
     $('mk-sub').textContent = (cupInfo ? 'MSX Cup \u00b7 ' + (cupInfo.matchLabel || cupInfo.stageName || 'match') + ' \u00b7 ' + (cupInfo.isFinal ? 'places 1\u20134' : 'top ' + (cupInfo.advance || 4) + ' move on') + ' \u00b7 ' : '') + sub;
   }
   // last round's price per company (the change column)
@@ -1198,6 +1201,7 @@
     const f = document.createElement('span');
     f.className = 'cash-float' + (d > 0 ? ' plus' : '');
     f.innerHTML = (d > 0 ? '+' : '\u2212') + money(Math.abs(d)) + (why ? '<small>' + escapeHtml(why) + '</small>' : '');
+    if (d < 0 && why && Sound.spend) Sound.spend();
     el.parentNode.appendChild(f);
     setTimeout(() => f.remove(), 2600);
     cancelAnimationFrame(cashAnim);
@@ -1359,6 +1363,8 @@
     if (st && me) {
       renderControls(st, me);
       renderActionBox(st, me);
+      if (st.stage === 'invest') renderViews(st, me);
+      Sound.click();
     }
     if (!amCaptain || !st || isClosed(st, me)) return;
     clearTimeout(pickTimer);
@@ -1565,7 +1571,7 @@
         '<div class="row"><span class="lbl">Add factory levels <b>(ready next round)</b></span>' +
           stepperHtml('cap', v.cap, 0, me.restructuring || v.demolish ? 0 : maxAdd, closed) + '</div>' +
           (v.cap
-            ? '<div class="cost-line"><span class="spend">\u2212' + money(cost.capCost) + '</span><span>Lv ' + (next + v.cap) + ': ' + E.calcCapacity(next + v.cap, mult(st).cap) + ' chips a round from next round \u00b7 upkeep <span class="spend-sm">\u2212' + money(upThen) + '</span> a round' + (upNow ? ' (now \u2212' + money(upNow) + ')' : '') + '</span></div>'
+            ? '<div class="cost-line"><span class="spend" data-ak="sp-cap">\u2212' + money(cost.capCost) + '</span><span>Lv ' + (next + v.cap) + ': ' + E.calcCapacity(next + v.cap, mult(st).cap) + ' chips a round from next round \u00b7 upkeep <span class="spend-sm">\u2212' + money(upThen) + '</span> a round' + (upNow ? ' (now \u2212' + money(upNow) + ')' : '') + '</span></div>'
             : '<div class="cost-line">' + (maxAdd > 0 ? '<span>Next level costs</span><b>' + money(E.upgradeCost('capacity', next, 1, mult(st).capCost)) + '</b><span>+' + Math.round(E.CONFIG.CAPACITY_PER_LEVEL * mult(st).cap) + ' chips a round, upkeep ' + money(E.calcUpkeep(next + 1)) + ' a round</span>' : '<span>Top level reached.</span>') + '</div>') +
           (lastRound(st) && maxAdd > 0 ? '<div class="note"><span class="warn">Last round: a new level would be ready only after the game ends.</span></div>' : '') +
           (next > 0 ? '<div class="row"><button type="button" class="link-btn' + (v.demolish ? ' on' : '') + '" data-act="demolish"' + (closed || v.cap ? ' disabled' : '') + '>' + (v.demolish ? 'Tearing down Lv ' + next + ': fee <span class="spend-sm">\u2212' + money(cost.fee) + '</span> \u00b7 undo' : 'Tear down the top level (fee ' + money(E.demolishFee(next)) + ')') + '</button></div>' : '') +
@@ -1606,7 +1612,7 @@
       }
       setHTML(
         $('mk-cost'),
-        '<span class="spend' + (cost ? '' : ' zero') + '">' + (cost ? '\u2212' : '') + money(cost) + '</span><span>' + (v.make || 0) + ' chips \u00d7 ' + money2(me.unitCost) + ', paid when Produce ends' + (loan ? ' \u00b7 <span class="loan">borrows ' + money(loan) + '</span>' : '') + '</span>'
+        '<span class="spend' + (cost ? '' : ' zero') + '" data-ak="sp-make">' + (cost ? '\u2212' : '') + money(cost) + '</span><span>' + (v.make || 0) + ' chips \u00d7 ' + money2(me.unitCost) + ', paid when Produce ends' + (loan ? ' \u00b7 <span class="loan">borrows ' + money(loan) + '</span>' : '') + '</span>'
       );
       if (document.activeElement !== $('mk-num')) $('mk-num').value = v.make || 0;
       if (document.activeElement !== $('mk-range')) $('mk-range').value = Math.min(max, v.make || 0);
@@ -1634,7 +1640,7 @@
   function stepperHtml(key, value, min, max, closed) {
     return (
       '<span class="stepper"><button type="button" data-step="' + key + '" data-d="-1"' + (closed || value <= min ? ' disabled' : '') + ' aria-label="Fewer">\u2212</button>' +
-      '<output>' + (value > 0 ? '+' + value : '0') + '</output>' +
+      '<output data-ak="st-' + key + '">' + (value > 0 ? '+' + value : '0') + '</output>' +
       '<button type="button" data-step="' + key + '" data-d="1"' + (closed || value >= max ? ' disabled' : '') + ' aria-label="More">+</button></span>'
     );
   }
@@ -1670,7 +1676,7 @@
         c,
         '<div class="row"><span class="lbl">Upgrade Tech <b>(works this round)</b></span>' + stepperHtml('tech', v.tech, 0, me.restructuring ? 0 : 5 - t, closed) + '</div>' +
           (v.tech
-            ? '<div class="cost-line"><span class="spend">\u2212' + money(cost.techCost) + '</span><span>Tech ' + to + ' now: Apple pays up to ' + money(me.priceCeiling) + ' \u2192 ' + money(E.calcPriceCeiling(to, st.params)) + ', chip ' + money2(me.unitCost) + ' \u2192 ' + money2(E.calcUnitCost(to, m.unit)) + '</span></div>'
+            ? '<div class="cost-line"><span class="spend" data-ak="sp-tech">\u2212' + money(cost.techCost) + '</span><span>Tech ' + to + ' now: Apple pays up to ' + money(me.priceCeiling) + ' \u2192 ' + money(E.calcPriceCeiling(to, st.params)) + ', chip ' + money2(me.unitCost) + ' \u2192 ' + money2(E.calcUnitCost(to, m.unit)) + '</span></div>'
             : t < 5
               ? '<div class="cost-line"><span>Tech ' + (t + 1) + ' costs</span><b>' + money(E.upgradeCost('tech', t, 1, m.tech)) + '</b><span>Apple pays up to ' + money(E.calcPriceCeiling(t + 1, st.params)) + ', chip ' + money2(E.calcUnitCost(t + 1, m.unit)) + '</span></div>'
               : '<div class="cost-line"><span>Top level reached.</span></div>') +
@@ -1748,13 +1754,13 @@
     (st.teams || []).forEach((t) => {
       if (t.teamId === myTeamId || !t.offers || !t.offers.length) return;
       const bv = Math.min.apply(null, t.offers.map((o) => o.value));
-      ticks += '<span class="tick" style="left:' + pos(bv).toFixed(1) + '%" title="' + escapeHtml(t.teamName) + ' ' + Math.round(bv * 100) + '%"></span>';
+      ticks += '<span class="tick" style="left:' + pos(bv).toFixed(1) + '%" title="' + escapeHtml(t.teamName) + ' ' + fmtPct(bv) + '"></span>';
     });
     if (st.marketValue != null) ticks += '<span class="tick mkt" style="left:' + pos(st.marketValue).toFixed(1) + '%" title="Last round Apple filled its order at ' + Math.round(st.marketValue * 100) + '%"></span>';
     setHTML(
       $('pr-meter'),
       '<span class="track"></span>' + ticks + '<span class="me" style="left:calc(' + pos(value).toFixed(1) + '% - 1px)"></span>' +
-        '<span class="lab l">30%</span><span class="lab" style="left:' + pos(value).toFixed(1) + '%;color:var(--gold-hi)">' + Math.round(value * 100) + '%</span><span class="lab r">100% = $' + top + '</span>'
+        '<span class="lab l">30%</span><span class="lab" style="left:' + pos(value).toFixed(1) + '%;color:var(--gold-hi)">' + fmtPct(value) + '</span><span class="lab r">100% = $' + top + '</span>'
     );
     const statusText = { safe: 'All would sell', caution: 'Most would sell', risk: 'Too few would sell' }[f.status];
     const totalOffered = (f.rows || []).reduce((a, r) => a + r.units, 0);
@@ -1811,9 +1817,16 @@
   function renderViews(st, me) {
     ensureViews();
     if (!fabView) return;
-    fabView.set(me.capacityLevel, me.capacityNext, me.capacity);
+    // while a Build plan is open, the drawings show it: planned halls and the next chip
+    const planning = st.phase === 'round_active' && st.stage === 'invest' && !isClosed(st, me) && draft && draft.stage === 'invest';
+    const planCap = planning && !draft.v.demolish ? draft.v.cap || 0 : 0;
+    const planTech = planning ? draft.v.tech || 0 : 0;
+    fabView.set(me.capacityLevel, Math.min(5, me.capacityNext + planCap), me.capacity);
     fabView.idle(st.phase === 'round_active' && (st.stage === 'produce' || st.stage === 'invest'));
-    if (!chipBusy) chipView.setTech(me.techLevel);
+    if (!chipBusy) {
+      chipView.setTech(me.techLevel);
+      chipView.preview(planTech ? Math.min(5, me.techLevel + planTech) : null);
+    }
     const n = me.inventory || 0;
     fabView.setCount(n ? n + ' chips at HQ' : '');
     $('fv-note').textContent = 'Lv ' + me.capacityLevel + ' \u00b7 ' + me.capacity + ' chips a round';
@@ -1853,12 +1866,15 @@
     if (m.kind === 'tech') {
       Sound.reveal();
       const facts = [['Paid', '\u2212' + money(E.upgradeCost('tech', m.from, m.to - m.from, mult(st).tech)), 'spent'], ['Apple pays up to', money(E.calcPriceCeiling(m.to, st.params))], ['Chip cost', money2(E.calcUnitCost(m.to, mult(st).unit))], ['Process', Fab.chipSpec(m.to).node]];
-      Fab.reveal('tech', m.to, { facts }, $('chip-view'), () => {
-        chipView.upgrade(m.from, m.to, () => {
+      Fab.reveal('tech', m.to, { facts }, $('chip-view'), (skipped) => {
+        const after = () => {
           chipBusy = false;
           chipView.pulse(10 + 4 * m.to);
           done();
-        });
+        };
+        // skipped with a click: build it in the panel instead; else it just lands
+        if (skipped) chipView.upgrade(m.from, m.to, after);
+        else chipView.land(m.to, after);
       });
     } else {
       Sound.reveal();
@@ -1876,6 +1892,44 @@
     if (me.restructuring) return Math.round(E.CONFIG.INTEREST_LOW * 100) + '% a round';
     const half = (me.creditLimit || 0) / 2;
     return (me.debt || 0) + loan > half ? Math.round(E.CONFIG.INTEREST_LOW * 100) + '\u2013' + Math.round(E.CONFIG.INTEREST_HIGH * 100) + '% a round' : Math.round(E.CONFIG.INTEREST_LOW * 100) + '% a round';
+  }
+  function flashPanel(el) {
+    if (!el) return;
+    el.classList.remove('flash');
+    void el.offsetWidth;
+    el.classList.add('flash');
+  }
+  // A confirmed plan gets a stamp on the action box (and a heavy latch).
+  function stampBox(stage) {
+    const box = $('action-box');
+    if (!box) return;
+    const old = box.querySelector('.ab-stamp');
+    if (old) old.remove();
+    const tag = document.createElement('span');
+    tag.className = 'ab-stamp';
+    tag.textContent = { briefing: 'Ready', invest: 'Confirmed', produce: 'Confirmed', pricing: 'Locked in' }[stage] || 'Confirmed';
+    box.appendChild(tag);
+    if (stage === 'pricing') Sound.lockIn();
+    else Sound.stamp();
+    setTimeout(() => tag.remove(), 1500);
+  }
+  // Numbers that change on screen pop (and prices flash red up / blue down),
+  // so every move, yours or a rival's, is seen. Elements opt in with data-ak.
+  const akSeen = {};
+  function animateChanges() {
+    document.querySelectorAll('[data-ak]').forEach((el) => {
+      const k = el.dataset.ak;
+      const v = el.textContent;
+      const prev = akSeen[k];
+      akSeen[k] = v;
+      if (prev === undefined || prev === v || !el.offsetParent) return;
+      const n0 = parseFloat(String(prev).replace(/[^0-9.\-]/g, ''));
+      const n1 = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
+      const cls = el.hasAttribute('data-ak-dir') && isFinite(n0) && isFinite(n1) && n0 !== n1 ? (n1 > n0 ? 'flash-up' : 'flash-down') : 'pop';
+      el.classList.remove('pop', 'flash-up', 'flash-down');
+      void el.offsetWidth;
+      el.classList.add(cls);
+    });
   }
   // 10 seconds into a phase with the button still unpressed: flash it once.
   let nudgedFor = '';
@@ -1906,7 +1960,7 @@
       spend = buildCost(st, me, draft.v).total;
     } else if (st.phase === 'round_active' && st.stage === 'produce' && me.made == null) {
       const n = isClosed(st, me) || !draft || draft.stage !== 'produce' ? me.make || 0 : draft.v.make || 0;
-      spend = Math.round(n * me.unitCost);
+      spend = n * me.unitCost;
       when = isClosed(st, me) ? ' at phase end' : '';
     }
     if (!spend || me.capital == null) {
@@ -1917,8 +1971,21 @@
     el.hidden = false;
     el.innerHTML = '<span class="spend-sm">\u2212' + money(spend) + '</span> \u2192 <b class="' + (after < 0 ? 'neg' : '') + '">' + (after < 0 ? '\u2212' + money(-after) : money(after)) + '</b>' + (after < 0 ? ' <span class="loan">loan</span>' : '') + (when ? '<span class="when">' + when + '</span>' : '');
   }
+  // Inside the lit panels, the one thing to do next glows brighter: the
+  // control first (steppers, the chip count, the price), then, once the
+  // plan has been touched, the button that sends it.
   function renderActionBox(st, me) {
+    renderActionBoxInner(st, me);
+    const go = $('ab-go');
+    let cue = '';
+    if (st && me && st.phase === 'round_active' && !isClosed(st, me) && go && !go.hidden && !go.disabled) {
+      cue = st.stage === 'briefing' || (draft && draft.stage === st.stage && (draft.touched || (amCaptain && pickOf(me)))) ? 'go' : 'control';
+    }
+    if (document.body.dataset.cue !== cue) document.body.dataset.cue = cue;
+  }
+  function renderActionBoxInner(st, me) {
     renderCashPreview(st, me);
+    requestAnimationFrame(animateChanges);
     const box = $('action-box');
     const go = $('ab-go');
     const plan = $('ab-plan');
@@ -1984,7 +2051,7 @@
       go.textContent = closed ? 'Confirmed' : amCaptain ? 'Confirm' : 'Propose';
     } else if (stage === 'pricing') {
       const f = forecastMine(st, me, v);
-      plan.textContent = '$' + v.price + ' \u00b7 ' + f.offered + ' chips \u00b7 value ' + Math.round((v.price / Math.max(1, me.priceCeiling)) * 100) + '%';
+      plan.textContent = '$' + v.price + ' \u00b7 ' + f.offered + ' chips \u00b7 value ' + fmtPct(v.price / Math.max(1, me.priceCeiling));
       sub.textContent = 'Apple would buy ' + f.sold + ' now' + (sealedNow ? ' (sealed)' : '');
       go.textContent = closed ? 'Locked in' : amCaptain ? 'Lock in' : 'Propose';
     }
@@ -2026,8 +2093,7 @@
         $('ab-go').disabled = false;
         if (!res || !res.ok) return setCtlMsg((res && res.error) || 'That did not go through. Try again.', true);
         ctlMsg = '';
-        if (stage === 'pricing') Sound.lock ? Sound.lock() : Sound.click();
-        else Sound.click();
+        stampBox(stage);
       });
     };
     // every loan gets a confirmation
@@ -2182,7 +2248,7 @@
       .sort((a, b) => b.worth - a.worth)
       .map(
         (r) =>
-          '<tr' + (r.teamId === myTeamId ? ' class="me"' : '') + '><td>' + escapeHtml(r.teamName) + '</td><td>$' + r.price + '</td><td>' + (r.bestValue != null ? Math.round(r.bestValue * 100) + '%' : '—') + '</td><td>' + r.sold + '/' + r.offered + '</td><td>' + money(r.revenue) + '</td><td class="' + (r.profit < 0 ? 'chg-up' : '') + '">' + money(r.profit) + '</td><td>' + kmoney(r.worth) + (r.worthChange != null ? ' <small class="' + (r.worthChange >= 0 ? 'chg-up' : 'chg-down') + '">' + (r.worthChange >= 0 ? '+' : '') + kmoney(r.worthChange) + '</small>' : '') + '</td></tr>'
+          '<tr' + (r.teamId === myTeamId ? ' class="me"' : '') + '><td>' + escapeHtml(r.teamName) + '</td><td>$' + r.price + '</td><td>' + fmtPct(r.bestValue) + '</td><td>' + r.sold + '/' + r.offered + '</td><td>' + money(r.revenue) + '</td><td class="' + (r.profit < 0 ? 'chg-up' : '') + '">' + money(r.profit) + '</td><td>' + kmoney(r.worth) + (r.worthChange != null ? ' <small class="' + (r.worthChange >= 0 ? 'chg-up' : 'chg-down') + '">' + (r.worthChange >= 0 ? '+' : '') + kmoney(r.worthChange) + '</small>' : '') + '</td></tr>'
       )
       .join('');
     let right = '';
@@ -2249,6 +2315,16 @@
     const market = payload.stakeMarket;
     $('pnl-invest').hidden = !inv.enabled;
     $('iv-sub').textContent = inv.enabled ? (inv.open ? 'open now' : 'Briefing and Build, from round ' + (inv.firstRound || 2)) : '';
+    // the investor's market is big and lit while it is open
+    const ivOn = !!(inv.enabled && inv.open && amInvestor && market && payload.phase === 'round_active');
+    if (ivOn && !document.body.classList.contains('investor-on')) {
+      const pnl = $('pnl-invest');
+      pnl.classList.remove('iv-open');
+      void pnl.offsetWidth;
+      pnl.classList.add('iv-open');
+      Sound.reveal();
+    }
+    document.body.classList.toggle('investor-on', ivOn);
     if (!inv.enabled || payload.phase !== 'round_active') {
       panel.hidden = true;
       return;
@@ -2298,6 +2374,7 @@
     const sel = targets.find((t) => t.teamId === stakeTarget);
     const maxNow = sel ? Math.min(sel.maxAmount, market.budget) : market.budget;
     panel.innerHTML =
+      '<div class="sp-you">' + Icons.dollar + '<span>You\u2019re the investor: <b>buy stakes until Build ends</b></span></div>' +
       '<div class="sp-head"><div><div class="sp-title">' + Icons.dollar + 'Stake market</div><div class="sp-sub">Buy into a company worth more than yours. 10%+ = a board seat.</div></div>' +
       '<div class="sp-budget"><i>Left this round</i><b>' + money(market.budget) + '</b></div></div>' +
       '<div class="sp-list">' + rows + '</div>' +
@@ -2419,7 +2496,10 @@
           act('STAKE_SELL', { targetTeamId: h.teamId, pct: all ? 'all' : pct }, (res) => {
             stakeMsg = res && res.ok ? 'Sold ' + res.pct + '% of ' + h.teamName + ' for ' + money(res.payout) + '.' : (res && res.error) || 'Could not sell.';
             stakeKey = null;
-            if (res && res.ok) Sound.buy();
+            if (res && res.ok) {
+              Sound.buy();
+              flashPanel($('pnl-invest'));
+            }
             else Sound.error();
             if (lastState) renderStakePanel(lastState, meOf(lastState));
           }),
@@ -2440,7 +2520,10 @@
           act('STAKE_BUYBACK', { holderId: o.holderId, pct: 'all' }, (res) => {
             stakeMsg = res && res.ok ? 'Bought back ' + res.pct + '% for ' + money(res.cost) + '.' : (res && res.error) || 'Could not buy back.';
             stakeKey = null;
-            if (res && res.ok) Sound.buy();
+            if (res && res.ok) {
+              Sound.buy();
+              flashPanel($('pnl-invest'));
+            }
             else Sound.error();
             if (lastState) renderStakePanel(lastState, meOf(lastState));
           }),
@@ -3146,10 +3229,13 @@
   onRoom('CHAT_MESSAGE', (m) => routeChatMessage(m));
   socket.on('CHAT_BLOCKED', ({ reason }) => appendNotice(reason || 'Message blocked.', 'bad'));
   onRoom('MARKET_SEALED', () => {
-    Sound.tick();
+    Sound.seal();
     const pill = $('sealed-pill');
     pill.hidden = false;
     if (window.Juice) Juice.squish(pill);
+    // the covers slide over each rival's numbers once, row by row
+    document.body.classList.add('sealing');
+    setTimeout(() => document.body.classList.remove('sealing'), 1600);
   });
   onRoom('CHAT_SYNC', (payload) => {
     chatLogEl('team').innerHTML = '<div class="chat-empty">Your team\u2019s private channel. Proposals and the captain\u2019s confirmations show up here too.</div>';

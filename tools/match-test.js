@@ -390,7 +390,7 @@ async function scenarioRules() {
   ok(a1.last.results.length === engine.CONFIG.ROUNDS, 'all ' + engine.CONFIG.ROUNDS + ' rounds resolved');
   const allRows = a1.last.results.flatMap((x) => x.results);
   ok(a1.last.results.every((h) => h.results.every((x) => x.batches.every((b) => b.price >= 1 && b.price <= engine.calcPriceCeiling(b.tech, h.params)))), "every price within $1 and Apple's top price for its Tech");
-  ok(a1.last.results.every((h, i) => h.order >= engine.CONFIG.ORDER_PER_COMPANY[i] * 4 * 0.7 - 1 && h.order <= engine.CONFIG.ORDER_PER_COMPANY[i] * 4 * 1.4 + 1), "every round's order follows the schedule (x the news)");
+  ok(a1.last.results.every((h, i) => h.order >= engine.CONFIG.ORDER_PER_COMPANY[i] * 4 * 0.7 * (1 - engine.CONFIG.DEMAND_SWING) - 1 && h.order <= engine.CONFIG.ORDER_PER_COMPANY[i] * 4 * 1.4 * (1 + engine.CONFIG.DEMAND_SWING) + 1), "every round's order follows the schedule (x the news, x last round's prices)");
   ok(a1.last.results.every((h) => h.sold <= h.order), 'Apple never buys more than its order');
   ok(allRows.every((x) => x.sold >= 0 && x.sold <= x.offered), 'sales within offers in every round');
   ok(allRows.every((x) => x.offered <= engine.calcCapacity(x.capacityLevel, 1.4) + 1), 'nobody ships more than its factory can');
@@ -689,6 +689,49 @@ async function scenarioClock() {
   [host, a1].forEach((s) => s.close());
 }
 
+async function scenarioLedger() {
+  console.log('Scenario G: every number adds up (a full match, every company, every round)');
+  const { host, roomCode } = await newRoom(['tech', 'capacity', 'balanced', 'tech', 'capacity']);
+  const a1 = await join(roomCode, 'Ledger', 'Lea');
+  await sleep(120);
+  host.emit('HOST_UPDATE_CONFIG', { roomCode, config: { strategyDraft: false } });
+  await sleep(60);
+  host.emit('HOST_START_GAME', { roomCode });
+  for (let k = 0; k < 400 && a1.last.results.length < engine.CONFIG.ROUNDS; k++) {
+    const st = a1.last.state;
+    if (st && st.phase === 'round_active' && !(mine(a1, a1.teamId) || {}).ready) await call(a1, 'STAGE_CONFIRM', { roomCode, teamId: a1.teamId }).catch(() => null);
+    if (st && st.phase === 'round_results') host.emit('HOST_NEXT_ROUND', { roomCode });
+    await sleep(120);
+  }
+  const R = a1.last.results;
+  ok(R.length === engine.CONFIG.ROUNDS, 'the match finished: ' + R.length + ' rounds');
+  const prev = {};
+  let bad = [];
+  R.forEach((h, i) => {
+    const sold = h.results.reduce((x, r) => x + r.sold, 0);
+    if (sold !== h.sold) bad.push('round ' + (i + 1) + ': chips sold add up');
+    if (!h.shortage && h.sold !== h.order) bad.push('round ' + (i + 1) + ': Apple filled its order (' + h.sold + '/' + h.order + ')');
+    if (h.shortage && h.sold !== h.offered) bad.push('round ' + (i + 1) + ': in a shortage Apple took everything');
+    h.results.forEach((r) => {
+      const tag = 'round ' + (i + 1) + ' ' + r.teamName + ': ';
+      const rev = r.batches.reduce((x, b) => x + b.price * b.sold, 0);
+      if (Math.abs(rev - r.revenue) > 0.5) bad.push(tag + 'revenue = price x chips sold (' + rev + ' vs ' + r.revenue + ')');
+      if (r.sold > r.offered) bad.push(tag + 'sold no more than offered');
+      const profit = r.revenue - r.chipCost - r.upkeep - r.interest;
+      if (Math.abs(profit - r.profit) > 1) bad.push(tag + 'profit = sales - chips - upkeep - interest (' + Math.round(profit) + ' vs ' + r.profit + ')');
+      if (prev[r.teamId]) {
+        const p = prev[r.teamId];
+        const cash = p.capital - r.interest - r.upkeep - r.buildSpend - (r.demolishFee || 0) - r.chipCost + r.revenue;
+        if (Math.abs(cash - r.capital) > 1.5) bad.push(tag + 'cash carries over (' + Math.round(cash) + ' vs ' + r.capital + ')');
+        if (r.worthChange != null && Math.abs(r.worth - p.worth - r.worthChange) > 1.5) bad.push(tag + 'worth change = worth - last round (' + (r.worth - p.worth) + ' vs ' + r.worthChange + ')');
+      }
+      prev[r.teamId] = r;
+    });
+  });
+  ok(bad.length === 0, 'cash, profit, sales and worth reconcile for every company and round' + (bad.length ? ': ' + bad.slice(0, 4).join(' | ') : ''));
+  [host, a1].forEach((x) => x.close());
+}
+
 (async () => {
   const server = await startServer();
   try {
@@ -698,6 +741,7 @@ async function scenarioClock() {
     await scenarioStakeExits();
     await scenarioPractice();
     await scenarioClock();
+    await scenarioLedger();
   } catch (e) {
     failures += 1;
     console.log('  FAIL (exception)', e && e.stack);
